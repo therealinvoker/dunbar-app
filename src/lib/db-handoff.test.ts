@@ -3,8 +3,10 @@ import {
   applyIncomingSharedContributions,
   buildFullDbDeepLink,
   computeDeviceSync,
+  computeDeviceSyncCached,
   fetchFullDbBytes,
   fetchRemoteSnapshot,
+  fetchRemoteSnapshotDigest,
   FULL_DB_PATH,
   getDatabaseFilePath,
   ingestFullDbFromLan,
@@ -17,7 +19,7 @@ import {
   snapshotDatabase,
   startFullDbServer,
 } from './db-handoff';
-import { SYNC_CONVERGE_PATH } from './full-db-wire';
+import { SNAPSHOT_DIGEST_VERSION, snapshotDigest, SYNC_CONVERGE_PATH } from './full-db-wire';
 
 // The native LAN server module `startFullDbServer` (db-handoff.ts) dynamically requires — mocked so
 // this test can inspect exactly what it's wired up with (host/port/token are irrelevant here; the
@@ -435,6 +437,239 @@ describe('db-handoff — mDNS reachability fallback (fetchRemoteSnapshot)', () =
     const { resolved } = await computeDeviceSync({ host: '192.168.1.9', port: 5051, token: 'tok' });
 
     expect(resolved).toEqual({ host: '192.168.1.9', port: 5051, token: 'tok' });
+  });
+});
+
+// UNCHANGED-SYNC PROBE. The phone calls home on every foreground and, when nothing moved on either side,
+// used to download the whole ~17.7MB snapshot just to digest it and conclude "identical". `GET
+// /sync-digest.json` lets it ask for the digest first. The correctness bar here is the whole point: a false
+// "unchanged" silently drops a real sync, so EVERY doubtful case must fall back to the full transfer that
+// shipped before this endpoint existed. These tests are mostly about proving that fallback, not the happy
+// path.
+describe('db-handoff — digest probe (skip the transfer on an unchanged sync)', () => {
+  const fetchMock = jest.fn();
+  const emptySnapshot = JSON.stringify({
+    v: 1,
+    people: [],
+    suppressed: [],
+    touchpoints: [],
+    circles: [],
+    settings: [],
+  });
+  const emptySnapshotDigest = snapshotDigest(emptySnapshot);
+  const okSnapshot = () => ({ ok: true, status: 200, text: async () => emptySnapshot });
+  const okDigest = (digest: string | null) => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({ dv: SNAPSHOT_DIGEST_VERSION, v: 4, digest }),
+  });
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    (globalThis as unknown as { fetch: typeof fetch }).fetch = fetchMock as unknown as typeof fetch;
+    delete (globalThis as { __dunbarSyncRemoteJson?: string }).__dunbarSyncRemoteJson;
+    mockGetAllSync.mockClear();
+  });
+
+  it('should read the digest from the paired host and report the coords that answered', async () => {
+    fetchMock.mockResolvedValueOnce(okDigest('cafe-babe-10'));
+
+    const probed = await fetchRemoteSnapshotDigest({ host: '192.168.1.9', port: 5051, token: 'tok' });
+    const calledUrl = fetchMock.mock.calls[0][0] as string;
+
+    expect(calledUrl).toBe('http://192.168.1.9:5051/sync-digest.json?token=tok');
+    expect(probed).toEqual({ digest: 'cafe-babe-10', resolved: { host: '192.168.1.9', port: 5051, token: 'tok' } });
+  });
+
+  it('should learn nothing from a desktop that predates the endpoint (404)', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 404, text: async () => '' });
+
+    const probed = await fetchRemoteSnapshotDigest({ host: '192.168.1.9', port: 5051, token: 'tok' });
+
+    expect(probed).toBeNull();
+  });
+
+  it('should learn nothing when the peer would have to serialize to answer (digest: null)', async () => {
+    fetchMock.mockResolvedValueOnce(okDigest(null));
+
+    const probed = await fetchRemoteSnapshotDigest({ host: '192.168.1.9', port: 5051, token: 'tok' });
+
+    expect(probed).toBeNull();
+  });
+
+  it('should never throw when the host is unreachable, so the caller can fall through to the full fetch', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+
+    const probed = await fetchRemoteSnapshotDigest({ host: '10.99.0.1', port: 5051, token: 'tok' });
+
+    expect(probed).toBeNull();
+  });
+
+  it('should try each routable candidate host, skip the unroutable ones, and report the one that answers', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED')); // primary (stale utun IP)
+    fetchMock.mockResolvedValueOnce(okDigest('a-b-1')); // the one routable candidate
+
+    const probed = await fetchRemoteSnapshotDigest({
+      host: '10.99.0.1',
+      port: 5051,
+      token: 'tok',
+      hosts: ['10.99.0.1', 'fe80::1', '169.254.1.1', '10.0.0.9'],
+    });
+    const secondUrl = fetchMock.mock.calls[1][0] as string;
+
+    // The Mac binds 0.0.0.0, so any reachable interface IP reaches the same server — same reasoning as
+    // the snapshot fetch's candidate walk. The duplicate primary and the two unroutable entries are
+    // skipped, so exactly 2 attempts happen.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(secondUrl).toBe('http://10.0.0.9:5051/sync-digest.json?token=tok');
+    expect(probed?.resolved).toEqual({ host: '10.0.0.9', port: 5051, token: 'tok' });
+  });
+
+  it('should skip mDNS discovery entirely, leaving that cost to the full fetch that follows', async () => {
+    // An mDNS browse costs ~8s. A probe is pure upside, so it must not pay that: a null probe leads to the
+    // full fetch, which does its own discovery and refreshes the stored coords for the NEXT probe.
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+
+    const probed = await fetchRemoteSnapshotDigest({ host: '10.99.0.1', port: 5051, token: 'tok' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(probed).toBeNull();
+  });
+
+  it('should skip the snapshot transfer entirely when the peer vouches for the digest we already merged', async () => {
+    const probe = jest.fn().mockResolvedValue({
+      digest: emptySnapshotDigest,
+      resolved: { host: '192.168.1.9', port: 5051, token: 'tok' },
+    });
+
+    const synced = await computeDeviceSyncCached(
+      { host: '192.168.1.9', port: 5051, token: 'tok' },
+      { knownDigest: emptySnapshotDigest, probe },
+    );
+
+    // THE win: no snapshot request was made at all, so the ~17.7MB body never crossed the LAN.
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(synced).toEqual({
+      unchanged: true,
+      digest: emptySnapshotDigest,
+      resolved: { host: '192.168.1.9', port: 5051, token: 'tok' },
+      skippedTransfer: true,
+    });
+  });
+
+  it('should not read the local database when the probe short-circuits the pass', async () => {
+    const probe = jest.fn().mockResolvedValue({
+      digest: emptySnapshotDigest,
+      resolved: { host: '192.168.1.9', port: 5051, token: 'tok' },
+    });
+
+    await computeDeviceSyncCached(
+      { host: '192.168.1.9', port: 5051, token: 'tok' },
+      { knownDigest: emptySnapshotDigest, probe },
+    );
+
+    // Reading the whole local DB into row arrays is the other half of the wasted work; the short-circuit
+    // must land above it, not just above the merge.
+    expect(mockGetAllSync).not.toHaveBeenCalled();
+  });
+
+  it('should fall back to the full fetch when the probe names a DIFFERENT digest', async () => {
+    // A probe result is never trusted as "changed" either — a mismatch just means "can't skip", and the
+    // authoritative comparison is still made against the body we actually receive.
+    const probe = jest.fn().mockResolvedValue({
+      digest: 'not-the-one-we-merged',
+      resolved: { host: '192.168.1.9', port: 5051, token: 'tok' },
+    });
+    fetchMock.mockResolvedValueOnce(okSnapshot());
+
+    const synced = await computeDeviceSyncCached(
+      { host: '192.168.1.9', port: 5051, token: 'tok' },
+      { knownDigest: emptySnapshotDigest, probe },
+    );
+    const calledUrl = fetchMock.mock.calls[0][0] as string;
+
+    expect(calledUrl).toBe('http://192.168.1.9:5051/sync-snapshot.json?token=tok');
+    expect(synced.unchanged).toBe(true);
+    expect(synced).toMatchObject({ skippedTransfer: false });
+  });
+
+  it('should fall back to the full fetch against a desktop with no probe endpoint', async () => {
+    // The capability-gating case in the desktop-is-older direction: the route 404s, the probe learns
+    // nothing, and the pass behaves exactly as it did before this endpoint existed.
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 404, text: async () => '' }); // the probe
+    fetchMock.mockResolvedValueOnce(okSnapshot()); // the full fetch that follows
+
+    const synced = await computeDeviceSyncCached(
+      { host: '192.168.1.9', port: 5051, token: 'tok' },
+      { knownDigest: emptySnapshotDigest },
+    );
+    const probeUrl = fetchMock.mock.calls[0][0] as string;
+    const snapshotUrl = fetchMock.mock.calls[1][0] as string;
+
+    expect(probeUrl).toBe('http://192.168.1.9:5051/sync-digest.json?token=tok');
+    expect(snapshotUrl).toBe('http://192.168.1.9:5051/sync-snapshot.json?token=tok');
+    expect(synced).toEqual({
+      unchanged: true,
+      digest: emptySnapshotDigest,
+      resolved: { host: '192.168.1.9', port: 5051, token: 'tok' },
+      skippedTransfer: false,
+    });
+  });
+
+  it('should still detect a REAL change when the probe is unavailable', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 404, text: async () => '' }); // no probe
+    fetchMock.mockResolvedValueOnce(okSnapshot());
+
+    const synced = await computeDeviceSyncCached(
+      { host: '192.168.1.9', port: 5051, token: 'tok' },
+      { knownDigest: 'a-digest-we-merged-long-ago' },
+    );
+
+    expect(synced.unchanged).toBe(false);
+    expect(synced.digest).toBe(emptySnapshotDigest);
+  });
+
+  it('should not probe at all when the caller has no digest to compare against', async () => {
+    // No `knownDigest` means the caller has local changes pending (or has never merged), so it can't skip
+    // this pass no matter what the Mac says. Probing would be a wasted round trip — and this is precisely
+    // why skipping a DOWNLOAD can never skip an UPLOAD: the probe is unreachable on exactly those passes.
+    const probe = jest.fn();
+    fetchMock.mockResolvedValueOnce(okSnapshot());
+
+    const synced = await computeDeviceSyncCached({ host: '192.168.1.9', port: 5051, token: 'tok' }, { probe });
+
+    expect(probe).not.toHaveBeenCalled();
+    expect(synced.unchanged).toBe(false);
+  });
+
+  it('should not probe when the payload was injected locally (desktop-as-puller)', async () => {
+    // The desktop app-view drives the same code with the body already in hand; a network probe would be
+    // both pointless and wrong (there is no peer server to ask).
+    (globalThis as { __dunbarSyncRemoteJson?: string }).__dunbarSyncRemoteJson = emptySnapshot;
+    const probe = jest.fn();
+
+    const synced = await computeDeviceSyncCached(
+      { host: '192.168.1.9', port: 5051, token: 'tok' },
+      { knownDigest: emptySnapshotDigest, probe },
+    );
+
+    expect(probe).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(synced).toMatchObject({ unchanged: true, skippedTransfer: false });
+  });
+
+  it('should fall back to the full fetch when the probe itself throws, rather than failing the sync', async () => {
+    // An optimisation must never be the thing that breaks a sync, so even an unexpected throw degrades to
+    // the pre-probe path.
+    const probe = jest.fn().mockRejectedValue(new Error('probe exploded'));
+    fetchMock.mockResolvedValueOnce(okSnapshot());
+
+    const synced = await computeDeviceSyncCached(
+      { host: '192.168.1.9', port: 5051, token: 'tok' },
+      { knownDigest: emptySnapshotDigest, probe },
+    );
+
+    expect(synced).toMatchObject({ unchanged: true, skippedTransfer: false });
   });
 });
 

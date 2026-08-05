@@ -29,6 +29,31 @@ export const SUPPRESSED_PATH = '/suppressed.json';
 export const SYNC_SNAPSHOT_PATH = '/sync-snapshot.json';
 
 /**
+ * UNCHANGED-SYNC PROBE the DESKTOP serves alongside {@link SYNC_SNAPSHOT_PATH}: a tiny metadata endpoint
+ * answering "what is the digest of the snapshot you would serve right now?".
+ *
+ * The phone calls home on every foreground and, when nothing moved on either side, already throws the
+ * whole ~17.7MB body away after digesting it (see {@link snapshotDigest} and `computeDeviceSyncCached`).
+ * Learning the digest FIRST — from a ~90-byte response — lets it skip the transfer entirely.
+ *
+ * Body shape: `{ dv: number, v: number, digest: string | null }` (see {@link parseSnapshotDigest}), where
+ * a null digest means "I'd have to serialize the whole snapshot to answer, so don't wait on me" — the
+ * peer then does the ordinary full fetch. Guarded by the SAME one-time token as the other endpoints. A
+ * desktop predating the route answers 404, which the probe treats identically to a null digest. Kept in
+ * sync with dunbar-desktop's `lib/dbServe.js`.
+ */
+export const SYNC_DIGEST_PATH = '/sync-digest.json';
+
+/**
+ * Version of the DIGEST ALGORITHM in {@link snapshotDigest} — distinct from {@link SYNC_SNAPSHOT_VERSION},
+ * which versions the snapshot ENVELOPE. Every served digest carries it as `dv`, and this device only
+ * trusts a digest whose `dv` matches, so two peers running different hash algorithms can never compare
+ * their outputs. Bump it if {@link snapshotDigest} ever changes. Kept in lockstep with dunbar-desktop's
+ * `lib/snapshotDigest.js`.
+ */
+export const SNAPSHOT_DIGEST_VERSION = 1;
+
+/**
  * Convergence trigger for the CLOSED-LOOP "Sync devices" handshake. After the device that PULLED
  * computes + applies the union (the "merger"), it starts serving the union and calls this endpoint on
  * the PASSIVE peer's LAN server, passing back the merger's own coords (`host`/`port`/`ctoken`). The
@@ -210,6 +235,40 @@ export function buildSyncDevicesDeepLink(params: {
 export function buildSyncSnapshotUrl(params: { host: string; port: number | string; token: string }): string {
   const { host, port, token } = params;
   return `http://${host}:${port}${SYNC_SNAPSHOT_PATH}?token=${encodeURIComponent(token)}`;
+}
+
+/** Build the LAN URL the phone probes for the peer's snapshot digest (`/sync-digest.json`). */
+export function buildSyncDigestUrl(params: { host: string; port: number | string; token: string }): string {
+  const { host, port, token } = params;
+  return `http://${host}:${port}${SYNC_DIGEST_PATH}?token=${encodeURIComponent(token)}`;
+}
+
+/**
+ * Parse a `/sync-digest.json` body into a usable digest, or null when there ISN'T one to trust.
+ *
+ * DELIBERATELY paranoid, in one direction only: this value gates skipping a real sync, so every doubtful
+ * input — malformed JSON, a non-object root, a digest that isn't a non-empty string, an explicit
+ * `digest: null` ("I'd have to serialize to know"), or a `dv` from a peer running a DIFFERENT digest
+ * algorithm than {@link SNAPSHOT_DIGEST_VERSION} — collapses to null. Null means "learned nothing", and
+ * the caller then does the ordinary full fetch, i.e. exactly what it did before this endpoint existed.
+ * The function can therefore only ever cost an unnecessary transfer, never a skipped update.
+ *
+ * `v` (the snapshot envelope version) is intentionally NOT required to match: a digest describes the exact
+ * bytes the peer would serve, so it stays comparable across envelope versions. A peer that upgraded serves
+ * a different body, which digests differently, so the comparison fails and we transfer — no gate needed.
+ */
+export function parseSnapshotDigest(text: string): string | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof json !== 'object' || json === null) return null;
+  const { dv, digest } = json as { dv?: unknown; digest?: unknown };
+  if (dv !== SNAPSHOT_DIGEST_VERSION) return null;
+  if (typeof digest !== 'string' || digest === '') return null;
+  return digest;
 }
 
 /** Build the LAN URL the merger POSTs its full DB to on the peer (`/sync-push`). */

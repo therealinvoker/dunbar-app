@@ -137,13 +137,19 @@ function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = 
 }
 
 /**
- * A `computeSync` stub that behaves like the real `computeDeviceSyncCached`: it serves a payload with
- * the given digest and honours the caller's `knownDigest` short-circuit.
+ * A `computeSync` stub that behaves like the real `computeDeviceSyncCached` against a desktop with NO
+ * digest-probe endpoint: it serves a payload with the given digest and honours the caller's `knownDigest`
+ * short-circuit, but only after transferring the body (`skippedTransfer: false`).
  */
 function servingDigest(digest: string, result?: Partial<Pick<MergeResult, 'merged' | 'conflicts'>>) {
   return jest.fn(async (_params: unknown, opts?: { knownDigest?: string }) => {
     if (opts?.knownDigest === digest) {
-      return { unchanged: true as const, digest, resolved: { host: 'h', port: 1, token: 'tok' } };
+      return {
+        unchanged: true as const,
+        digest,
+        resolved: { host: 'h', port: 1, token: 'tok' },
+        skippedTransfer: false,
+      };
     }
     return {
       unchanged: false as const,
@@ -154,6 +160,35 @@ function servingDigest(digest: string, result?: Partial<Pick<MergeResult, 'merge
       local: emptySnapshot(),
     };
   });
+}
+
+/**
+ * As {@link servingDigest}, but modelling a desktop that DOES answer the `/sync-digest.json` probe: a
+ * `knownDigest` match is settled from the probe alone, so `transfers` never advances. `transfers` counts
+ * every pass that actually pulled the ~17.7MB body, which is the cost this endpoint exists to remove.
+ */
+function servingDigestWithProbe(digest: string, result?: Partial<Pick<MergeResult, 'merged' | 'conflicts'>>) {
+  const transfers = { count: 0 };
+  const computeSync = jest.fn(async (_params: unknown, opts?: { knownDigest?: string }) => {
+    if (opts?.knownDigest === digest) {
+      return {
+        unchanged: true as const,
+        digest,
+        resolved: { host: 'h', port: 1, token: 'tok' },
+        skippedTransfer: true,
+      };
+    }
+    transfers.count += 1;
+    return {
+      unchanged: false as const,
+      digest,
+      resolved: { host: 'h', port: 1, token: 'tok' },
+      result: { merged: result?.merged ?? emptySnapshot(), conflicts: result?.conflicts ?? [], stats: emptyStats },
+      remote: emptySnapshot(),
+      local: emptySnapshot(),
+    };
+  });
+  return { computeSync, transfers };
 }
 
 describe('runPairedCallHome — unchanged-payload short-circuit', () => {
@@ -259,6 +294,68 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
     const paired = readPairedDesktop();
 
     expect(paired?.lastSyncedAt).toBe(9999);
+  });
+
+  it('should skip the ~17MB TRANSFER, not just the merge, once the desktop can answer the digest probe', async () => {
+    const { computeSync, transfers } = servingDigestWithProbe('digest-A');
+
+    const first = await runPairedCallHome(makeDeps({ computeSync }));
+    const transfersAfterFirst = transfers.count;
+    const second = await runPairedCallHome(makeDeps({ computeSync }));
+
+    expect(first).toEqual({ status: 'decided', decision: 'noop' });
+    expect(second).toEqual({ status: 'unchanged' });
+    // The first pass had to pull the body (there was nothing to compare against); every idle pass after it
+    // settles on the probe alone.
+    expect(transfersAfterFirst).toBe(1);
+    expect(transfers.count).toBe(1);
+  });
+
+  it('should keep skipping across many idle passes without ever transferring again', async () => {
+    // The phone calls home on EVERY foreground, which is why the repeat case is the one that matters.
+    const { computeSync, transfers } = servingDigestWithProbe('digest-A');
+    await runPairedCallHome(makeDeps({ computeSync }));
+
+    const outcomes = [];
+    for (let i = 0; i < 5; i += 1) outcomes.push(await runPairedCallHome(makeDeps({ computeSync })));
+
+    expect(outcomes).toEqual(Array.from({ length: 5 }, () => ({ status: 'unchanged' })));
+    expect(transfers.count).toBe(1);
+  });
+
+  it('should still PUSH local changes when the remote has not moved — skipping a download never skips an upload', async () => {
+    // The load-bearing safety property. A local write bumps the store version, which withholds
+    // `knownDigest`, which means the probe is never even reachable on that pass — so the full pull, merge
+    // and push all still happen and this device's changes reach the Mac.
+    const { computeSync, transfers } = servingDigestWithProbe('digest-A', {
+      merged: { ...emptySnapshot(), people: [person('p1')] },
+    });
+    const version = jest.fn<number, []>().mockReturnValue(7);
+    await runPairedCallHome(makeDeps({ computeSync, getStoreVersion: version }));
+
+    version.mockReturnValue(8); // a local edit landed since the last pass
+    const deps = makeDeps({ computeSync, getStoreVersion: version });
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined });
+    expect(deps.pushDb).toHaveBeenCalled();
+    expect(transfers.count).toBe(2);
+  });
+
+  it('should resume skipping on the pass AFTER a local change has been pushed', async () => {
+    // Once the local write is settled the store version is re-paired with the digest, so idle passes go
+    // back to costing ~nothing — the optimisation self-heals rather than being lost for the session.
+    const { computeSync, transfers } = servingDigestWithProbe('digest-A');
+    const version = jest.fn<number, []>().mockReturnValue(7);
+    await runPairedCallHome(makeDeps({ computeSync, getStoreVersion: version }));
+
+    version.mockReturnValue(8);
+    await runPairedCallHome(makeDeps({ computeSync, getStoreVersion: version }));
+    const afterSettling = await runPairedCallHome(makeDeps({ computeSync, getStoreVersion: version }));
+
+    expect(afterSettling).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(2);
   });
 });
 

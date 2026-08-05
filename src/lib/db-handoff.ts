@@ -11,11 +11,13 @@ import {
   buildConvergeUrl,
   buildFullDbDeepLink,
   buildFullDbUrl,
+  buildSyncDigestUrl,
   buildSyncSnapshotUrl,
   type ConvergeCoords,
   FULL_DB_PATH,
   isRoutableIPv4,
   looksLikeSqlite,
+  parseSnapshotDigest,
   type PushAckContributionRow,
   serializeSuppressedIdentities,
   snapshotDigest,
@@ -304,6 +306,71 @@ export async function fetchRemoteSnapshotText(
   throw new Error(SYNC_UNREACHABLE_MESSAGE);
 }
 
+/**
+ * Default per-attempt timeout for the digest PROBE. Much tighter than the snapshot fetch's 30s because a
+ * probe is a ~90-byte response from a server that either answers immediately or isn't there — and because
+ * the probe is pure upside: when it doesn't answer in time we fall through to the full fetch, which does
+ * its own patient retry walk (candidates → mDNS) and owns the honest "couldn't reach" reporting. Keeping
+ * this short bounds what an unreachable Mac costs us for having tried.
+ */
+const DIGEST_PROBE_TIMEOUT_MS = 4000;
+
+/** One attempt to read a peer's snapshot digest from a specific host. Null = learned nothing. */
+async function fetchDigestOnce(
+  params: { host: string; port: number | string; token: string },
+  timeoutMs: number,
+): Promise<string | null> {
+  const url = buildSyncDigestUrl({ host: String(params.host), port: params.port, token: params.token });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    // A 404 is the expected answer from a desktop predating the route, and a 403/500 is a peer that
+    // answered but can't help. All of them mean the same thing here: no digest, do the full pass.
+    if (!res.ok) return null;
+    return parseSnapshotDigest(await res.text());
+  } catch {
+    // Network failure / abort — indistinguishable from "not there" as far as the probe cares.
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * PROBE a peer for the digest of the snapshot it would serve, WITHOUT downloading that snapshot — the
+ * transport half of making an unchanged sync nearly free (see `SYNC_DIGEST_PATH` in `full-db-wire.ts`).
+ *
+ * Best-effort by construction: returns null for anything other than a peer that answered with a digest it
+ * vouches for. Never throws, so a caller can always fall through to the full fetch — which is why this
+ * doesn't need (and deliberately skips) the snapshot fetch's mDNS discovery leg: mDNS browse costs ~8s,
+ * and the pass that follows a null probe performs the discovery anyway and refreshes the stored coords, so
+ * the NEXT probe hits the freshly-learned host. Stale coords cost one full pass, then self-heal.
+ *
+ * Walks the primary host then any routable `hosts` candidate, in the same order and for the same reason as
+ * {@link fetchRemoteSnapshotText} (the Mac binds `0.0.0.0`, so any reachable interface IP reaches the same
+ * server). The FIRST host to hand back a usable digest wins and is reported as `resolved`, so the caller
+ * can refresh its stored coords off a probe-only pass.
+ */
+export async function fetchRemoteSnapshotDigest(
+  params: { host: string; port: number | string; token: string; hosts?: string[] },
+  opts: { timeoutMs?: number } = {},
+): Promise<{ digest: string; resolved: ResolvedCoords } | null> {
+  const timeoutMs = opts.timeoutMs ?? DIGEST_PROBE_TIMEOUT_MS;
+  const primary = String(params.host);
+  const token = String(params.token);
+  if (!primary) return null;
+  const candidates = (Array.isArray(params.hosts) ? params.hosts : []).filter(
+    (h) => isRoutableIPv4(h) && h !== primary,
+  );
+  for (const host of [primary, ...candidates]) {
+    const coords = { host, port: params.port, token };
+    const digest = await fetchDigestOnce(coords, timeoutMs);
+    if (digest !== null) return { digest, resolved: coords };
+  }
+  return null;
+}
+
 /** {@link fetchRemoteSnapshotText} + parse — the pulled peer snapshot as row arrays. */
 export async function fetchRemoteSnapshot(
   params: { host: string; port: number | string; token: string; hosts?: string[] },
@@ -360,11 +427,13 @@ export async function computeDeviceSync(
 export type ResolvedCoords = { host: string; port: number | string; token: string };
 
 /**
- * A call-home pull that may SHORT-CIRCUIT. `unchanged` means the peer served a payload byte-identical
- * to one this device already merged, so nothing below the fetch was computed.
+ * A call-home pull that may SHORT-CIRCUIT. `unchanged` means the peer's payload is byte-identical to one
+ * this device already merged, so nothing below the fetch was computed. `skippedTransfer` additionally says
+ * the payload was never even DOWNLOADED — the peer named its digest over the cheap probe (see
+ * {@link fetchRemoteSnapshotDigest}) and we stopped there.
  */
 export type CachedDeviceSync =
-  | { unchanged: true; digest: string; resolved: ResolvedCoords }
+  | { unchanged: true; digest: string; resolved: ResolvedCoords; skippedTransfer: boolean }
   | {
       unchanged: false;
       digest: string;
@@ -373,6 +442,9 @@ export type CachedDeviceSync =
       remote: DbSnapshot;
       local: DbSnapshot;
     };
+
+/** Digest-probe signature — injectable so the short-circuit is testable without a live desktop. */
+export type SnapshotDigestProbe = typeof fetchRemoteSnapshotDigest;
 
 /**
  * {@link computeDeviceSync} with an UNCHANGED-PAYLOAD early-out, for the repeating background
@@ -384,33 +456,75 @@ export type CachedDeviceSync =
  * local — is provably wasted: it can only conclude "no delta". `opts.knownDigest` lets the caller name
  * the payload it last merged; when the digest matches we return immediately.
  *
+ * TWO ways that match can be established, cheapest first:
+ *   1. PROBE ({@link fetchRemoteSnapshotDigest}) — ask the Mac to NAME the digest of the snapshot it would serve. A
+ *      ~90-byte round trip, so an unchanged pass never touches the ~17.7MB body at all. Best-effort: a
+ *      desktop without the route, an unreachable host, or a Mac that would have to serialize to answer all
+ *      yield nothing and we continue to (2). This is the whole point of the probe — its failure mode is
+ *      the pre-probe behaviour, so it can only ever cost one wasted round trip.
+ *   2. FETCH + digest — pull the body and digest it, as before. Still worth doing: it skips the parse,
+ *      local read, merge and diff, and it's what repopulates the desktop's digest cache so the NEXT pass
+ *      can take route (1).
+ *
  * The digest alone is NOT sufficient to skip work — an unchanged REMOTE says nothing about LOCAL edits
  * made since. The caller is responsible for pairing it with a local-change check before trusting the
- * short-circuit (see the call-home's `remoteUnchangedSince` guard).
+ * short-circuit, and for only offering `knownDigest` while that check holds (see `paired-callhome.ts`).
+ * That contract is unchanged by the probe: the probe can only fire when a `knownDigest` was offered, so
+ * the set of passes that skip is exactly the set that already skipped — we've made those passes cheaper,
+ * not made more of them skip. In particular nothing here can skip an UPLOAD the caller would otherwise
+ * have made.
  */
 export async function computeDeviceSyncCached(
   params: { host: string; port: number | string; token: string; hosts?: string[] },
-  opts: { timeoutMs?: number; knownDigest?: string } = {},
+  opts: {
+    timeoutMs?: number;
+    knownDigest?: string;
+    /** Digest probe; injectable for tests. Defaults to the real `/sync-digest.json` walk. */
+    probe?: SnapshotDigestProbe;
+    /** Per-host timeout for the probe (defaults to {@link DIGEST_PROBE_TIMEOUT_MS}). */
+    probeTimeoutMs?: number;
+  } = {},
 ): Promise<CachedDeviceSync> {
   // DESKTOP-AS-PULLER: same injected-JSON path computeDeviceSync honours (see its comment).
   const injected = (globalThis as { __dunbarSyncRemoteJson?: string }).__dunbarSyncRemoteJson;
+  const hasInjected = typeof injected === 'string' && injected.length > 0;
   let resolved: ResolvedCoords = {
     host: String(params.host),
     port: params.port,
     token: String(params.token),
   };
-  const text =
-    typeof injected === 'string' && injected.length > 0
-      ? injected
-      : await fetchRemoteSnapshotText(params, opts.timeoutMs, {
-          onResolved: (coords) => {
-            resolved = coords;
-          },
-        });
+
+  // (1) CHEAP PATH — only worth a round trip when the caller has a digest to compare against, and
+  // meaningless against an injected body (the desktop-as-puller already holds the payload locally).
+  if (opts.knownDigest !== undefined && !hasInjected) {
+    const probe = opts.probe ?? fetchRemoteSnapshotDigest;
+    let probed: Awaited<ReturnType<SnapshotDigestProbe>> = null;
+    try {
+      probed = await probe(params, { timeoutMs: opts.probeTimeoutMs });
+    } catch {
+      // The real probe never throws; belt-and-braces so an OPTIMISATION can never be the thing that fails
+      // a sync. Falling through costs one wasted round trip.
+      probed = null;
+    }
+    if (probed !== null && probed.digest === opts.knownDigest) {
+      // The Mac vouches that the body it would serve is the one we already merged. Nothing was
+      // downloaded, parsed, read, merged or pushed.
+      return { unchanged: true, digest: probed.digest, resolved: probed.resolved, skippedTransfer: true };
+    }
+  }
+
+  // (2) FULL FETCH — the pre-probe path, unchanged.
+  const text = hasInjected
+    ? (injected as string)
+    : await fetchRemoteSnapshotText(params, opts.timeoutMs, {
+        onResolved: (coords) => {
+          resolved = coords;
+        },
+      });
 
   const digest = snapshotDigest(text);
   if (opts.knownDigest !== undefined && opts.knownDigest === digest) {
-    return { unchanged: true, digest, resolved };
+    return { unchanged: true, digest, resolved, skippedTransfer: false };
   }
 
   const remote = parsePulledSnapshot(text);

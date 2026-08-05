@@ -8,6 +8,7 @@ import {
   buildFullDbUrl,
   buildHttpResponseHead,
   buildSyncDevicesDeepLink,
+  buildSyncDigestUrl,
   buildSyncSnapshotUrl,
   byteLengthUtf8,
   FULL_DB_PATH,
@@ -18,7 +19,10 @@ import {
   parseHttpResponseBody,
   parsePushAck,
   parseRequestTarget,
+  parseSnapshotDigest,
   parseSuppressedIdentities,
+  SNAPSHOT_DIGEST_VERSION,
+  SYNC_DIGEST_PATH,
   planFullDbResponse,
   planLanResponse,
   serializeConvergeContributions,
@@ -346,6 +350,90 @@ describe('full-db-wire — snapshot digest (unchanged-payload short-circuit)', (
     const b = snapshotDigest('{"b":2,"a":1}');
 
     expect(a).not.toBe(b);
+  });
+});
+
+// The digest is a CROSS-REPO CONTRACT: this device compares a digest the Mac computed with one it computed
+// itself and concludes "identical body, skip the ~17.7MB transfer". If the two implementations drift the
+// optimisation silently stops working, so both suites pin the algorithm against the SAME vectors — this
+// array and `DIGEST_VECTORS` in dunbar-desktop's `test/snapshotDigest.test.js`. Keep them identical: add a
+// vector here, add it there.
+//
+// Non-ASCII and an astral-plane grapheme (an emoji ZWJ sequence, i.e. surrogate pairs) are included
+// deliberately, because both sides must iterate UTF-16 CODE UNITS over the DECODED string. Hashing utf8
+// bytes on one side and code units on the other agrees for pure ASCII and diverges the moment a real
+// contact has an accent in their name.
+/** [body, expected digest] — MUST match dunbar-desktop's `DIGEST_VECTORS` byte-for-byte. */
+const DIGEST_VECTORS: [string, string][] = [
+  ['', '811c9dc5-9e3779b9-0'],
+  ['{}', '5465b825-4c6d42b9-2'],
+  ['{"v":4,"people":[],"suppressed":[],"touchpoints":[],"circles":[],"settings":[]}', 'cc8a2690-a4f93054-4f'],
+  ['{"v":4,"people":[{"id":"p1","name":"Zoë Ångström","circle":"inner"}]}', 'e6b6e659-11df329d-45'],
+  ['{"v":4,"people":[{"id":"p1","name":"Ada 👩‍💻 Lovelace"}]}', 'bcd91149-44997bc5-3a'],
+];
+
+describe('full-db-wire — digest probe wire (unchanged-sync transfer skip)', () => {
+  it('should reproduce the shared cross-repo digest vectors', () => {
+    const digests = DIGEST_VECTORS.map(([body]) => snapshotDigest(body));
+
+    const expected = DIGEST_VECTORS.map(([, digest]) => digest);
+
+    expect(digests).toEqual(expected);
+  });
+
+  it('should build the probe URL with an escaped token', () => {
+    const url = buildSyncDigestUrl({ host: '10.0.0.2', port: 5051, token: 'a/b' });
+
+    expect(url).toBe(`http://10.0.0.2:5051${SYNC_DIGEST_PATH}?token=a%2Fb`);
+  });
+
+  it('should accept a digest from a peer running the same digest algorithm', () => {
+    const body = JSON.stringify({ dv: SNAPSHOT_DIGEST_VERSION, v: 4, digest: 'cafe-babe-10' });
+
+    const digest = parseSnapshotDigest(body);
+
+    expect(digest).toBe('cafe-babe-10');
+  });
+
+  it('should accept a digest regardless of the peer\u2019s snapshot ENVELOPE version', () => {
+    // A digest describes the exact bytes the peer would serve, so it stays comparable across envelope
+    // versions: a peer that upgraded serves a different body, which digests differently, so the comparison
+    // simply fails and we transfer. Gating on `v` would only lose the optimisation for no safety gain.
+    const older = parseSnapshotDigest(JSON.stringify({ dv: SNAPSHOT_DIGEST_VERSION, v: 1, digest: 'a-b-1' }));
+    const newer = parseSnapshotDigest(JSON.stringify({ dv: SNAPSHOT_DIGEST_VERSION, v: 99, digest: 'a-b-1' }));
+
+    expect(older).toBe('a-b-1');
+    expect(newer).toBe('a-b-1');
+  });
+
+  it('should refuse every input it cannot vouch for, so an unusable probe costs a transfer and never a skipped sync', () => {
+    const cases: [string, string][] = [
+      ['not json at all', 'garbage'],
+      ['an HTML error page', '<html>404</html>'],
+      ['a JSON null root', 'null'],
+      ['a JSON array root', '[]'],
+      ['an empty object', '{}'],
+      // "I would have to serialize the whole snapshot to answer" — the desktop's honest "don't know".
+      ['an explicit null digest', JSON.stringify({ dv: SNAPSHOT_DIGEST_VERSION, v: 4, digest: null })],
+      ['an empty-string digest', JSON.stringify({ dv: SNAPSHOT_DIGEST_VERSION, v: 4, digest: '' })],
+      ['a non-string digest', JSON.stringify({ dv: SNAPSHOT_DIGEST_VERSION, v: 4, digest: 12345 })],
+      ['a missing dv', JSON.stringify({ v: 4, digest: 'a-b-1' })],
+      // A peer running a DIFFERENT hash: its digest is not comparable with ours, so it must be ignored.
+      ['a future digest-algorithm version', JSON.stringify({ dv: SNAPSHOT_DIGEST_VERSION + 1, v: 4, digest: 'a-b-1' })],
+      ['a string dv', JSON.stringify({ dv: String(SNAPSHOT_DIGEST_VERSION), v: 4, digest: 'a-b-1' })],
+    ];
+
+    const trusted = cases.filter(([, body]) => parseSnapshotDigest(body) !== null).map(([label]) => label);
+
+    expect(trusted).toEqual([]);
+  });
+
+  it('should expose a digest-algorithm version distinct from the snapshot envelope version', () => {
+    const digestVersion = SNAPSHOT_DIGEST_VERSION;
+    const probePath = SYNC_DIGEST_PATH;
+
+    expect(digestVersion).toBe(1);
+    expect(probePath).toBe('/sync-digest.json');
   });
 });
 

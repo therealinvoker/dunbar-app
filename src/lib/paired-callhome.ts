@@ -63,9 +63,17 @@ export type CallHomeOutcome =
  * last merged lets the next pass stop right after the fetch.
  *
  * Two conditions must BOTH hold, because an unchanged remote says nothing about local edits:
- *   - the pulled body digests to `lastMergedDigest` (the Mac hasn't moved), AND
+ *   - the Mac's payload digests to `lastMergedDigest` (the Mac hasn't moved), AND
  *   - the reactive store version still equals `lastMergedVersion` (nothing was written locally since —
  *     every local write bumps it, including the sync's own apply).
+ *
+ * The FIRST condition is established without downloading anything when the Mac is new enough to answer
+ * the `/sync-digest.json` probe (see {@link computeDeviceSyncCached}) — that's what takes an unchanged
+ * pass from moving ~17.7MB down to ~90 bytes. The SECOND is purely local and unaffected by the probe, so
+ * the gate below is exactly the gate that shipped: the probe made the skipping passes cheaper, it did not
+ * make more passes skip. That distinction is what guarantees skipping the DOWNLOAD never skips an UPLOAD —
+ * a pass that would have pushed still has a bumped store version, still withholds the digest, and so
+ * never reaches the probe at all.
  *
  * When both hold, the previous pass already drove local and remote to the same union, so re-deriving
  * it can only reproduce that state. Anything that could invalidate the assumption — a local write, a
@@ -381,8 +389,13 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
     lastUnreachableNoticeAt = 0;
 
     if (synced.unchanged) {
-      // The Mac served exactly what we merged last time and nothing was written locally in between,
-      // so the union is already in place. Nothing was parsed, read, merged, committed or pushed.
+      // The Mac holds exactly what we merged last time and nothing was written locally in between, so the
+      // union is already in place. Nothing was parsed, read, merged, committed or pushed — and when the
+      // digest came from the probe, nothing was even downloaded. Logged so the production sync trace shows
+      // WHICH of the two short-circuits fired (the whole point of the endpoint is that it's the first one).
+      console.log(
+        `[sync] call-home unchanged — ${synced.skippedTransfer ? 'skipped the snapshot transfer (digest probe)' : 'fetched then matched the digest'}`,
+      );
       return { status: 'unchanged' };
     }
 
