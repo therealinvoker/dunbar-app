@@ -139,7 +139,7 @@ export const CONVERSATION_STARTER_CATEGORIES: readonly StarterCategory[] = [
   },
   {
     key: 'deep',
-    label: 'Deep questions',
+    label: 'Deep',
     starters: [
       `Hi ${FIRST_NAME_TOKEN}, what's something you're proud of lately that you haven't told anyone…`,
       "What's been giving your life the most meaning these days…",

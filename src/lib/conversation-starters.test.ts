@@ -16,7 +16,7 @@ const EXPECTED_LABELS = [
   'Checking in',
   'Gratitude',
   'Celebrate',
-  'Deep questions',
+  'Deep',
 ];
 
 describe('conversation starters data', () => {
