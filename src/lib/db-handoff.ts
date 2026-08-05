@@ -2,7 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 
 import { expoDb } from '@/data/db';
-import { bumpVersion } from '@/data/store';
+import { bumpVersion, runWhileApplyingSyncSnapshot } from '@/data/store';
 
 import type { FullDbServerHandle } from './full-db-server.native';
 import { mergeDatabases, type CircleResolution, type DbSnapshot, type MergeResult } from './db-merge';
@@ -949,14 +949,27 @@ function upsertContributionRowLww(
  * down. Unlike {@link restoreRelayRegistry}, this writes through the LIVE `expoDb` handle directly (no
  * reopen) — the push doesn't swap the local DB, so the module-level handle is already open. Best-effort:
  * a closed/missing DB or an empty `rows` list is a silent no-op, never a throw.
+ *
+ * SUPPRESSED like the snapshot apply. These rows arrive FROM the peer as the RETURN LEG of a sync this
+ * device just ran — they are the sync's own convergence write, not a local user edit, so they must not
+ * advance the store's user-data version. Both return legs land here (the `/sync-push` ack in
+ * {@link pushFullDbToPeer} and the pull-based `/sync-converge-contributions` POST wired in
+ * {@link startFullDbServer}), and both run AFTER `applyMergedSnapshot` has closed its own
+ * `runWhileApplyingSyncSnapshot` scope — so without this wrapper every pass ended by bumping
+ * `getUserDataVersion()` past the value the paired call-home had just paired its digest with, the
+ * `lastMergedVersion === versionBefore` gate never held again, and the phone re-pulled the whole ~17MB
+ * snapshot forever instead of probing `/sync-digest.json`. A genuine LOCAL contribution edit is made
+ * outside this scope and still counts. UI notifications are NOT suppressed, so screens still refresh.
  */
 export function applyIncomingSharedContributions(rows: PushAckContributionRow[]): void {
   if (rows.length === 0) return;
   const handle = expoDb as { runSync?: (sql: string, params?: unknown[]) => unknown } | null;
   if (!handle || typeof handle.runSync !== 'function') return;
-  for (const row of rows) {
-    upsertContributionRowLww(handle as { runSync: (sql: string, params?: unknown[]) => unknown }, row);
-  }
+  runWhileApplyingSyncSnapshot(() => {
+    for (const row of rows) {
+      upsertContributionRowLww(handle as { runSync: (sql: string, params?: unknown[]) => unknown }, row);
+    }
+  });
   // The native change listener (enableChangeListener: true) fires per-row on a real device, but bump
   // explicitly too (mirrors paired-desktop.ts) so the "shared circles" screens refresh even in a host
   // without that listener wired (e.g. the desktop's own sql.js-backed app view, if it ever pushes).

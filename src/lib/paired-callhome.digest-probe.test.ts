@@ -23,6 +23,16 @@
  * re-pulled — this test fails on `pass 2` (and on the direct "apply must not advance the counter"
  * assertion). After the fix (the apply runs inside `runWhileApplyingSyncSnapshot`), the counter is
  * stable across the apply and the probe re-arms.
+ *
+ * The suite then covers the SECOND churn source that kept the probe dead even after the apply was
+ * suppressed: the sync's RETURN LEGS. A pass remembers its digest against `versionBefore` and only THEN
+ * runs `closeLoop`, whose `/sync-push` ack (and, on the pull fallback, the desktop's
+ * `/sync-converge-contributions` POST) hands back the desktop's merged pooled contribution rows. Those
+ * land in `shared_circle_contributions` — genuine user data, deliberately NOT a bookkeeping table —
+ * OUTSIDE the apply's suppression scope, so every pass advanced the counter past the value it had just
+ * paired its digest with and invalidated its OWN gate. The return-leg cases below drive the REAL
+ * `applyIncomingSharedContributions` for both legs, and the control case proves the gate still fires for
+ * a contribution the USER edits locally.
  */
 
 import { getTableColumns } from 'drizzle-orm';
@@ -34,6 +44,7 @@ import { addColumnIfMissing, DDL } from '@/data/ddl';
 import * as schema from '@/data/schema';
 import { createSqlJsClient, type SqlJsClient } from '@/data/sqljs-driver';
 import { getUserDataVersion } from '@/data/store';
+import { applyIncomingSharedContributions } from './db-handoff';
 import type { DbSnapshot } from './db-merge';
 import { resetUnchangedMemoForTests, runPairedCallHome, seedMergedDigestForFreshPair } from './paired-callhome';
 import { readPairedDesktop, writePairedDesktop } from './paired-desktop';
@@ -75,9 +86,22 @@ jest.mock('@/data/db', () => {
     hasDatabase: true,
   };
 });
-// Keep importing paired-callhome from dragging the native LAN server / expo-file-system into Node — the
-// tests inject every side effect, so these defaults are never invoked.
+// expo-file-system is only reachable through db-handoff's snapshot/install helpers, which these tests
+// never call — stub it so requiring the REAL db-handoff (for the return-leg apply below) stays Node-safe.
+jest.mock('expo-file-system', () => ({
+  File: class {
+    uri = '';
+  },
+  Directory: class {
+    uri = '';
+  },
+  Paths: { document: { uri: 'file:///docs' }, cache: { uri: 'file:///cache' } },
+}));
+// The transport seams are injected per-test, so the network/LAN-server entry points are stubbed. But the
+// module is otherwise REAL: `applyIncomingSharedContributions` — the return-leg apply this suite exercises
+// — must be the production implementation, not a jest.fn, or the regression it guards is unobservable.
 jest.mock('./db-handoff', () => ({
+  ...(jest.requireActual('./db-handoff') as object),
   computeDeviceSync: jest.fn(),
   computeDeviceSyncCached: jest.fn(),
   commitDeviceSync: jest.fn(),
@@ -283,15 +307,53 @@ function servingDigestWithProbe(digest: string) {
   return { computeSync, transfers, merged };
 }
 
-/** Deps that run the REAL apply as `commit` and no-op every transport/UI seam. */
-function makeDeps(computeSync: jest.Mock) {
+/**
+ * A pooled `shared_circle_contributions` row shaped like the ones the desktop's merged pool hands back
+ * on a return leg. Each call uses a fresh id/stamp so the LWW upsert performs a REAL write (and so fires
+ * a real change event) — the same thing production's "returning 15 merged contribution row(s)" does.
+ */
+const contributionRow = (id: string, updatedAt: number) => ({
+  id: `vcs:desktop:${id}`,
+  shared_circle_id: 'vcs',
+  contributor_id: 'desktop',
+  name: id,
+  updated_at: updatedAt,
+  deleted: 0,
+});
+
+/**
+ * Deps that run the REAL apply as `commit` and no-op every transport/UI seam.
+ *
+ * `returnLeg` models what the desktop hands back AFTER the snapshot apply has finished — the pooled
+ * contribution rows the `/sync-push` ack carries (`pushAck`) or the `/sync-converge-contributions` POST
+ * the desktop makes back into the phone's LAN server while it pulls (`converge`). Both are applied by
+ * the REAL `applyIncomingSharedContributions`, so their writes hit the real store exactly as they do on
+ * a device. When `converge` rows are supplied the push is reported as FAILED, so `closeLoop` takes the
+ * legacy pull fallback and the converge return-leg is the one that fires.
+ */
+function makeDeps(
+  computeSync: jest.Mock,
+  returnLeg: { pushAck?: Record<string, unknown>[]; converge?: Record<string, unknown>[] } = {},
+) {
+  const convergeRows = returnLeg.converge;
   return {
     computeSync,
     commit: applyMergedSnapshot,
-    startServer: jest.fn().mockResolvedValue({ host: null, port: 0, token: '', deepLink: null, stop: jest.fn() }),
-    requestConverge: jest.fn().mockResolvedValue(false),
+    startServer: jest
+      .fn()
+      .mockResolvedValue({ host: '10.0.0.9', port: 1, token: 't', deepLink: null, stop: jest.fn() }),
+    requestConverge: jest.fn(async () => {
+      // The desktop pulls our union, merges the pooled contributions on its side, then POSTs the merged
+      // set back to the server instance we just stood up — `startFullDbServer`'s `onContributions`.
+      if (convergeRows) applyIncomingSharedContributions(convergeRows as never);
+      return true;
+    }),
     // A successful outbound push short-circuits closeLoop, so no LAN server is stood up in the test.
-    pushDb: jest.fn().mockResolvedValue(true),
+    pushDb: jest.fn(async () => {
+      if (convergeRows) return false;
+      if (returnLeg.pushAck) applyIncomingSharedContributions(returnLeg.pushAck as never);
+      return true;
+    }),
     navigateToReview: jest.fn(),
     now: () => 5000,
     scheduleServerStop: jest.fn(),
@@ -352,6 +414,81 @@ describe('paired call-home digest probe — real store + real apply (production 
     const third = await runPairedCallHome(makeDeps(computeSync));
     expect(computeSync.mock.calls[2][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
     expect(third).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(transfers.count).toBe(2);
+  });
+
+  it('does not advance the user-data version when a return leg applies peer-returned contribution rows', async () => {
+    // Rows that arrive FROM the peer as a sync's return leg are that sync's own convergence write, not a
+    // local user edit — so, exactly like the snapshot apply, they must leave the user-data signal alone.
+    const versionBeforeReturnLeg = getUserDataVersion();
+
+    applyIncomingSharedContributions([contributionRow('friendA', 100), contributionRow('friendB', 100)] as never);
+
+    const versionAfterReturnLeg = getUserDataVersion();
+
+    expect(versionAfterReturnLeg).toBe(versionBeforeReturnLeg);
+  });
+
+  it('re-arms the probe when the /sync-push ack return leg applies pooled contribution rows', async () => {
+    // THE SELF-PERPETUATING BUG. `rememberMergedPayload` pairs the digest with `versionBefore`, and only
+    // THEN does `closeLoop` push — whose ack carries the desktop's merged pooled contributions back.
+    // `shared_circle_contributions` is genuine user data (deliberately NOT a bookkeeping table), so
+    // before the fix that return-leg write advanced the user-data counter AFTER the digest was
+    // remembered: every pass invalidated its own gate, `knownDigest` was withheld forever, and the phone
+    // re-pulled the whole ~17.7MB snapshot on every idle foreground.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+    const pushAck = [contributionRow('friendA', 100), contributionRow('friendB', 100)];
+
+    const first = await runPairedCallHome(makeDeps(computeSync, { pushAck }));
+    const second = await runPairedCallHome(makeDeps(computeSync, { pushAck: [contributionRow('friendC', 200)] }));
+
+    expect(first).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(second).toEqual({ status: 'unchanged' });
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(transfers.count).toBe(1);
+  });
+
+  it('re-arms the probe when the /sync-converge return leg applies pooled contribution rows', async () => {
+    // The pull fallback has its OWN return leg: the desktop pulls our union, merges the pool on its side,
+    // then POSTs the merged rows back to the phone's ephemeral LAN server (`onContributions`). Production
+    // logs show it writing the same rows the push ack does, so it must be suppressed identically —
+    // otherwise a device that falls back to the pull keeps the bug the push path just lost.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+    const converge = [contributionRow('friendA', 100), contributionRow('friendB', 100)];
+
+    const first = await runPairedCallHome(makeDeps(computeSync, { converge }));
+    const second = await runPairedCallHome(makeDeps(computeSync, { converge: [contributionRow('friendC', 200)] }));
+
+    expect(first).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(second).toEqual({ status: 'unchanged' });
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(transfers.count).toBe(1);
+  });
+
+  it('still forces a full pull when the USER edits a contribution between passes (the gate is not weakened)', async () => {
+    // The control. Suppression is scoped to the sync's OWN return-leg writes — a contribution the USER
+    // changes locally is a real edit the next sync must carry, so it must still withhold the digest and
+    // force the verifying pull. (This is why `shared_circle_contributions` stays OUT of the bookkeeping
+    // table set: the table is user data; only a sync-applied write to it is exempt.)
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+    const pushAck = [contributionRow('friendA', 100)];
+
+    await runPairedCallHome(makeDeps(computeSync, { pushAck }));
+    // A LOCAL contribution edit — written outside every sync-apply scope, exactly like a user action.
+    (dbHolder.client as SqlJsClient).runSync(
+      'INSERT INTO shared_circle_contributions (id, shared_circle_id, contributor_id, name, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?)',
+      ['vcs:me:friendMine', 'vcs', 'me', 'Friend Mine', 500, 0],
+    );
+    const second = await runPairedCallHome(makeDeps(computeSync, { pushAck }));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'decided', decision: 'auto-apply' });
     expect(transfers.count).toBe(2);
   });
 
