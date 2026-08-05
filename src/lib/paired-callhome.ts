@@ -16,16 +16,17 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 
 import {
+  type CachedDeviceSync,
   commitDeviceSync,
-  computeDeviceSync,
+  computeDeviceSyncCached,
   pushFullDbToPeer,
   requestPeerConverge,
   startFullDbServer,
 } from './db-handoff';
+import { getVersion } from '@/data/store';
 import { beginSyncStatus, endSyncStatus } from '@/hooks/use-sync-status';
 import { showInfoPill } from '@/hooks/use-success-toast';
 
-import type { DbSnapshot, MergeResult } from './db-merge';
 import type { FullDbServerHandle } from './full-db-server.native';
 import {
   readPairedDesktop,
@@ -49,7 +50,60 @@ export type CallHomeOutcome =
   | { status: 'not-paired' }
   | { status: 'already-running' }
   | { status: 'unreachable' }
+  /** The Mac served a payload we already merged and nothing changed locally — no work was done. */
+  | { status: 'unchanged' }
   | { status: 'decided'; decision: SyncDecision };
+
+/**
+ * UNCHANGED-PAYLOAD SHORT-CIRCUIT state (see {@link computeDeviceSyncCached}).
+ *
+ * The phone calls home on every foreground, and the Mac is usually idle between them: production logs
+ * show consecutive syncs moving the whole ~17MB database and merging ~4,700 people + ~8,400
+ * touchpoints to reach the same row counts it started with. Remembering the digest of the payload we
+ * last merged lets the next pass stop right after the fetch.
+ *
+ * Two conditions must BOTH hold, because an unchanged remote says nothing about local edits:
+ *   - the pulled body digests to `lastMergedDigest` (the Mac hasn't moved), AND
+ *   - the reactive store version still equals `lastMergedVersion` (nothing was written locally since —
+ *     every local write bumps it, including the sync's own apply).
+ *
+ * When both hold, the previous pass already drove local and remote to the same union, so re-deriving
+ * it can only reproduce that state. Anything that could invalidate the assumption — a local write, a
+ * changed payload, an unreachable Mac, a pass that ended in a prompt rather than a settled union —
+ * clears the memo, so the short-circuit can only ever skip provably-redundant work. Module-scoped and
+ * memory-only: a relaunch starts cold and does one full pass, which is also what re-establishes the
+ * memo after any change.
+ */
+let lastMergedDigest: string | null = null;
+let lastMergedVersion: number | null = null;
+
+/** Forget the short-circuit memo so the next pass does a full merge. */
+function invalidateUnchangedMemo(): void {
+  lastMergedDigest = null;
+  lastMergedVersion = null;
+}
+
+/**
+ * Remember that `digest` has been fully merged at the current store version. Called only when a pass
+ * ends with local and remote genuinely converged (a `noop`, or an `auto-apply` that committed).
+ *
+ * A pull that reports no digest (an injected/legacy `computeSync`) simply CLEARS the memo rather than
+ * recording an unusable one — the short-circuit is an optimisation, so "don't know" must degrade to
+ * "do the full pass", never to a false match.
+ */
+function rememberMergedPayload(digest: string | undefined, version: number): void {
+  if (!digest) {
+    invalidateUnchangedMemo();
+    return;
+  }
+  lastMergedDigest = digest;
+  lastMergedVersion = version;
+}
+
+/** Exposed for tests so a suite can start from a known-cold memo. */
+export function resetUnchangedMemoForTests(): void {
+  invalidateUnchangedMemo();
+}
 
 /** How long the phone keeps serving its union after triggering the desktop converge (mirrors import.tsx). */
 const CONVERGE_SERVE_GRACE_MS = 60_000;
@@ -128,8 +182,13 @@ function yieldToEventLoop(): Promise<void> {
 
 /** Injectable side effects — real implementations by default; mocks in tests. */
 export type CallHomeDeps = {
-  computeSync?: typeof computeDeviceSync;
+  computeSync?: typeof computeDeviceSyncCached;
   commit?: typeof commitDeviceSync;
+  /**
+   * Read the reactive store version — the "has anything been written locally?" signal the
+   * unchanged-payload short-circuit pairs with the payload digest. Injectable so tests can drive it.
+   */
+  getStoreVersion?: () => number;
   startServer?: typeof startFullDbServer;
   requestConverge?: typeof requestPeerConverge;
   /**
@@ -265,8 +324,9 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
   if (!paired) return { status: 'not-paired' };
   if (!beginPairedSync()) return { status: 'already-running' };
 
-  const computeSync = deps.computeSync ?? computeDeviceSync;
+  const computeSync = deps.computeSync ?? computeDeviceSyncCached;
   const commit = deps.commit ?? commitDeviceSync;
+  const readVersion = deps.getStoreVersion ?? getVersion;
   const startServer = deps.startServer ?? startFullDbServer;
   const requestConverge = deps.requestConverge ?? requestPeerConverge;
   const now = deps.now ?? Date.now;
@@ -282,36 +342,51 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
     onSyncStart();
     await yieldThread();
 
-    let synced: {
-      result: MergeResult;
-      remote: DbSnapshot;
-      local: DbSnapshot;
-      resolved: { host: string; port: number | string; token: string };
-    };
+    // Offer the digest of the payload we last merged ONLY while nothing has been written locally
+    // since. A local edit makes the union genuinely different even against an identical remote, so in
+    // that case we withhold the digest and force the full pass.
+    const versionBefore = readVersion();
+    const knownDigest =
+      lastMergedDigest !== null && lastMergedVersion === versionBefore ? lastMergedDigest : undefined;
+
+    let synced: CachedDeviceSync;
     try {
-      synced = await computeSync({
-        host: paired.lastKnownHost ?? '',
-        port: paired.lastKnownPort ?? '',
-        token: paired.token,
-        // No QR candidate list on a stored pairing — the primary host + mDNS fallback cover it.
-        hosts: [],
-      });
+      synced = await computeSync(
+        {
+          host: paired.lastKnownHost ?? '',
+          port: paired.lastKnownPort ?? '',
+          token: paired.token,
+          // No QR candidate list on a stored pairing — the primary host + mDNS fallback cover it.
+          hosts: [],
+        },
+        { knownDigest },
+      );
     } catch {
       // Truly unreachable AFTER the built-in mDNS fallback. Leave `last_synced_at` stale so Settings'
       // "Paired · last synced …" row is the gentle re-pair affordance, and surface an HONEST,
       // non-interrupting notice (throttled info pill) so the user can tell the sync silently failed
       // instead of trusting the "Syncing…" chip that just cleared. Never a blocking alert on every open.
       onUnreachable();
+      // A failed pull tells us nothing about what the Mac holds now, so don't keep trusting the memo.
+      invalidateUnchangedMemo();
       return { status: 'unreachable' };
     }
 
-    const { result, local, resolved } = synced;
+    const { resolved } = synced;
 
     // Refresh the stored coords + last-synced stamp on every successful connect, so the next open
     // reconnects fast to the address that actually answered. A good connect also clears the
     // unreachable-notice cooldown so a LATER failure notifies promptly instead of being throttled.
     updatePairedDesktopConnection({ host: resolved.host, port: resolved.port, syncedAt: now() });
     lastUnreachableNoticeAt = 0;
+
+    if (synced.unchanged) {
+      // The Mac served exactly what we merged last time and nothing was written locally in between,
+      // so the union is already in place. Nothing was parsed, read, merged, committed or pushed.
+      return { status: 'unchanged' };
+    }
+
+    const { result, local } = synced;
 
     const decision = decideSyncAction({
       paired: true,
@@ -330,6 +405,10 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       await yieldThread();
       // Silently commit the unambiguous union, then close the loop so the desktop converges too.
       commit(result.merged);
+      // The commit just wrote (and bumped the store), so pair the digest with the version as it
+      // stands AFTER the write — that is the state a later "nothing changed locally" check compares
+      // against. Recorded before the converge, which only pushes what we already hold.
+      rememberMergedPayload(synced.digest, readVersion());
       await closeLoop(
         {
           startServer,
@@ -345,9 +424,17 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
     } else if (decision === 'prompt-conflicts' || decision === 'prompt-enrichment') {
       // Hand the human-decision cases to the EXISTING review surface (import.tsx re-pulls + shows the
       // CircleConflictResolver / summary, then applies + converges on confirm).
+      // Nothing is settled until the user decides, so the memo must NOT claim this payload is merged.
+      invalidateUnchangedMemo();
       deps.navigateToReview({ host: resolved.host, port: resolved.port, token: paired.token });
+    } else if (decision === 'noop') {
+      // Already identical — the merge changed nothing, so this payload is genuinely "merged" and a
+      // repeat of it can be short-circuited.
+      rememberMergedPayload(synced.digest, readVersion());
+    } else {
+      // 'full-preview' can't occur here (paired === true), but never leave a stale memo behind.
+      invalidateUnchangedMemo();
     }
-    // 'noop' → nothing (silent). 'full-preview' can't occur here (paired === true).
 
     return { status: 'decided', decision };
   } finally {

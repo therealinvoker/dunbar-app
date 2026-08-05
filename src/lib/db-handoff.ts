@@ -18,6 +18,7 @@ import {
   looksLikeSqlite,
   type PushAckContributionRow,
   serializeSuppressedIdentities,
+  snapshotDigest,
   type SuppressedIdentityWire,
 } from './full-db-wire';
 import {
@@ -167,11 +168,20 @@ class SyncUnreachableError extends Error {
   }
 }
 
-/** One attempt to pull + parse a peer's JSON snapshot from a specific host. */
+/**
+ * One attempt to pull a peer's JSON snapshot BODY from a specific host. Deliberately returns the raw
+ * text unparsed: parsing a ~17MB body costs real time on the JS thread, and the caller may be able to
+ * skip it entirely once the body's digest proves it is one we already merged (see
+ * {@link computeDeviceSyncCached}). Parsing is therefore deferred to {@link parsePulledSnapshot}.
+ *
+ * Deferring does not change which host wins or which errors retry: a malformed body was never retried
+ * against another host (only a NETWORK failure is), so the parse error surfaces from the same host it
+ * always did — just a few lines later.
+ */
 async function fetchSnapshotOnce(
   params: { host: string; port: number | string; token: string },
   timeoutMs: number,
-): Promise<DbSnapshot> {
+): Promise<string> {
   const url = buildSyncSnapshotUrl({ host: String(params.host), port: params.port, token: params.token });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -185,7 +195,11 @@ async function fetchSnapshotOnce(
   }
   if (res.status === 403) throw new Error('That code expired or was already used. Create a new one.');
   if (!res.ok) throw new Error(`Your other device responded ${res.status}.`);
-  const text = await res.text();
+  return res.text();
+}
+
+/** Parse a pulled body, raising the same user-facing error the inline parse used to raise. */
+function parsePulledSnapshot(text: string): DbSnapshot {
   try {
     return parseSnapshotPayload(text);
   } catch {
@@ -231,7 +245,7 @@ const defaultDiscoverSyncHost: DiscoverSyncHost = async (token, timeoutMs) => {
  * the discovered one) so callers can address the convergence return hop at the reachable host too. 403
  * / parse errors are NOT retried (the peer answered — it just refused/spoke gibberish).
  */
-export async function fetchRemoteSnapshot(
+export async function fetchRemoteSnapshotText(
   params: { host: string; port: number | string; token: string; hosts?: string[] },
   timeoutMs = 30000,
   opts: {
@@ -239,7 +253,7 @@ export async function fetchRemoteSnapshot(
     discoverTimeoutMs?: number;
     onResolved?: (coords: { host: string; port: number | string; token: string }) => void;
   } = {},
-): Promise<DbSnapshot> {
+): Promise<string> {
   const discover = opts.discover ?? defaultDiscoverSyncHost;
   const primary = String(params.host);
   const token = String(params.token);
@@ -248,9 +262,9 @@ export async function fetchRemoteSnapshot(
   // 1) Primary QR host — the fast/happy path.
   tried.add(primary);
   try {
-    const snapshot = await fetchSnapshotOnce(params, timeoutMs);
+    const text = await fetchSnapshotOnce(params, timeoutMs);
     opts.onResolved?.({ host: primary, port: params.port, token });
-    return snapshot;
+    return text;
   } catch (err) {
     if (!(err instanceof SyncUnreachableError)) throw err;
   }
@@ -264,9 +278,9 @@ export async function fetchRemoteSnapshot(
     tried.add(host);
     const retry = { host, port: params.port, token };
     try {
-      const snapshot = await fetchSnapshotOnce(retry, timeoutMs);
+      const text = await fetchSnapshotOnce(retry, timeoutMs);
       opts.onResolved?.(retry);
-      return snapshot;
+      return text;
     } catch (err) {
       // A network miss on one candidate just means "try the next". A definitive answer (403/garbage)
       // is the same server refusing/misspeaking on every interface, so surface it.
@@ -283,11 +297,24 @@ export async function fetchRemoteSnapshot(
     (discovered.host !== primary || String(discovered.port) !== String(params.port));
   if (discovered && isNewHost) {
     const retry = { host: discovered.host, port: discovered.port, token };
-    const snapshot = await fetchSnapshotOnce(retry, timeoutMs);
+    const text = await fetchSnapshotOnce(retry, timeoutMs);
     opts.onResolved?.(retry);
-    return snapshot;
+    return text;
   }
   throw new Error(SYNC_UNREACHABLE_MESSAGE);
+}
+
+/** {@link fetchRemoteSnapshotText} + parse — the pulled peer snapshot as row arrays. */
+export async function fetchRemoteSnapshot(
+  params: { host: string; port: number | string; token: string; hosts?: string[] },
+  timeoutMs = 30000,
+  opts: {
+    discover?: DiscoverSyncHost;
+    discoverTimeoutMs?: number;
+    onResolved?: (coords: { host: string; port: number | string; token: string }) => void;
+  } = {},
+): Promise<DbSnapshot> {
+  return parsePulledSnapshot(await fetchRemoteSnapshotText(params, timeoutMs, opts));
 }
 
 /**
@@ -327,6 +354,68 @@ export async function computeDeviceSync(
         });
   const local = readLocalSnapshot();
   return { result: mergeDatabases(local, remote), remote, local, resolved };
+}
+
+/** The coords a snapshot was actually pulled from (QR host, a candidate, or the mDNS-discovered one). */
+export type ResolvedCoords = { host: string; port: number | string; token: string };
+
+/**
+ * A call-home pull that may SHORT-CIRCUIT. `unchanged` means the peer served a payload byte-identical
+ * to one this device already merged, so nothing below the fetch was computed.
+ */
+export type CachedDeviceSync =
+  | { unchanged: true; digest: string; resolved: ResolvedCoords }
+  | {
+      unchanged: false;
+      digest: string;
+      resolved: ResolvedCoords;
+      result: MergeResult;
+      remote: DbSnapshot;
+      local: DbSnapshot;
+    };
+
+/**
+ * {@link computeDeviceSync} with an UNCHANGED-PAYLOAD early-out, for the repeating background
+ * call-home (the manual/QR flows keep using `computeDeviceSync`, which always does the full pass).
+ *
+ * The phone calls home on every foreground. When the Mac's database hasn't moved since the last pass,
+ * the pulled body is byte-for-byte what we merged last time, and the whole pipeline below the fetch —
+ * parse a ~17MB JSON, read the entire local DB into row arrays, run the union merge, diff it against
+ * local — is provably wasted: it can only conclude "no delta". `opts.knownDigest` lets the caller name
+ * the payload it last merged; when the digest matches we return immediately.
+ *
+ * The digest alone is NOT sufficient to skip work — an unchanged REMOTE says nothing about LOCAL edits
+ * made since. The caller is responsible for pairing it with a local-change check before trusting the
+ * short-circuit (see the call-home's `remoteUnchangedSince` guard).
+ */
+export async function computeDeviceSyncCached(
+  params: { host: string; port: number | string; token: string; hosts?: string[] },
+  opts: { timeoutMs?: number; knownDigest?: string } = {},
+): Promise<CachedDeviceSync> {
+  // DESKTOP-AS-PULLER: same injected-JSON path computeDeviceSync honours (see its comment).
+  const injected = (globalThis as { __dunbarSyncRemoteJson?: string }).__dunbarSyncRemoteJson;
+  let resolved: ResolvedCoords = {
+    host: String(params.host),
+    port: params.port,
+    token: String(params.token),
+  };
+  const text =
+    typeof injected === 'string' && injected.length > 0
+      ? injected
+      : await fetchRemoteSnapshotText(params, opts.timeoutMs, {
+          onResolved: (coords) => {
+            resolved = coords;
+          },
+        });
+
+  const digest = snapshotDigest(text);
+  if (opts.knownDigest !== undefined && opts.knownDigest === digest) {
+    return { unchanged: true, digest, resolved };
+  }
+
+  const remote = parsePulledSnapshot(text);
+  const local = readLocalSnapshot();
+  return { unchanged: false, digest, resolved, result: mergeDatabases(local, remote), remote, local };
 }
 
 /**

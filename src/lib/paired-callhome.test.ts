@@ -14,9 +14,9 @@ import { type SqlJsStatic } from 'sql.js';
 import { DDL } from '@/data/ddl';
 import * as schema from '@/data/schema';
 import { createSqlJsClient, type SqlJsClient } from '@/data/sqljs-driver';
-import type { DbSnapshot } from './db-merge';
+import type { DbSnapshot, MergeResult } from './db-merge';
 import { readPairedDesktop, writePairedDesktop } from './paired-desktop';
-import { runPairedCallHome } from './paired-callhome';
+import { resetUnchangedMemoForTests, runPairedCallHome } from './paired-callhome';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const initSqlJs = require('sql.js/dist/sql-asm.js') as (config?: unknown) => Promise<SqlJsStatic>;
@@ -31,7 +31,7 @@ jest.mock('@/data/db', () => ({
   },
   hasDatabase: true,
 }));
-jest.mock('@/data/store', () => ({ bumpVersion: jest.fn() }));
+jest.mock('@/data/store', () => ({ bumpVersion: jest.fn(), getVersion: jest.fn(() => 0) }));
 // Mock the shared toast store so the DEFAULT honest-status notifier can be asserted without a real
 // subscriber. Only the default-path tests (which don't inject `onUnreachable`) exercise this.
 jest.mock('@/hooks/use-success-toast', () => ({ showInfoPill: jest.fn() }));
@@ -46,6 +46,7 @@ jest.mock('expo-keep-awake', () => ({
 // imports above by babel-jest, so `paired-callhome` still loads through this stub.
 jest.mock('./db-handoff', () => ({
   computeDeviceSync: jest.fn(),
+  computeDeviceSyncCached: jest.fn(),
   commitDeviceSync: jest.fn(),
   startFullDbServer: jest.fn(),
   requestPeerConverge: jest.fn(),
@@ -135,7 +136,137 @@ function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = 
   };
 }
 
+/**
+ * A `computeSync` stub that behaves like the real `computeDeviceSyncCached`: it serves a payload with
+ * the given digest and honours the caller's `knownDigest` short-circuit.
+ */
+function servingDigest(digest: string, result?: Partial<Pick<MergeResult, 'merged' | 'conflicts'>>) {
+  return jest.fn(async (_params: unknown, opts?: { knownDigest?: string }) => {
+    if (opts?.knownDigest === digest) {
+      return { unchanged: true as const, digest, resolved: { host: 'h', port: 1, token: 'tok' } };
+    }
+    return {
+      unchanged: false as const,
+      digest,
+      resolved: { host: 'h', port: 1, token: 'tok' },
+      result: { merged: result?.merged ?? emptySnapshot(), conflicts: result?.conflicts ?? [], stats: emptyStats },
+      remote: emptySnapshot(),
+      local: emptySnapshot(),
+    };
+  });
+}
+
+describe('runPairedCallHome — unchanged-payload short-circuit', () => {
+  beforeEach(() => {
+    resetUnchangedMemoForTests();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+  });
+
+  it('should skip the merge entirely when the Mac re-serves a payload we already merged', async () => {
+    // The phone calls home on every foreground; an idle Mac serves the identical ~17MB body each time.
+    // The second pass must recognise it and stop right after the fetch.
+    const computeSync = servingDigest('digest-A');
+
+    const first = await runPairedCallHome(makeDeps({ computeSync }));
+    const second = await runPairedCallHome(makeDeps({ computeSync }));
+
+    expect(first).toEqual({ status: 'decided', decision: 'noop' });
+    expect(second).toEqual({ status: 'unchanged' });
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'digest-A' });
+  });
+
+  it('should NOT short-circuit when the payload changed, even after a settled pass', async () => {
+    const first = servingDigest('digest-A');
+    const changed = servingDigest('digest-B');
+
+    await runPairedCallHome(makeDeps({ computeSync: first }));
+    const outcome = await runPairedCallHome(makeDeps({ computeSync: changed }));
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'noop' });
+  });
+
+  it('should NOT short-circuit when something was written locally since the last pass', async () => {
+    // An unchanged REMOTE says nothing about local edits — the union genuinely differs, so the digest
+    // alone must never be enough to skip the pass.
+    const computeSync = servingDigest('digest-A');
+    const version = jest.fn<number, []>().mockReturnValue(7);
+
+    await runPairedCallHome(makeDeps({ computeSync, getStoreVersion: version }));
+    version.mockReturnValue(8); // a local write bumped the store
+    const outcome = await runPairedCallHome(makeDeps({ computeSync, getStoreVersion: version }));
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'noop' });
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined });
+  });
+
+  it('should forget the memo when the Mac becomes unreachable', async () => {
+    // A failed pull tells us nothing about what the Mac holds now.
+    const computeSync = servingDigest('digest-A');
+    await runPairedCallHome(makeDeps({ computeSync }));
+
+    await runPairedCallHome(makeDeps({ computeSync: jest.fn().mockRejectedValue(new Error('offline')) }));
+    const afterRecovery = await runPairedCallHome(makeDeps({ computeSync }));
+
+    expect(afterRecovery).toEqual({ status: 'decided', decision: 'noop' });
+  });
+
+  it('should NOT remember a payload that ended in a conflict prompt', async () => {
+    // Nothing is settled until the user decides, so the same payload must be re-offered next time.
+    const conflicted = servingDigest('digest-A', {
+      merged: { ...emptySnapshot(), people: [person('p1'), person('p2')] },
+      conflicts: [
+        { key: 'k1', name: 'Alex', localCircle: 'inner', remoteCircle: 'close', locked: null, suggested: null },
+      ],
+    });
+
+    const first = await runPairedCallHome(makeDeps({ computeSync: conflicted }));
+    const second = await runPairedCallHome(makeDeps({ computeSync: conflicted }));
+
+    expect(first).toEqual({ status: 'decided', decision: 'prompt-conflicts' });
+    expect(second).toEqual({ status: 'decided', decision: 'prompt-conflicts' });
+  });
+
+  it('should short-circuit WITHOUT committing, converging or touching the wake lock', async () => {
+    const computeSync = servingDigest('digest-A');
+    await runPairedCallHome(makeDeps({ computeSync }));
+
+    const deps = makeDeps({ computeSync });
+    await runPairedCallHome(deps);
+
+    expect(deps.commit).not.toHaveBeenCalled();
+    expect(deps.startServer).not.toHaveBeenCalled();
+    expect(deps.pushDb).not.toHaveBeenCalled();
+    expect(deps.keepAwake).not.toHaveBeenCalled();
+  });
+
+  it('should still clear the sync indicator on a short-circuited pass', async () => {
+    const computeSync = servingDigest('digest-A');
+    await runPairedCallHome(makeDeps({ computeSync }));
+
+    const deps = makeDeps({ computeSync });
+    await runPairedCallHome(deps);
+
+    expect(deps.onSyncStart).toHaveBeenCalledTimes(1);
+    expect(deps.onSyncEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('should refresh the stored connection stamp even when short-circuiting', async () => {
+    // The Mac answered, so "last synced" is honestly now — the pass just had nothing to do.
+    const computeSync = servingDigest('digest-A');
+    await runPairedCallHome(makeDeps({ computeSync, now: () => 1000 }));
+
+    await runPairedCallHome(makeDeps({ computeSync, now: () => 9999 }));
+    const paired = readPairedDesktop();
+
+    expect(paired?.lastSyncedAt).toBe(9999);
+  });
+});
+
 describe('runPairedCallHome', () => {
+  beforeEach(() => {
+    resetUnchangedMemoForTests();
+  });
+
   it('should do nothing (and not connect) when the phone is not paired', async () => {
     const deps = makeDeps();
 
@@ -159,12 +290,16 @@ describe('runPairedCallHome', () => {
 
     await runPairedCallHome(deps);
 
-    expect(deps.computeSync).toHaveBeenCalledWith({
-      host: '192.168.1.42',
-      port: 6060,
-      token: 'lan-token',
-      hosts: [],
-    });
+    expect(deps.computeSync).toHaveBeenCalledWith(
+      {
+        host: '192.168.1.42',
+        port: 6060,
+        token: 'lan-token',
+        hosts: [],
+      },
+      // Second argument carries the unchanged-payload short-circuit hint; cold, so nothing to offer.
+      { knownDigest: undefined },
+    );
   });
 
   it('should report unreachable (and NOT refresh last_synced_at) when the connect fails', async () => {

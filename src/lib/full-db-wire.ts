@@ -587,6 +587,29 @@ export function parseSuppressedIdentities(text: string): SuppressedIdentityWire[
 const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
 /**
+ * Reverse lookup for {@link base64ToBytes}, indexed by char code (-1 = not a base64 character).
+ *
+ * The decoder used to call `B64_CHARS.indexOf(...)` once per character. On the sync PUSH leg that runs
+ * over a ~22MB base64 string (the 17MB database as `base64Sync` returns it), i.e. ~22 million linear
+ * scans of a 64-character string — a quarter-second of dead JS on a fast desktop, and several times
+ * that on Hermes, blocking the thread while the phone prepares its outbound DB. A 128-entry table
+ * turns each lookup into one array read. Identical output, including for the malformed/padded input
+ * the scan below already tolerated.
+ */
+const B64_LOOKUP = (() => {
+  const table = new Int8Array(128).fill(-1);
+  for (let i = 0; i < B64_CHARS.length; i += 1) table[B64_CHARS.charCodeAt(i)] = i;
+  return table;
+})();
+
+/** Index of a base64 character, or -1 for padding/garbage — the table-driven `indexOf` equivalent. */
+function b64Index(str: string, at: number): number {
+  const code = str.charCodeAt(at);
+  // NaN (past the end) and any code ≥ 128 fall through to -1, matching `indexOf`'s miss.
+  return code < 128 ? B64_LOOKUP[code] : -1;
+}
+
+/**
  * Decode standard base64 to bytes WITHOUT relying on `atob`/`Buffer` (neither is guaranteed under
  * Hermes). Used to turn the snapshot's base64 (from expo-file-system `base64Sync`) into the raw bytes
  * the LAN server writes.
@@ -597,16 +620,40 @@ export function base64ToBytes(b64: string): Uint8Array {
   const out = new Uint8Array(len);
   let outIndex = 0;
   for (let i = 0; i < clean.length; i += 4) {
-    const c0 = B64_CHARS.indexOf(clean[i]);
-    const c1 = B64_CHARS.indexOf(clean[i + 1]);
-    const c2 = B64_CHARS.indexOf(clean[i + 2]);
-    const c3 = B64_CHARS.indexOf(clean[i + 3]);
+    const c0 = b64Index(clean, i);
+    const c1 = b64Index(clean, i + 1);
+    const c2 = b64Index(clean, i + 2);
+    const c3 = b64Index(clean, i + 3);
     const triple = (c0 << 18) | (c1 << 12) | ((c2 & 63) << 6) | (c3 & 63);
     if (outIndex < len) out[outIndex++] = (triple >> 16) & 0xff;
     if (c2 !== -1 && outIndex < len) out[outIndex++] = (triple >> 8) & 0xff;
     if (c3 !== -1 && outIndex < len) out[outIndex++] = triple & 0xff;
   }
   return out;
+}
+
+/**
+ * Content digest of a raw `/sync-snapshot.json` body, used to recognise a payload the phone has
+ * ALREADY merged so a repeat call-home can skip parsing, reading the local DB, merging, and pushing.
+ *
+ * Two independent 32-bit FNV-1a-style accumulators over ONE pass, concatenated to 64 bits. Deliberately
+ * not a cryptographic hash — this guards a performance short-circuit against accidental collision, not
+ * an adversary (the payload already arrived over the trusted, token-guarded LAN channel). A 64-bit
+ * space makes a false "unchanged" (which would skip a real update until the next genuine change)
+ * vanishingly unlikely, while costing ~16ms on a 17MB body: less than the merge + delta scan it avoids.
+ *
+ * `Math.imul` keeps the multiply in 32-bit integer space under Hermes instead of drifting into floats.
+ */
+export function snapshotDigest(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ code, 0x85ebca6b);
+  }
+  // Length is folded in too, so a same-hash body of a different size can never match.
+  return `${(h1 >>> 0).toString(16)}-${(h2 >>> 0).toString(16)}-${text.length.toString(16)}`;
 }
 
 /** A URL-safe-ish random hex token for the one-time LAN handshake (spike-grade; not for auth secrets). */

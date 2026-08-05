@@ -1,6 +1,9 @@
 /// <reference types="jest" />
+import { Buffer } from 'buffer';
+
 import {
   base64ToBytes,
+  snapshotDigest,
   buildConvergeContributionsUrl,
   buildFullDbUrl,
   buildHttpResponseHead,
@@ -275,6 +278,74 @@ describe('full-db-wire — encoding + token', () => {
     const token = generateToken(16);
 
     expect(token).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  // Node's encoder is the independent oracle for the hand-rolled decoder below (imported explicitly:
+  // this suite runs without Node globals in scope).
+  it('should decode every byte value and every padding length exactly', () => {
+    // The decoder is hand-rolled (no `atob`/`Buffer` under Hermes) and was rewritten to use a lookup
+    // table instead of `indexOf`. Cover all 256 byte values at all three residues mod 3, so any
+    // regression in the table, the bit packing, or the padding handling shows up here.
+    const mismatches: string[] = [];
+    for (let length = 1; length <= 3; length += 1) {
+      for (let start = 0; start < 256; start += 1) {
+        const original = Uint8Array.from({ length }, (_, i) => (start + i) % 256);
+        const encoded = Buffer.from(original).toString('base64');
+
+        const decoded = base64ToBytes(encoded);
+
+        if (Buffer.compare(Buffer.from(decoded), Buffer.from(original)) !== 0) {
+          mismatches.push(`len ${length} start ${start}: ${encoded}`);
+        }
+      }
+    }
+
+    expect(mismatches).toEqual([]);
+  });
+
+  it('should ignore whitespace and padding the way the wire format allows', () => {
+    const decoded = base64ToBytes('QkFT\nRTY0\r\n==');
+
+    expect(Buffer.from(decoded).toString()).toBe('BASE64');
+  });
+});
+
+describe('full-db-wire — snapshot digest (unchanged-payload short-circuit)', () => {
+  it('should return the same digest for the same payload', () => {
+    const payload = JSON.stringify({ v: 4, people: [{ id: 'p1', name: 'Alex' }] });
+
+    const first = snapshotDigest(payload);
+    const second = snapshotDigest(payload);
+
+    expect(first).toBe(second);
+  });
+
+  it('should change when any single character changes', () => {
+    // The digest gates whether a sync is skipped entirely, so a one-character edit anywhere in a
+    // realistic body must be visible.
+    const base = JSON.stringify({ v: 4, people: [{ id: 'p1', name: 'Alex', circle: 'inner' }] });
+    const digests = new Set<string>();
+    for (let i = 0; i < base.length; i += 1) {
+      const mutated = `${base.slice(0, i)}${base[i] === 'x' ? 'y' : 'x'}${base.slice(i + 1)}`;
+      digests.add(snapshotDigest(mutated));
+    }
+
+    expect(digests.has(snapshotDigest(base))).toBe(false);
+    expect(digests.size).toBe(base.length);
+  });
+
+  it('should distinguish payloads that differ only in length', () => {
+    const shorter = snapshotDigest('{"people":[]}');
+    const longer = snapshotDigest('{"people":[]} ');
+
+    expect(shorter).not.toBe(longer);
+  });
+
+  it('should distinguish a reordering of the same characters', () => {
+    const a = snapshotDigest('{"a":1,"b":2}');
+    const b = snapshotDigest('{"b":2,"a":1}');
+
+    expect(a).not.toBe(b);
   });
 });
 
