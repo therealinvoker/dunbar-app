@@ -2,10 +2,12 @@ import { useRouter } from 'expo-router';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { CircleList } from '@/components/CircleList';
+import { Pill } from '@/components/Pill';
 import { Popover } from '@/components/Popover';
-import { Body, Title } from '@/components/Text';
+import { Body, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
-import { useThemedStyles } from '@/hooks/use-theme';
+import type { PersonSharedCircleLink } from '@/hooks/use-person-shared-circles';
+import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 
 /**
@@ -22,11 +24,35 @@ type Props = {
   current?: CircleKey;
   onSelect: (circle: CircleKey) => void;
   onCancel: () => void;
+  /**
+   * The SHARED (pooled) circles this device belongs to, with the person's
+   * membership flag — folded into this picker so personal and shared circle
+   * membership are managed in one place. Omitted (or empty) hides the shared
+   * section entirely. Unlike the single-select personal circles above, these are
+   * multi-select toggles: a friend can be shared into MANY shared circles at once
+   * (Case B), independent of their one personal circle.
+   */
+  sharedCircles?: readonly PersonSharedCircleLink[];
+  /**
+   * Link (next=true) or unlink (next=false) the person to/from a shared circle.
+   * This is the COPY-TO-POOL contribution path (contribute/withdraw), NOT a
+   * personal-circle reassignment — it must never route through `onSelect`.
+   */
+  onToggleShared?: (sharedCircleId: string, next: boolean) => void;
 };
 
 /** A theme-aware sheet for moving a person into a different circle. */
-export function CirclePicker({ visible, name, current, onSelect, onCancel }: Props) {
+export function CirclePicker({
+  visible,
+  name,
+  current,
+  onSelect,
+  onCancel,
+  sharedCircles,
+  onToggleShared,
+}: Props) {
   const styles = useThemedStyles(makeStyles);
+  const c = useColors();
   const router = useRouter();
 
   const addCircle = () => {
@@ -34,6 +60,8 @@ export function CirclePicker({ visible, name, current, onSelect, onCancel }: Pro
     onCancel();
     router.push('/new-circle');
   };
+
+  const who = name ?? 'this person';
 
   // Shared inner content — identical on native and web so the two branches stay
   // in sync. Native wraps it in the bottom-sheet chrome; web (desktop) renders it
@@ -58,6 +86,44 @@ export function CirclePicker({ visible, name, current, onSelect, onCancel }: Pro
             The intake ("New Friends") circle is excluded — it's never a
             move destination. */}
         <CircleList selected={current} onSelect={onSelect} excludeKeys={MOVE_EXCLUDE_KEYS} />
+
+        {/* Shared (pooled) circles this device belongs to, folded into the same
+            picker so ALL circle membership — personal and shared — is managed in
+            one place. These are multi-select TOGGLES (a friend can be shared into
+            many at once) and are visually set apart with a "Shared" badge; tapping
+            contributes/withdraws the person via the copy-to-pool path (never a
+            personal-circle reassignment). Renders nothing when the device belongs
+            to no shared circles. */}
+        {sharedCircles && sharedCircles.length > 0 ? (
+          <View style={styles.sharedSection}>
+            <Muted style={styles.sharedSectionLabel}>Shared circles</Muted>
+            {sharedCircles.map((link) => {
+              const selected = link.isMember;
+              return (
+                <Pressable
+                  key={link.sharedCircleId}
+                  onPress={() => onToggleShared?.(link.sharedCircleId, !selected)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  accessibilityLabel={
+                    selected
+                      ? `Sharing ${who} with ${link.name}. Tap to stop.`
+                      : `Tap to share ${who} with ${link.name}.`
+                  }
+                  style={[styles.sharedRow, selected && styles.sharedRowActive]}>
+                  <View style={[styles.sharedDot, { backgroundColor: c.accent }]} />
+                  <View style={styles.sharedText}>
+                    <Title style={styles.sharedName} numberOfLines={1}>
+                      {link.name}
+                    </Title>
+                    <Pill label="Shared" tone="calm" />
+                  </View>
+                  {selected ? <Body style={styles.sharedCheck}>✓</Body> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
       </ScrollView>
 
       <Pressable onPress={onCancel} style={styles.cancel} hitSlop={6}>
@@ -137,6 +203,54 @@ const makeStyles = (c: Palette) =>
     // Cap the list height so a long registry stays scrollable inside the sheet.
     options: {
       maxHeight: 380,
+    },
+    // The shared-circles group sits below the personal circle list, set apart by a
+    // top divider so the two membership models read as distinct within one picker.
+    sharedSection: {
+      marginTop: 8,
+      paddingTop: 4,
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+    },
+    sharedSectionLabel: {
+      paddingHorizontal: 12,
+      paddingTop: 8,
+      paddingBottom: 4,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    // Mirrors CircleList's option row so shared rows sit flush with the personal
+    // circles above; the "Shared" badge is what tells them apart.
+    sharedRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      paddingVertical: 12,
+      paddingHorizontal: 12,
+      borderRadius: Radius.md,
+    },
+    sharedRowActive: {
+      backgroundColor: c.surfaceAlt,
+    },
+    sharedDot: {
+      width: 12,
+      height: 12,
+      borderRadius: 6,
+    },
+    sharedText: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    sharedName: {
+      fontSize: 15,
+      flexShrink: 1,
+    },
+    sharedCheck: {
+      color: c.accent,
+      fontSize: 16,
+      fontWeight: '700',
     },
     cancel: {
       alignItems: 'center',

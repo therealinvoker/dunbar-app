@@ -60,11 +60,18 @@ jest.mock('@/components/SidePanel', () => {
   };
 });
 
-// The per-person "Shared circles" linking section has its own component + hook
-// tests (PersonSharedCircles / usePersonSharedCircles); stub it to an inert null
-// here so this screen suite stays focused and needs no shared-circle/db wiring.
-jest.mock('@/components/PersonSharedCircles', () => ({
-  PersonSharedCircles: () => null,
+// Shared (pooled) circles are folded into the circle picker; the hook has its own
+// tests (usePersonSharedCircles), so stub it here to controllable links + toggle so
+// this screen suite can assert the picker wiring without any shared-circle/db work.
+// `mock`-prefixed names are allowed inside the hoisted jest.mock factory.
+const mockToggleSharedCircle = jest.fn();
+let mockSharedCircleLinks: { sharedCircleId: string; name: string; isMember: boolean }[] = [];
+jest.mock('@/hooks/use-person-shared-circles', () => ({
+  usePersonSharedCircles: () => ({
+    links: mockSharedCircleLinks,
+    toggle: mockToggleSharedCircle,
+    ready: true,
+  }),
 }));
 
 // The "Change photo" flow reuses the system image picker + the avatar-storage
@@ -365,6 +372,70 @@ describe('PersonDetail circle picker', () => {
       tree.root.findByType(CirclePicker).props.onSelect('inner');
     });
 
+    expect(mockSetCircle).not.toHaveBeenCalled();
+  });
+});
+
+// Shared (pooled) circles were folded OUT of a standalone "Shared circles" card
+// and INTO the circle picker, so one place manages all circle membership. These
+// assert the standalone card is gone and that the picker receives the shared
+// links + the COPY-TO-POOL toggle (never a personal-circle reassignment).
+describe('PersonDetail shared circles in the picker', () => {
+  beforeEach(() => {
+    mockSetCircle.mockClear();
+    mockToggleSharedCircle.mockClear();
+    mockSharedCircleLinks = [
+      { sharedCircleId: 'sc-a', name: 'Book club', isMember: true },
+      { sharedCircleId: 'sc-b', name: 'Soccer', isMember: false },
+    ];
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    mockSharedCircleLinks = [];
+    jest.restoreAllMocks();
+  });
+
+  it('should no longer render the standalone "Shared circles" card', () => {
+    const tree = render();
+
+    // The old card's hint ("Tap a circle to share <Name> with its members.") is
+    // the load-bearing string that only the removed standalone card rendered.
+    const showsOldCard = hasText(tree, 'Tap a circle to share');
+
+    expect(showsOldCard).toBe(false);
+  });
+
+  it('should hand the picker the shared circle links + the copy-to-pool toggle', () => {
+    const tree = render();
+
+    const picker = tree.root.findByType(CirclePicker);
+
+    expect(picker.props.sharedCircles).toBe(mockSharedCircleLinks);
+    expect(picker.props.onToggleShared).toBe(mockToggleSharedCircle);
+  });
+
+  it('should contribute to the pool (not reassign the personal circle) when a shared circle is toggled', () => {
+    const tree = render();
+
+    // Relocated control, same action: tapping a shared circle in the picker must
+    // invoke the copy-to-pool toggle the old card used — NOT setCircle.
+    act(() => {
+      tree.root.findByType(CirclePicker).props.onToggleShared('sc-b', true);
+    });
+
+    expect(mockToggleSharedCircle).toHaveBeenCalledWith('sc-b', true);
+    expect(mockSetCircle).not.toHaveBeenCalled();
+  });
+
+  it('should withdraw the contribution when an already-shared circle is toggled off', () => {
+    const tree = render();
+
+    act(() => {
+      tree.root.findByType(CirclePicker).props.onToggleShared('sc-a', false);
+    });
+
+    expect(mockToggleSharedCircle).toHaveBeenCalledWith('sc-a', false);
     expect(mockSetCircle).not.toHaveBeenCalled();
   });
 });
@@ -1438,14 +1509,35 @@ describe('PersonDetail tags', () => {
     expect(pressLabel(tree, 'Remove tag Rock climbing')).toBeDefined();
   });
 
-  it('should show the empty-state prompt when the person has no tags', () => {
+  // Tags moved into the contact card as compact chips; the old fuller treatment's
+  // description/help text is intentionally gone. The add affordance still shows.
+  it('should not render the tags description/help text', () => {
     mockTags = [];
 
     const tree = render();
 
-    const showsPrompt = hasText(tree, 'Add tags like skills, interests, or job titles.');
+    const showsOldPrompt = hasText(tree, 'Add tags like skills, interests, or job titles.');
+    const input = tagInput(tree);
 
-    expect(showsPrompt).toBe(true);
+    expect(showsOldPrompt).toBe(false);
+    expect(input).toBeDefined();
+  });
+
+  it('should render Tags inside the contact card, after the "Add family member" row', () => {
+    mockTags = [{ tag: 'Investor', source: null }];
+
+    const tree = render();
+
+    // Ordered depth-first text: the family add row must precede the Tags label,
+    // proving Tags was relocated into the card right after "+ Add a family member".
+    const strings = tree.root
+      .findAll((n) => n.children.some((child) => typeof child === 'string'))
+      .flatMap((n) => n.children.filter((child): child is string => typeof child === 'string'));
+    const familyIdx = strings.findIndex((s) => s.includes('Add family member'));
+    const tagsLabelIdx = strings.findIndex((s) => s === 'Tags');
+
+    expect(familyIdx).toBeGreaterThanOrEqual(0);
+    expect(tagsLabelIdx).toBeGreaterThan(familyIdx);
   });
 
   it('should add a tag from the input via the Add button (manual, no source)', () => {

@@ -79,3 +79,108 @@ describe('CirclePicker', () => {
     expect(webDialogs.length).toBe(0);
   });
 });
+
+// Shared (pooled) circles are folded into the picker alongside the personal
+// circles — one place to manage all membership. They render as multi-select
+// TOGGLES set apart by a "Shared" badge, and tapping one runs the COPY-TO-POOL
+// contribution handler (never the personal-circle `onSelect`).
+describe('CirclePicker shared circles', () => {
+  const sharedLinks = [
+    { sharedCircleId: 'sc-a', name: 'Book club', isMember: true },
+    { sharedCircleId: 'sc-b', name: 'Soccer', isMember: false },
+  ];
+
+  const byLabel = (
+    tree: TestRenderer.ReactTestRenderer,
+    label: string,
+  ): ReactTestInstance | undefined =>
+    tree.root.findAll(
+      (n) => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function',
+    )[0];
+
+  const hasText = (tree: TestRenderer.ReactTestRenderer, needle: string): boolean =>
+    tree.root.findAll((n) => n.children.some((c) => typeof c === 'string' && c.includes(needle)))
+      .length > 0;
+
+  it('should render a distinct, Shared-badged row per shared circle', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={sharedLinks}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    const sharedOn = byLabel(tree, 'Sharing Ada with Book club. Tap to stop.');
+    const sharedOff = byLabel(tree, 'Tap to share Ada with Soccer.');
+
+    // Reuses the app's existing "Shared" badge language to set them apart.
+    expect(sharedOn).toBeDefined();
+    expect(sharedOff).toBeDefined();
+    expect(hasText(tree, 'Shared')).toBe(true);
+  });
+
+  it('should run the copy-to-pool toggle (not onSelect) when a shared circle is tapped', () => {
+    const onToggleShared = jest.fn();
+    const onSelect = jest.fn();
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={onSelect}
+        onCancel={jest.fn()}
+        sharedCircles={sharedLinks}
+        onToggleShared={onToggleShared}
+      />,
+    );
+
+    act(() => {
+      byLabel(tree, 'Tap to share Ada with Soccer.')!.props.onPress();
+    });
+
+    expect(onToggleShared).toHaveBeenCalledWith('sc-b', true);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('should withdraw (toggle off) an already-shared circle without touching onSelect', () => {
+    const onToggleShared = jest.fn();
+    const onSelect = jest.fn();
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={onSelect}
+        onCancel={jest.fn()}
+        sharedCircles={sharedLinks}
+        onToggleShared={onToggleShared}
+      />,
+    );
+
+    act(() => {
+      byLabel(tree, 'Sharing Ada with Book club. Tap to stop.')!.props.onPress();
+    });
+
+    expect(onToggleShared).toHaveBeenCalledWith('sc-a', false);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('should render no shared rows when the device belongs to no shared circles', () => {
+    const tree = render(
+      <CirclePicker visible name="Ada" current="inner" onSelect={jest.fn()} onCancel={jest.fn()} />,
+    );
+
+    const sharedRows = tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Tap to share'),
+    );
+
+    expect(sharedRows).toHaveLength(0);
+  });
+});

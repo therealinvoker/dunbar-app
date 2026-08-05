@@ -25,7 +25,6 @@ import { Dialog } from '@/components/Dialog';
 import { FamilyMemberPicker, type FamilyMemberChoice } from '@/components/FamilyMemberPicker';
 import { Grabber } from '@/components/Grabber';
 import { InputDialog } from '@/components/InputDialog';
-import { PersonSharedCircles } from '@/components/PersonSharedCircles';
 import { Pill } from '@/components/Pill';
 import { PrimaryEmailPicker } from '@/components/PrimaryEmailPicker';
 import { type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constants/theme';
@@ -71,6 +70,7 @@ import {
 } from '@/hooks/use-dunbar-data';
 import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
+import { usePersonSharedCircles } from '@/hooks/use-person-shared-circles';
 import { useReachOut } from '@/hooks/use-reach-out';
 import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { showUndoToast } from '@/hooks/use-undo-toast';
@@ -235,6 +235,12 @@ export default function PersonDetail() {
   // First-run "tap me" nudge on the circle badge under the name — hints it opens
   // the picker.
   const circleWiggle = useFirstRunWiggle();
+  // The SHARED (pooled) circles this device belongs to + the copy-to-pool
+  // contribution toggle. Folded into the circle picker below so ALL circle
+  // membership — personal and shared — is managed in one place. Called with the
+  // route `id` (always defined) so the hook count stays stable across the
+  // loading→loaded transition (above the early `if (!person)` return).
+  const { links: sharedCircleLinks, toggle: toggleSharedCircle } = usePersonSharedCircles(id);
 
   const [pickerVisible, setPickerVisible] = useState(false);
   const [confirmHide, setConfirmHide] = useState(false);
@@ -1129,21 +1135,20 @@ export default function PersonDetail() {
           style={[styles.contactRow, styles.contactDivider]}>
           <Body style={styles.familyAddText}>＋ Add family member</Body>
         </Pressable>
-      </Card>
-
-      {/* Tags: free-form labels (skills, experience, job titles, interests). Manual adds here plus
-          the LinkedIn desktop import (title + company). Removable chips + an add affordance. */}
-      <Eyebrow style={styles.sectionLabel}>Tags</Eyebrow>
-      <Card style={styles.tagsCard}>
-        {tags.length > 0 ? (
-          <View style={styles.tagChips}>
+        {/* Tags live in the contact card, directly after the family rows: free-form
+            labels (skills, experience, job titles, interests) from manual adds here
+            plus the LinkedIn desktop import. Rendered as COMPACT removable chips + an
+            inline add — the help/description text is intentionally omitted. */}
+        <View style={[styles.tagsSection, styles.contactDivider]}>
+          <Muted style={styles.contactLabel}>Tags</Muted>
+          <View style={styles.tagChipsCompact}>
             {tags.map((t) => {
               // A meeting-city GUESS is a low-confidence inferred home, not a
               // user-entered label — mark it approximate so it reads as a hint.
               const approximate = t.source === 'meeting-guess';
               return (
-                <View key={t.tag} style={styles.tagChip}>
-                  <Body style={styles.tagChipText} numberOfLines={1}>
+                <View key={t.tag} style={styles.tagChipCompact}>
+                  <Body style={styles.tagChipCompactText} numberOfLines={1}>
                     {approximate ? `~ ${t.tag}` : t.tag}
                   </Body>
                   <Pressable
@@ -1159,31 +1164,27 @@ export default function PersonDetail() {
                 </View>
               );
             })}
+            <TextInput
+              value={tagDraft}
+              onChangeText={setTagDraft}
+              onSubmitEditing={addTagFromDraft}
+              placeholder="Add a tag…"
+              placeholderTextColor={c.faintest}
+              returnKeyType="done"
+              blurOnSubmit={false}
+              autoCapitalize="none"
+              accessibilityLabel="Add a tag"
+              style={styles.tagInputCompact}
+            />
+            <Pressable
+              onPress={addTagFromDraft}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="Add tag"
+              style={[styles.tagAddBtnCompact, !tagDraft.trim() && styles.tagAddBtnDisabled]}>
+              <Body style={styles.tagAddBtnText}>Add</Body>
+            </Pressable>
           </View>
-        ) : (
-          <Muted style={styles.tagsEmpty}>Add tags like skills, interests, or job titles.</Muted>
-        )}
-        <View style={styles.tagInputRow}>
-          <TextInput
-            value={tagDraft}
-            onChangeText={setTagDraft}
-            onSubmitEditing={addTagFromDraft}
-            placeholder="Add a tag…"
-            placeholderTextColor={c.faintest}
-            returnKeyType="done"
-            blurOnSubmit={false}
-            autoCapitalize="none"
-            accessibilityLabel="Add a tag"
-            style={styles.tagInput}
-          />
-          <Pressable
-            onPress={addTagFromDraft}
-            hitSlop={6}
-            accessibilityRole="button"
-            accessibilityLabel="Add tag"
-            style={[styles.tagAddBtn, !tagDraft.trim() && styles.tagAddBtnDisabled]}>
-            <Body style={styles.tagAddBtnText}>Add</Body>
-          </Pressable>
         </View>
       </Card>
 
@@ -1197,12 +1198,6 @@ export default function PersonDetail() {
           </Muted>
         </View>
       ) : null}
-
-      {/* Shared (pooled) circles this friend can be linked to — a per-person
-          affordance to share them with one or MANY shared circles (Case B),
-          independent of their single personal circle. Renders nothing when the
-          device belongs to no shared circles. */}
-      <PersonSharedCircles personId={person.id} personName={displayName(person.name)} />
 
       <Pressable
         onPress={() => {
@@ -1415,6 +1410,8 @@ export default function PersonDetail() {
         current={selectedCircle}
         onSelect={handleSelectCircle}
         onCancel={() => setPickerVisible(false)}
+        sharedCircles={sharedCircleLinks}
+        onToggleShared={toggleSharedCircle}
       />
 
       <InputDialog
@@ -1765,28 +1762,34 @@ const makeStyles = (c: Palette) =>
     fontWeight: '600',
     color: c.accent,
   },
-  tagsCard: {
-    gap: 12,
-  },
-  tagChips: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+  // Tags now live inside the contact card (after the family rows): a compact
+  // section with a small "Tags" label above a wrapping row of compact chips + an
+  // inline add. Padding matches the contact rows so it lines up with the card.
+  tagsSection: {
+    paddingHorizontal: 15,
+    paddingVertical: 13,
     gap: 8,
   },
-  tagChip: {
+  tagChipsCompact: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+  },
+  tagChipCompact: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingLeft: 12,
-    paddingRight: 6,
-    paddingVertical: 6,
+    gap: 2,
+    paddingLeft: 10,
+    paddingRight: 4,
+    paddingVertical: 3,
     borderRadius: Radius.pill,
     backgroundColor: c.surfaceAlt,
     borderWidth: 1,
     borderColor: c.border,
   },
-  tagChipText: {
-    fontSize: 13,
+  tagChipCompactText: {
+    fontSize: 12,
     color: c.ink,
     fontWeight: '500',
     flexShrink: 1,
@@ -1804,29 +1807,19 @@ const makeStyles = (c: Palette) =>
     color: c.faint,
     fontWeight: '600',
   },
-  tagsEmpty: {
-    fontSize: 13.5,
-    color: c.faintest,
-  },
-  tagInputRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  tagInput: {
-    flex: 1,
-    fontSize: 14,
+  // A chip-sized inline input that flows with the chips; grows to fill the row's
+  // trailing space so it's easy to tap without dominating the compact layout.
+  tagInputCompact: {
+    flexGrow: 1,
+    minWidth: 90,
+    fontSize: 13,
     color: c.ink,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderWidth: 1,
-    borderColor: c.borderStrong,
-    borderRadius: Radius.md,
-    backgroundColor: c.bg,
+    paddingVertical: 4,
+    paddingHorizontal: 0,
   },
-  tagAddBtn: {
-    paddingVertical: 9,
-    paddingHorizontal: 16,
+  tagAddBtnCompact: {
+    paddingVertical: 5,
+    paddingHorizontal: 12,
     borderRadius: Radius.md,
     backgroundColor: c.accent,
   },
