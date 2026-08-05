@@ -200,17 +200,6 @@ const SAMPLE_PERSON = { name: 'Alex Rivera', initials: 'AR', meta: 'Sample conta
 /** Stable empty default for the optional `groupColumns` prop (referential identity). */
 const NO_GROUP_COLUMNS: readonly GroupColumn[] = [];
 
-/**
- * TEMPORARY DIAGNOSTIC LOGGING — investigating a reported "after sync, the board jumps back to
- * Inner" regression we could not reproduce locally. Traces the `31717f4` scroll-anchor restore
- * effect below (`scrollAnchorRef` / `slots` / `effectiveOrder` / `columnGroups`) under the
- * `[circle-anchor]` tag. Plain, unconditional `console.log` — the desktop shell pipes the webview
- * console through to `/tmp/dunbar-cal.log` as `[appview] …` regardless of build type, so this
- * needs no extra gating to be visible there. Flip to `false` for a quick mute, or delete this flag
- * + every `[circle-anchor]` call site, once the bug is pinned down.
- */
-const CIRCLE_ANCHOR_DEBUG = true;
-
 /** What we're currently dragging — held in a ref so the native DnD `dragover`/`drop`
  *  (which can't read `dataTransfer` payload during `dragover`) still knows the source.
  *  `sample` marks the illustrative empty-board card so its drop settles visually
@@ -1160,38 +1149,15 @@ export function CirclesBoard({
   // designed initial landing is untouched; a no-reorder version bump restores the
   // identical `scrollLeft` (a no-op). A layout effect (not `useEffect`) so the
   // snap lands BEFORE paint and a background sync never visibly slides the board.
-  // TEMPORARY DIAGNOSTIC (see CIRCLE_ANCHOR_DEBUG above) — remembers the lead keys seen on the
-  // PREVIOUS fire of the effect below purely so the log line can show the before/after transition
-  // that triggered a restore decision. Read-only for logging; never influences behavior.
-  const prevSlotKeysForLogRef = useRef<readonly CircleKey[] | null>(null);
   useLayoutEffect(() => {
     const el = scrollRowRef.current;
-    const slotKeys = slots.map((slot) => slot[0]);
-    if (!el || typeof el.querySelectorAll !== 'function') {
-      if (CIRCLE_ANCHOR_DEBUG) {
-        console.log(
-          `[circle-anchor] anchor-effect fired but no scroll node (test/SSR render): slots=${JSON.stringify(slotKeys)}`,
-        );
-      }
-      return;
-    }
+    if (!el || typeof el.querySelectorAll !== 'function') return;
     const anchor = scrollAnchorRef.current;
-    if (CIRCLE_ANCHOR_DEBUG) {
-      console.log(
-        `[circle-anchor] anchor-effect fired: prevSlots=${JSON.stringify(prevSlotKeysForLogRef.current)} newSlots=${JSON.stringify(slotKeys)} effectiveOrder=${JSON.stringify(effectiveOrder)} columnGroups=${JSON.stringify(columnGroups)} anchor=${anchor ? `key=${anchor.key} delta=${anchor.delta.toFixed(1)}` : 'null'} scrollLeft=${typeof el.scrollLeft === 'number' ? el.scrollLeft.toFixed(1) : 'n/a'}`,
-      );
-    }
     if (anchor === null) {
       // Seed on first layout from the leftmost visible column so even a
       // never-scrolled user (still on the leading ring) is preserved when the
       // intake page later appears in front.
       captureScrollAnchor();
-      if (CIRCLE_ANCHOR_DEBUG) {
-        console.log(
-          `[circle-anchor] seed (first run, nothing anchored yet): seeded=${scrollAnchorRef.current ? `key=${scrollAnchorRef.current.key} delta=${scrollAnchorRef.current.delta.toFixed(1)}` : 'null'}`,
-        );
-      }
-      prevSlotKeysForLogRef.current = slotKeys;
       return;
     }
     const cols = Array.from(el.querySelectorAll('[data-lead-key]')) as HTMLElement[];
@@ -1199,16 +1165,10 @@ export function CirclesBoard({
     if (!match) {
       // The anchored ring vanished after the merge (the intake page cleared, or a
       // circle was deleted) → default to the first column and re-seed the anchor.
-      if (CIRCLE_ANCHOR_DEBUG) {
-        console.log(
-          `[circle-anchor] restore MISS key=${anchor.key} not found among newSlots=${JSON.stringify(slotKeys)} (DOM data-lead-key set: ${JSON.stringify(cols.map((c) => c.getAttribute('data-lead-key')))}) -> resetting scrollLeft to 0`,
-        );
-      }
       if (typeof el.scrollLeft === 'number') el.scrollLeft = 0;
       scrollAnchorRef.current = null;
       captureScrollAnchor();
       updateNavState();
-      prevSlotKeysForLogRef.current = slotKeys;
       return;
     }
     const left = typeof match.offsetLeft === 'number' ? match.offsetLeft : 0;
@@ -1217,11 +1177,6 @@ export function CirclesBoard({
         ? Math.max(0, el.scrollWidth - el.clientWidth)
         : Number.POSITIVE_INFINITY;
     const nextScrollLeft = Math.min(Math.max(0, left - anchor.delta), maxScroll);
-    if (CIRCLE_ANCHOR_DEBUG) {
-      console.log(
-        `[circle-anchor] restore HIT key=${anchor.key} matchLeft=${left.toFixed(1)} delta=${anchor.delta.toFixed(1)} -> nextScrollLeft=${nextScrollLeft.toFixed(1)} (maxScroll=${Number.isFinite(maxScroll) ? maxScroll.toFixed(1) : 'inf'})`,
-      );
-    }
     if (typeof el.scrollLeft === 'number' && Math.abs(el.scrollLeft - nextScrollLeft) > 1) {
       el.scrollLeft = nextScrollLeft;
     }
@@ -1229,7 +1184,6 @@ export function CirclesBoard({
     // stays exact, then refresh the chevron state.
     scrollAnchorRef.current = { key: anchor.key, delta: left - nextScrollLeft };
     updateNavState();
-    prevSlotKeysForLogRef.current = slotKeys;
     // Reacts to column ORDER/layout changes only (via `slots`), never to its own
     // scroll writes — a plain user scroll updates the anchor through
     // `handleScrollRow`, so it must not re-trigger this snap.

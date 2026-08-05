@@ -158,18 +158,6 @@ export function openAddContacts(router: Pick<ReturnType<typeof useRouter>, 'push
 }
 
 /**
- * TEMPORARY DIAGNOSTIC LOGGING — investigating a reported "after sync, the pager jumps back to
- * Inner" regression we could not reproduce locally. Traces the `3fdaab3` by-key restore effect
- * below (`activeKeyRef` / `ORDER` / `counts` / `reportedPage`) under the `[circle-anchor]` tag.
- * Plain, unconditional `console.log` — mirrors the always-on `[sync]` push/converge logs in
- * `db-handoff.ts`, NOT the `__DEV__`-gated ones — because `__DEV__` is false in the production OTA
- * bundle the user actually reproduces this on, so a `__DEV__` guard would hide it from the one
- * build that matters. Flip to `false` for a quick mute, or delete this flag + every `[circle-anchor]`
- * call site, once the bug is pinned down.
- */
-const CIRCLE_ANCHOR_DEBUG = true;
-
-/**
  * Settings key persisting the user's chosen within-circle member sort across
  * app sessions (same lightweight `getSettingSync`/`setSetting` mechanism the
  * theme + circle-theme prefs use). Value is `serializeCircleSort` (e.g.
@@ -1207,14 +1195,6 @@ export default function Circles() {
   useEffect(() => {
     const min = -(N - 1) * W;
     if (tx.value < min) {
-      // TEMPORARY DIAGNOSTIC (see CIRCLE_ANCHOR_DEBUG above) — this clamp can ALSO move
-      // reportedPage/tx, so a bogus N (e.g. ORDER momentarily shorter mid-sync) could look like
-      // the "jumps back to Inner" report even though the by-key restore effect below never ran.
-      if (CIRCLE_ANCHOR_DEBUG) {
-        console.log(
-          `[circle-anchor] bounds-clamp fired: N=${N} W=${W} tx=${tx.value.toFixed(1)} min=${min.toFixed(1)} -> forcing page ${N - 1}`,
-        );
-      }
       // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
       tx.value = withTiming(min, { duration: 200 });
       // Nudge the shared page index into bounds; the useAnimatedReaction above
@@ -1235,49 +1215,23 @@ export default function Circles() {
   // so the designed initial landing (first ring) is untouched; a no-reorder bump
   // re-snaps to the same index (a no-op). Snap, don't animate, so a background
   // sync never visibly slides the board.
-  // TEMPORARY DIAGNOSTIC (see CIRCLE_ANCHOR_DEBUG above) — remembers the ORDER seen on the
-  // PREVIOUS fire of the effect below purely so the log line can show the before/after transition
-  // that triggered a restore decision. Read-only for logging; never influences behavior.
-  const prevOrderKeysForLogRef = useRef<readonly CircleKey[] | null>(null);
   useEffect(() => {
     const remembered = activeKeyRef.current;
-    if (CIRCLE_ANCHOR_DEBUG) {
-      console.log(
-        `[circle-anchor] order-effect fired: prevOrder=${JSON.stringify(prevOrderKeysForLogRef.current)} newOrder=${JSON.stringify(ORDER)} counts=${JSON.stringify(counts)} remembered=${remembered ?? 'null'} activePageIdx=${activePageIdx} reportedPage=${reportedPage.value.toFixed(2)} N=${N} W=${W}`,
-      );
-    }
     if (remembered === null) {
       // Seed on mount from the initial ring so even a never-swiped user (still on
       // the first ring) is preserved when the intake page later appears in front.
-      const seeded = ORDER[activePageIdx] ?? ORDER[0] ?? null;
-      activeKeyRef.current = seeded;
-      if (CIRCLE_ANCHOR_DEBUG) {
-        console.log(`[circle-anchor] seed (first run, nothing remembered yet): seeded=${seeded ?? 'null'}`);
-      }
-      prevOrderKeysForLogRef.current = ORDER;
+      activeKeyRef.current = ORDER[activePageIdx] ?? ORDER[0] ?? null;
       return;
     }
     const idx = ORDER.indexOf(remembered);
     const target = idx >= 0 ? idx : 0;
     // The remembered ring vanished after the merge → default to the first ring.
-    if (idx < 0) {
-      activeKeyRef.current = ORDER[target] ?? null;
-      if (CIRCLE_ANCHOR_DEBUG) {
-        console.log(
-          `[circle-anchor] restore MISS key=${remembered} not found in newOrder=${JSON.stringify(ORDER)} -> falling back to index 0 (key=${ORDER[target] ?? 'none'})`,
-        );
-      }
-    } else if (CIRCLE_ANCHOR_DEBUG) {
-      console.log(
-        `[circle-anchor] restore HIT key=${remembered} idx=${idx} in newOrder=${JSON.stringify(ORDER)}`,
-      );
-    }
+    if (idx < 0) activeKeyRef.current = ORDER[target] ?? null;
     setActivePageIdx(target);
     // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     tx.value = -target * W;
     // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
     reportedPage.value = target;
-    prevOrderKeysForLogRef.current = ORDER;
     // `activePageIdx` is intentionally omitted from deps: this effect reacts to
     // ORDER/width changes, not to its own page commits — a plain swipe must never
     // re-snap the board.
