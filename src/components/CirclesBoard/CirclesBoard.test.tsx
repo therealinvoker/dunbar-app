@@ -1,5 +1,6 @@
 /// <reference types="jest" />
 import type { ReactElement } from 'react';
+import { Platform } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { BrightColors, BrightDarkColors, type Palette } from '@/constants/theme';
@@ -217,6 +218,68 @@ describe('CirclesBoard (web) — synced contact photos', () => {
     // covered where the platform can be pinned, in `avatar-path.test.ts`.)
     expect(images).toHaveLength(0);
     expect(initials.length).toBeGreaterThan(0);
+  });
+
+  // STEP 1 repro for the "shows initials despite a valid stored photo" report:
+  // the exact live shape of the two miscounted rows — an inline `data:` image in
+  // the full column and NO thumbnail (`photoThumb` NULL), which `rowToPerson`
+  // collapses to `Person.photoUri = <data: uri>`. The personal board card must
+  // render that face; if THIS passes, the personal render path is NOT the cause
+  // and the discrepancy lives on another surface (the pooled shared-circle path).
+  it('should render the stored data: photo for a person whose thumbnail is empty', () => {
+    const props = makeProps({
+      byCircle: {
+        new: [],
+        // `photoFullUri` is the raw enlarged source; `photoUri` is what the card
+        // shows — here the same self-contained data: image, since there is no thumb.
+        inner: [
+          makePerson('azim', 'Azim Jamal', 'inner', { photoUri: THUMB, photoFullUri: THUMB }),
+        ],
+        close: [],
+        network: [],
+      },
+      counts: { new: 0, inner: 1, close: 0, network: 0 },
+    });
+
+    const tree = renderWeb(props);
+
+    const images = imagesIn(tree);
+    const initials = byText(tree, 'AJ');
+
+    expect(images).toHaveLength(1);
+    expect(images[0].props.src).toBe(THUMB);
+    expect(initials).toHaveLength(0);
+  });
+
+  // Ghost-avatar regression: a phone-only FILE reference (`contact-avatars/…`)
+  // is a non-empty string — so a naive "Has photo" test would GROUP it with the
+  // photographed people — yet it is unloadable on web and the card correctly
+  // falls back to initials. The board and the sort must agree: after the
+  // loadability fix, such a row is NOT counted as "Has photo" (see
+  // `circle-member-sort.test.ts`) so the two can never diverge.
+  it('should show initials for a phone-only file reference the browser cannot load', () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'web';
+    try {
+      const props = makeProps({
+        byCircle: {
+          new: [],
+          inner: [
+            makePerson('f', 'Fiona File', 'inner', { photoUri: 'contact-avatars/contact_ABC.png' }),
+          ],
+          close: [],
+          network: [],
+        },
+        counts: { new: 0, inner: 1, close: 0, network: 0 },
+      });
+
+      const tree = renderWeb(props);
+
+      expect(imagesIn(tree)).toHaveLength(0);
+      expect(byText(tree, 'FF').length).toBeGreaterThan(0);
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+    }
   });
 });
 
@@ -2963,6 +3026,78 @@ describe('CirclesBoard (web) — pooled shared-circle roster in the column', () 
 
     expect(img).toHaveLength(0);
     expect(hasInitials.length).toBeGreaterThan(0);
+  });
+
+  it('should recover a pooled card’s face from a same-identity local row when it was keyed to a no-photo stub', () => {
+    // The reported ghost-avatar bug: the contribution points at a no-photo
+    // duplicate stub (`localContribId: 'amb-stub'`) while the real contact row
+    // (in another column) carries the inline photo. The pooled card must show
+    // that face — resolved by name+email — instead of falling back to initials.
+    const face = 'data:image/jpeg;base64,AMBROSIA';
+    const tree = renderWeb(
+      makeProps({
+        byCircle: {
+          new: [],
+          inner: [],
+          close: [],
+          network: [
+            makePerson('amb-stub', 'Ambrosia Vertesi', 'network', {
+              email: 'ambrosia@vertesi.com',
+            }),
+            makePerson('amb-ab', 'Ambrosia Vertesi', 'network', {
+              email: 'ambrosia@vertesi.com',
+              photoUri: face,
+            }),
+          ],
+        },
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [
+            makePooled('sc-1:me:amb-stub', 'Ambrosia Vertesi', {
+              localContribId: 'amb-stub',
+              email: 'ambrosia@vertesi.com',
+              photoThumb: null,
+            }),
+          ],
+        },
+      }),
+    );
+
+    const pooledCard = byAria(tree, 'Open shared contact Ambrosia Vertesi')[0];
+    const img = pooledCard.findAll((n) => n.type === 'img');
+
+    expect(img).toHaveLength(1);
+    expect(img[0].props.src).toBe(face);
+  });
+
+  it('should order pooled contributions by the active member sort (Z–A here), not arrival order', () => {
+    const tree = renderWeb(
+      makeProps({
+        // Empty personal ring so only the pooled cards populate the column.
+        byCircle: { new: [], inner: [], close: [], network: [] },
+        counts: { new: 0, inner: 0, close: 0, network: 0 },
+        sort: { field: 'name', direction: 'desc' },
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [
+            makePooled('sc-1:me:c', 'Charlie', { localContribId: 'c' }),
+            makePooled('sc-1:me:a', 'ada', { localContribId: 'a' }),
+            makePooled('sc-1:me:b', 'Bob', { localContribId: 'b' }),
+          ],
+        },
+      }),
+    );
+
+    const closeSection = byAria(tree, 'Close circle')[0];
+    const order = closeSection
+      .findAll(
+        (n) =>
+          typeof n.props?.['aria-label'] === 'string' &&
+          n.props['aria-label'].startsWith('Open shared contact '),
+      )
+      .map((n) => n.props['aria-label'].replace('Open shared contact ', ''));
+
+    expect(order).toEqual(['Charlie', 'Bob', 'ada']);
   });
 
   it('should NOT make a peer’s pooled card draggable (you can only withdraw your own)', () => {

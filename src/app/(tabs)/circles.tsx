@@ -682,6 +682,14 @@ export default function Circles() {
   const { pooledByCircle, pooledMetaByCardId } = useMemo(() => {
     const byCircleOut: Record<string, readonly Person[]> = {};
     const meta = new Map<string, { sharedCircleId: string; contribution: PooledContribution }>();
+    // Flat id→person lookup across every column, so a pooled card resolves the
+    // SAME loadable face a personal card would — recovering a photo even when the
+    // contribution was keyed to a no-photo duplicate stub (see
+    // `buildPooledDisplayPerson` → `pooledContributionPhoto`).
+    const peopleById = new Map<string, Person>();
+    for (const key of allKeys) {
+      for (const person of byCircle[key] ?? EMPTY_POOLED_PEOPLE) peopleById.set(person.id, person);
+    }
     for (const key of ORDER) {
       const shared = sharedByCircle[key];
       if (!shared) {
@@ -696,13 +704,13 @@ export default function Circles() {
         continue;
       }
       byCircleOut[key] = deduped.map((contribution) => {
-        const person = buildPooledDisplayPerson(contribution, key);
+        const person = buildPooledDisplayPerson(contribution, key, peopleById);
         meta.set(person.id, { sharedCircleId: shared.sharedCircleId, contribution });
         return person;
       });
     }
     return { pooledByCircle: byCircleOut, pooledMetaByCardId: meta };
-  }, [ORDER, sharedByCircle, sharedRosters, byCircle]);
+  }, [ORDER, allKeys, sharedByCircle, sharedRosters, byCircle]);
 
   // For the native swipe-to-move gesture: per SOURCE circle key, the set of
   // circle keys that are SHARED pooled circles a card there could be dropped onto
@@ -1985,15 +1993,31 @@ export default function Circles() {
             {ORDER.map((key, index) => {
               const view = circleMap[key];
               const label = view?.label ?? key;
-              // Personal-ring members PLUS this circle's (already de-duped)
-              // pooled contributions, if it's a shared circle — see
-              // `pooledByCircle`. A shared circle with ONLY pooled
-              // contributions (nobody has personally filed anyone into this
-              // ring) still renders them here instead of the empty state.
+              // This circle's pooled contributions (already de-duped against its
+              // personal members) — see `pooledByCircle`. A shared circle with
+              // ONLY pooled contributions still renders them here, not the empty
+              // state.
               const pooled = pooledByCircle[key] ?? EMPTY_POOLED_PEOPLE;
-              const members =
-                pooled.length > 0 ? [...(byCircle[key] ?? []), ...pooled] : byCircle[key] ?? [];
               const sectioned = sectionedByKey[key];
+              // Personal-ring members PLUS this circle's pooled contributions,
+              // ordered TOGETHER by the active member sort so the pool obeys
+              // "A–Z / Last contacted / Has photo" instead of trailing in arrival
+              // order (matching the desktop board). The over-threshold default
+              // sort renders through `sectioned` (which sorts the union itself),
+              // so we only re-sort here for the flat lists; the pinned "You" card
+              // is a separate list header and is untouched by this ordering.
+              const members =
+                pooled.length === 0
+                  ? // No pool: keep the already-sorted personal list from `byCircle`
+                    // (never re-sort the huge Network list on every render).
+                    (byCircle[key] ?? [])
+                  : sectioned
+                    ? // Over-threshold default sort: `buildSectionedRows` orders the
+                      // union itself, so order here is immaterial (empty-check only).
+                      [...(byCircle[key] ?? []), ...pooled]
+                    : sortCircleMembers([...(byCircle[key] ?? []), ...pooled], circleSort, (p) =>
+                        displayName(p.name),
+                      );
               // The Network circle gets a connector filter row; when a chip is
               // selected it renders a flat, frequency-ranked, filtered list in
               // place of the A-Z (sectioned / index-bar) view.

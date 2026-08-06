@@ -29,7 +29,11 @@ import {
   writeActiveCircleSync,
 } from '@/lib/active-circle-memory';
 import { resolveStoredPhotoUri } from '@/lib/avatar-path';
-import { dedupePooledContributions } from '@/lib/shared-circles/pooled-display';
+import {
+  dedupePooledContributions,
+  pooledContributionPhoto,
+  sortPooledContributions,
+} from '@/lib/shared-circles/pooled-display';
 import {
   COLUMN_GROUPS_STORAGE_KEY,
   computeColumnSlots,
@@ -1683,8 +1687,23 @@ export function CirclesBoard({
                 // contributed to a DIFFERENT column shows in both. Empty / not
                 // shared → no pooled cards.
                 const columnShared = sharedByCircle?.[key];
+                // De-dupe the pooled roster against this column's personal members,
+                // THEN order it by the active member sort — the same
+                // `sortCircleMembers` rule the personal cards obey — so a shared
+                // circle's pool honours "A–Z / Last contacted / Has photo" instead
+                // of always trailing in arrival order. "Has photo" keys on the
+                // loadable resolved face (`pooledContributionPhoto`), matching what
+                // each pooled card actually renders.
                 const pooled = columnShared
-                  ? dedupePooledContributions(sharedRosters?.[columnShared.sharedCircleId] ?? [], members)
+                  ? sortPooledContributions(
+                      dedupePooledContributions(
+                        sharedRosters?.[columnShared.sharedCircleId] ?? [],
+                        members,
+                      ),
+                      sort,
+                      peopleById,
+                      displayName,
+                    )
                   : [];
                 const isOver = overKey === key;
                 const droppable = dragFrom ? canDrop(dragFrom, key) : false;
@@ -2003,12 +2022,14 @@ export function CirclesBoard({
                                   // from the local person (same as BoardCard); a peer's
                                   // card has no local person, so it uses the received
                                   // inline `photoThumb`.
-                                  photoSource={
-                                    contribution.mine
-                                      ? (peopleById.get(contribution.localContribId)?.photoUri ??
-                                        contribution.photoThumb)
-                                      : contribution.photoThumb
-                                  }
+                                  // The loadable local face for this contribution:
+                                  // the linked local person's photo for your own
+                                  // cards, the carried inline thumb otherwise, and
+                                  // — recovering the reported bug — a name/handle
+                                  // match to a local row WITH a photo when the
+                                  // contribution was keyed to a no-photo duplicate
+                                  // stub (or a peer sent no thumbnail).
+                                  photoSource={pooledContributionPhoto(contribution, peopleById)}
                                   dragging={dragId === contribution.id}
                                   onDragStart={(info) => {
                                     draggingRef.current = info;

@@ -886,6 +886,33 @@ describe('Circles ring view renders a shared circle’s pooled contributions', (
     expect(emptyStateShowsFor(tree, 'close')).toBe(true);
   });
 
+  it('should order pooled contributions by the active member sort (Z–A here), not arrival order', () => {
+    // Non-default sort → the shared circle's pool obeys it too, instead of
+    // trailing in arrival order (the native half of the shared-circle sort fix).
+    mockSettings = { circle_member_sort: 'name:desc' };
+    mockPeople = [];
+    mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
+    mockSharedRosters = {
+      'sc-1': [
+        { id: 'sc-1:me:c', localContribId: 'c', name: 'Charlie', phone: null, email: null, note: null, photoThumb: null, mine: true },
+        { id: 'sc-1:me:a', localContribId: 'a', name: 'ada', phone: null, email: null, note: null, photoThumb: null, mine: true },
+        { id: 'sc-1:me:b', localContribId: 'b', name: 'Bob', phone: null, email: null, note: null, photoThumb: null, mine: true },
+      ],
+    };
+
+    const tree = render();
+    // One pooled contribution can back several nested nodes carrying the hint, so
+    // collapse to each name's first appearance to read the render ORDER.
+    const seen = new Set<string>();
+    const order = tree.root
+      .findAll((n) => n.props.accessibilityHint === 'Shared contact pooled from a shared circle')
+      .map((n) => String(n.props.accessibilityLabel).replace('Open ', ''))
+      .filter((name) => (seen.has(name) ? false : (seen.add(name), true)));
+
+    expect(order).toEqual(['Charlie', 'Bob', 'ada']);
+    mockSettings = {};
+  });
+
   it('should open the real person for a MINE pooled card, and the read-only shared-contact view for a peer’s', () => {
     mockPeople = [];
     mockSharedByCircle = { close: { sharedCircleId: 'sc-1', withNames: [] } };
