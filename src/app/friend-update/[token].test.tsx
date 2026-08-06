@@ -15,9 +15,17 @@ jest.mock('@/lib/config', () => ({ FRIEND_UPDATE_BASE_URL: 'https://thedunbar.ap
 
 const mockParams = { value: { token: 'Ab3Cd4Ef5Gh6Ij7Kl8Mn9Op' } as { token?: string } };
 const mockBack = jest.fn();
+const mockReplace = jest.fn();
+// Whether the navigation stack has anything to pop. A universal-link cold start
+// (the responder's real case) has NO history, so `canGoBack()` is false.
+const mockCanGoBack = { value: true };
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockParams.value,
-  useRouter: () => ({ back: mockBack }),
+  useRouter: () => ({
+    back: mockBack,
+    replace: mockReplace,
+    canGoBack: () => mockCanGoBack.value,
+  }),
 }));
 
 const mockFetch = jest.fn();
@@ -88,6 +96,8 @@ beforeEach(() => {
   mockProfile.mailingAddress = '123 Main St';
   mockProfile.birthday = '3/14/1990';
   mockBack.mockReset();
+  mockReplace.mockReset();
+  mockCanGoBack.value = true;
   getResponse = {
     ok: true,
     status: 200,
@@ -173,6 +183,47 @@ describe('FriendUpdateRespond', () => {
 
     const done = byA11yLabel(tree, 'Done');
     expect(done.props.accessibilityRole).toBe('button');
+  });
+
+  it('should pop the stack on Done when there is navigation history', async () => {
+    mockCanGoBack.value = true;
+    const tree = await render();
+    await act(async () => {
+      byA11yLabel(tree, 'Share').props.onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    act(() => byA11yLabel(tree, 'Done').props.onPress());
+
+    expect(mockBack).toHaveBeenCalledTimes(1);
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it('should replace to the app home on Done when opened cold with no history (link cold start)', async () => {
+    mockCanGoBack.value = false;
+    const tree = await render();
+    await act(async () => {
+      byA11yLabel(tree, 'Share').props.onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    act(() => byA11yLabel(tree, 'Done').props.onPress());
+
+    expect(mockReplace).toHaveBeenCalledWith('/(tabs)/today');
+    expect(mockBack).not.toHaveBeenCalled();
+  });
+
+  it('should dismiss the error state via Close even with no history', async () => {
+    mockCanGoBack.value = false;
+    getResponse = { ok: false, status: 404, body: { error: 'not_found' } };
+    const tree = await render();
+
+    act(() => byA11yLabel(tree, 'Close').props.onPress());
+
+    expect(mockReplace).toHaveBeenCalledWith('/(tabs)/today');
+    expect(mockBack).not.toHaveBeenCalled();
   });
 
   it('should show a retryable error when the POST fails', async () => {

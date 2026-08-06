@@ -83,6 +83,16 @@ export default function FriendUpdateRespond() {
   const { profile } = useUserProfile();
   const { name: userName } = useUserDisplayName();
 
+  // Dismiss the screen. This route is commonly reached via a universal link that
+  // COLD-STARTS the app (routed by `+native-intent`), so it's the only entry in
+  // the stack — `router.back()` would be a no-op and trap the user on the "Shared"
+  // / error screens (no way to hit Done). Fall back to the app home when there's
+  // nothing to pop, matching the pattern in new-circle / sync-devices / import.
+  const dismiss = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/(tabs)/today');
+  };
+
   const [phase, setPhase] = useState<Phase>({ status: 'loading' });
   const [drafts, setDrafts] = useState<Partial<Record<InfoField, string>>>({});
   const [includes, setIncludes] = useState<FieldIncludes>({});
@@ -249,7 +259,7 @@ export default function FriendUpdateRespond() {
             <Display style={styles.headline}>{errorCopy(phase.kind).title}</Display>
             <Muted style={styles.subhead}>{errorCopy(phase.kind).body}</Muted>
             <Pressable
-              onPress={() => router.back()}
+              onPress={dismiss}
               accessibilityRole="button"
               accessibilityLabel="Close"
               style={styles.primaryBtn}>
@@ -263,7 +273,7 @@ export default function FriendUpdateRespond() {
               Your info will update on their side automatically — nothing else to do.
             </Muted>
             <Pressable
-              onPress={() => router.back()}
+              onPress={dismiss}
               accessibilityRole="button"
               accessibilityLabel="Done"
               style={styles.primaryBtn}>
@@ -377,7 +387,7 @@ export default function FriendUpdateRespond() {
   // transparent overlay in `_layout`); native keeps the bottom-sheet content.
   if (Platform.OS === 'web') {
     return (
-      <Dialog visible onClose={() => router.back()} fullHeight label="Shared via Dunbar">
+      <Dialog visible onClose={dismiss} fullHeight label="Shared via Dunbar">
         {content}
       </Dialog>
     );
