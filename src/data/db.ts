@@ -7,6 +7,7 @@ import { Platform } from 'react-native';
 import { addColumnIfMissing, DDL } from '@/data/ddl';
 import {
   BACKFILL_CONTACT_POINTS_SQL,
+  DEDUPE_CONTACT_POINTS_SQL,
   NORMALIZE_AVATAR_PATHS_SQL,
   SCOPE_SHARED_CONTRIBUTION_IDS_SQL,
 } from '@/data/migrations';
@@ -234,6 +235,9 @@ export function createSchema(): void {
   // a second device after a QR sync. Normalize them to the relative reference
   // resolved against the current document directory at render time.
   for (const sql of NORMALIZE_AVATAR_PATHS_SQL) expoDb.execSync(sql);
+  // Collapse contact points that duplicate another row's (person, kind, value)
+  // before the backfill can re-mint one. A no-op once each value has one row.
+  for (const sql of DEDUPE_CONTACT_POINTS_SQL) expoDb.execSync(sql);
   // Backfill the canonical phone/email primaries into the additive contact_points
   // table (idempotent INSERT OR IGNORE with deterministic ids). Runs after the
   // DDL created the table above; a no-op once every primary is already present.

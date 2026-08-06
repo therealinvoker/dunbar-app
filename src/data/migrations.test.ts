@@ -11,7 +11,11 @@
 import { type SqlJsStatic } from 'sql.js';
 
 import { DDL } from './ddl';
-import { BACKFILL_CONTACT_POINTS_SQL, NORMALIZE_AVATAR_PATHS_SQL } from './migrations';
+import {
+  BACKFILL_CONTACT_POINTS_SQL,
+  DEDUPE_CONTACT_POINTS_SQL,
+  NORMALIZE_AVATAR_PATHS_SQL,
+} from './migrations';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -258,6 +262,121 @@ describe('BACKFILL_CONTACT_POINTS_SQL — people.phone/email → contact_points'
     // The backfilled primary is added ALONGSIDE the pre-existing extra, untouched.
     expect(points).toHaveLength(2);
     expect(extra?.is_primary).toBe(0);
+  });
+
+  it('should NOT mint a second row when the same email already exists under a different id', () => {
+    // THE ~35MB-PER-IDLE-SYNC BUG. `INSERT OR IGNORE` only ignores a collision on the row ID, but
+    // this is not the only writer of the value — the calendar importer mints `cp_cal_<email>_…`, and
+    // an identity merge carries an absorbed person's points onto the survivor under their original
+    // ids. The desktop re-runs this backfill on every `/sync-push` hydrate, so each duplicate came
+    // straight back, and because `hasSnapshotDelta` keys contact points by row id those extra ids
+    // made every idle pass a non-empty delta → auto-apply → 17MB push → hydrate → re-mint.
+    addPersonContact('p1', null, 'ada@example.com');
+    client.runSync(
+      `INSERT INTO contact_points (id, person_id, kind, value, normalized_key, is_primary, label, created_at)
+       VALUES ('cp_cal_ada@example.com_email_primary', 'p1', 'email', 'ada@example.com', 'ada@example.com', 1, NULL, 100)`,
+    );
+
+    backfill();
+
+    const points = pointsOf('p1');
+
+    expect(points).toHaveLength(1);
+    expect(points[0].id).toBe('cp_cal_ada@example.com_email_primary');
+  });
+
+  it('should match on the NORMALIZED value, not the stored spelling', () => {
+    // The existing row and the person row disagree on case/whitespace, which is exactly how these
+    // duplicates arose — two writers normalising at different moments.
+    addPersonContact('p1', '+1 (604) 555-1234', '  Ada@Example.COM ');
+    client.runSync(
+      `INSERT INTO contact_points (id, person_id, kind, value, normalized_key, is_primary, label, created_at)
+       VALUES ('cp_other_email', 'p1', 'email', 'ada@example.com', 'ada@example.com', 0, NULL, 100),
+              ('cp_other_phone', 'p1', 'phone', '6045551234', '6045551234', 0, NULL, 100)`,
+    );
+
+    backfill();
+
+    const points = pointsOf('p1');
+
+    expect(points.map((p) => p.id).sort()).toEqual(['cp_other_email', 'cp_other_phone']);
+  });
+});
+
+describe('DEDUPE_CONTACT_POINTS_SQL — collapsing value-duplicate contact points', () => {
+  function addPoint(id: string, personId: string, kind: string, key: string, isPrimary: number): void {
+    client.runSync(
+      `INSERT INTO contact_points (id, person_id, kind, value, normalized_key, is_primary, label, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, 100)`,
+      [id, personId, kind, key, key, isPrimary],
+    );
+  }
+
+  function dedupe(): void {
+    for (const sql of DEDUPE_CONTACT_POINTS_SQL) client.execSync(sql);
+  }
+
+  function idsOf(personId: string): string[] {
+    return client
+      .getAllSync<{ id: string }>('SELECT id FROM contact_points WHERE person_id = ? ORDER BY id', [personId])
+      .map((r) => r.id);
+  }
+
+  it('should keep exactly one row per (person, kind, normalized value)', () => {
+    addPoint('cp_cal_ada@example.com_email_primary', 'p1', 'email', 'ada@example.com', 1);
+    addPoint('cp_p1_email_primary', 'p1', 'email', 'ada@example.com', 1);
+
+    dedupe();
+
+    // Lowest id wins the tie — the same survivor both devices pick, which is what stops each side
+    // reading the other's copy as a delta. Verified against the live pair: all 9 real duplicates
+    // resolved to exactly the row the phone had already kept.
+    expect(idsOf('p1')).toEqual(['cp_cal_ada@example.com_email_primary']);
+  });
+
+  it('should prefer the primary row over a non-primary duplicate', () => {
+    addPoint('cp_aaa_first', 'p1', 'email', 'ada@example.com', 0);
+    addPoint('cp_zzz_primary', 'p1', 'email', 'ada@example.com', 1);
+
+    dedupe();
+
+    expect(idsOf('p1')).toEqual(['cp_zzz_primary']);
+  });
+
+  it('should leave distinct values, kinds and people alone', () => {
+    addPoint('cp_1', 'p1', 'email', 'ada@example.com', 1);
+    addPoint('cp_2', 'p1', 'email', 'grace@example.com', 0);
+    addPoint('cp_3', 'p1', 'phone', 'ada@example.com', 0);
+    addPoint('cp_4', 'p2', 'email', 'ada@example.com', 1);
+
+    dedupe();
+
+    expect(idsOf('p1')).toEqual(['cp_1', 'cp_2', 'cp_3']);
+    expect(idsOf('p2')).toEqual(['cp_4']);
+  });
+
+  it('should be idempotent — a second run deletes nothing', () => {
+    addPoint('cp_a', 'p1', 'email', 'ada@example.com', 1);
+    addPoint('cp_b', 'p1', 'email', 'ada@example.com', 1);
+
+    dedupe();
+    const afterFirst = idsOf('p1');
+    dedupe();
+    const afterSecond = idsOf('p1');
+
+    expect(afterFirst).toEqual(['cp_a']);
+    expect(afterSecond).toEqual(afterFirst);
+  });
+
+  it('should never collapse rows whose value did not normalize', () => {
+    // Two rows sharing an empty key are two DIFFERENT unnormalizable values, not a duplicate.
+    // Collapsing them would silently drop a handle the user can still see.
+    addPoint('cp_n1', 'p1', 'email', '', 0);
+    addPoint('cp_n2', 'p1', 'email', '', 0);
+
+    dedupe();
+
+    expect(idsOf('p1')).toEqual(['cp_n1', 'cp_n2']);
   });
 });
 

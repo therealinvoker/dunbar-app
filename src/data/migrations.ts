@@ -34,6 +34,22 @@ const AVATARS_MARKER = '/contact-avatars/';
  * two devices in a sync each derive the SAME deterministic id for the same
  * person's primary, so a later union dedupes them cleanly (see `db-merge.ts`).
  *
+ * The `NOT EXISTS` guard is what makes that ACTUALLY idempotent. `INSERT OR
+ * IGNORE` only ignores a collision on the row **id**, but the real uniqueness
+ * rule is (person, kind, normalized value) — and this is not the only writer of
+ * that value. The calendar importer mints `cp_cal_<email>_email_primary`, and an
+ * identity merge re-points an absorbed person's points onto the survivor keeping
+ * their original ids. Either way the same email already lives under a DIFFERENT
+ * id, the id-keyed `OR IGNORE` does not fire, and this inserts a duplicate.
+ *
+ * That was not theoretical: it put 9 duplicate primary emails on the desktop,
+ * which re-mints them on EVERY `/sync-push` hydrate (`createSchema` runs from
+ * `hydrateFromBytes`). Because `hasSnapshotDelta` keys contact points by row id,
+ * those 9 ids made every idle pass a non-empty delta → auto-apply → 17MB push →
+ * hydrate → re-mint. A self-sustaining ~35MB-per-idle-sync loop from a guard on
+ * the wrong column. See DEDUPE_CONTACT_POINTS_SQL for clearing the ones already
+ * written.
+ *
  * `normalized_key` is computed in SQL to match `phoneKey` (digits only, last 10)
  * and `normalizeEmail` (lowercased/trimmed) closely enough for dedupe; the
  * authoritative identity match still runs in JS (`phoneKey`/`normalizeEmail`)
@@ -50,13 +66,54 @@ export const BACKFILL_CONTACT_POINTS_SQL: readonly string[] = [
           substr(replace(replace(replace(replace(replace(phone, '+', ''), '-', ''), ' ', ''), '(', ''), ')', ''), -10),
           1, NULL, created_at
      FROM people
-    WHERE phone IS NOT NULL AND trim(phone) <> ''`,
+    WHERE phone IS NOT NULL AND trim(phone) <> ''
+      AND NOT EXISTS (
+            SELECT 1 FROM contact_points cp
+             WHERE cp.person_id = people.id AND cp.kind = 'phone'
+               AND cp.normalized_key = substr(replace(replace(replace(replace(replace(people.phone, '+', ''), '-', ''), ' ', ''), '(', ''), ')', ''), -10))`,
   `INSERT OR IGNORE INTO contact_points
       (id, person_id, kind, value, normalized_key, is_primary, label, created_at)
    SELECT 'cp_' || id || '_email_primary', id, 'email', email,
           lower(trim(email)), 1, NULL, created_at
      FROM people
-    WHERE email IS NOT NULL AND trim(email) <> ''`,
+    WHERE email IS NOT NULL AND trim(email) <> ''
+      AND NOT EXISTS (
+            SELECT 1 FROM contact_points cp
+             WHERE cp.person_id = people.id AND cp.kind = 'email'
+               AND cp.normalized_key = lower(trim(people.email)))`,
+];
+
+/**
+ * Clear contact points that duplicate another row's (person, kind, normalized
+ * value) — the ones the id-keyed `INSERT OR IGNORE` above already let through
+ * before it carried a value guard. Runs BEFORE the backfill so a re-mint can't
+ * race it, and is naturally idempotent: once each value has a single row the
+ * `EXISTS` never matches and this deletes nothing.
+ *
+ * Survivor rule: highest `is_primary`, then lowest `id`. A row is deleted only
+ * when another row for the SAME value outranks it, so exactly one survives per
+ * group. Preferring `is_primary` keeps the displayed handle; the `id` tiebreak
+ * makes the choice deterministic, which is what lets two devices that each hold
+ * the same value land on the SAME surviving id and stop reading each other's
+ * copy as a delta. Verified against the live pair: the desktop's 9 duplicates
+ * all resolve to exactly the row the phone had already kept.
+ *
+ * An EMPTY `normalized_key` is excluded. The column is NOT NULL, so a value that
+ * normalizes to nothing lands as `''` — and two rows sharing `''` are two
+ * DIFFERENT unnormalizable values, not a duplicate. Collapsing them would
+ * silently drop a handle, so they are left strictly alone.
+ */
+export const DEDUPE_CONTACT_POINTS_SQL: readonly string[] = [
+  `DELETE FROM contact_points
+    WHERE contact_points.normalized_key <> ''
+      AND EXISTS (
+          SELECT 1 FROM contact_points keeper
+           WHERE keeper.person_id = contact_points.person_id
+             AND keeper.kind = contact_points.kind
+             AND keeper.normalized_key = contact_points.normalized_key
+             AND (keeper.is_primary > contact_points.is_primary
+                  OR (keeper.is_primary = contact_points.is_primary
+                      AND keeper.id < contact_points.id)))`,
 ];
 
 /**
