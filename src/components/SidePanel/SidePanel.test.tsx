@@ -4,11 +4,18 @@ import { View } from 'react-native';
 
 import { SidePanel as SidePanelNative } from './SidePanel';
 import { SidePanel as SidePanelWeb } from './SidePanel.web';
+import { useAnyOverlayOpen } from './overlay-registry';
 
 // The theme hook reaches through to the SQLite-backed db, which has no native
 // binding under Jest. Stub it to the no-db path (same as the picker tests).
 // (babel-jest hoists this above the imports above.)
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
+// The web panel gates its global-search suppression on route focus. Rendered bare
+// (no navigator) here, so provide `useIsFocused` — flip `mockFocused` to model a
+// panel that has been BURIED under a tab the user navigated to while it was open.
+let mockFocused = true;
+jest.mock('expo-router', () => ({ useIsFocused: () => mockFocused }));
 
 const child = <View accessibilityLabel="panel-child" />;
 
@@ -41,6 +48,55 @@ const byRole = (tree: TestRenderer.ReactTestRenderer, role: string): ReactTestIn
 
 const byAria = (tree: TestRenderer.ReactTestRenderer, label: string): ReactTestInstance[] =>
   tree.root.findAll((n) => n.props?.['aria-label'] === label || n.props?.accessibilityLabel === label);
+
+beforeEach(() => {
+  mockFocused = true;
+});
+
+// A probe that surfaces the process-wide "is any overlay open?" flag the global
+// header search reads, so we can assert the web panel registers/releases it.
+function OverlayProbe({ onChange }: { onChange: (open: boolean) => void }): null {
+  onChange(useAnyOverlayOpen());
+  return null;
+}
+
+describe('SidePanel (web) ▸ global-search suppression', () => {
+  it('suppresses the global search while it is the focused route', () => {
+    let overlayOpen = false;
+    const tree = renderWeb(
+      <>
+        <OverlayProbe onChange={(v) => (overlayOpen = v)} />
+        <SidePanelWeb visible onClose={jest.fn()}>
+          {child}
+        </SidePanelWeb>
+      </>,
+    );
+
+    expect(overlayOpen).toBe(true);
+
+    act(() => tree.unmount());
+  });
+
+  it('does NOT suppress the global search when buried under a pushed tab (unfocused)', () => {
+    // The restore→Circles bug: after the user taps a tab, the still-mounted panel
+    // is no longer focused, so it must release the suppression and let search
+    // return on the destination tab.
+    mockFocused = false;
+    let overlayOpen = true;
+    const tree = renderWeb(
+      <>
+        <OverlayProbe onChange={(v) => (overlayOpen = v)} />
+        <SidePanelWeb visible onClose={jest.fn()}>
+          {child}
+        </SidePanelWeb>
+      </>,
+    );
+
+    expect(overlayOpen).toBe(false);
+
+    act(() => tree.unmount());
+  });
+});
 
 describe('SidePanel (native stub)', () => {
   it('renders nothing on native so the existing route/sheet is used instead', () => {

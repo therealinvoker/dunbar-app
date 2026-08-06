@@ -1,3 +1,4 @@
+import { useIsFocused } from 'expo-router';
 import { type CSSProperties, useEffect, useState } from 'react';
 
 import { useColors } from '@/hooks/use-theme';
@@ -13,6 +14,18 @@ import type { SidePanelProps } from './types';
  */
 export function SidePanel({ visible, onClose, children, label }: SidePanelProps) {
   const c = useColors();
+  // Whether THIS panel's route is the globally-focused leaf. A route-based panel
+  // (e.g. `/recently-removed`, `/person/[id]`) stays MOUNTED under a `(tabs)` that
+  // a top-bar tap pushes on top of it (desktop `router.navigate('/<tab>')` from
+  // under a transparentModal stacks a NEW `(tabs)` — see DesktopNavBridge /
+  // GlobalSearchHost), so `visible` alone would keep the overlay registered — and
+  // the global header search suppressed — on the destination tab (the "search
+  // vanishes after Recently deleted ▸ restore → Circles" bug). Focus goes false
+  // the instant the panel is buried, so gating the registration on it releases the
+  // suppression on the tab the user actually lands on. Inline panels rendered
+  // inside a tab screen (e.g. PeoplePicker) are focused whenever that tab is, so
+  // they keep suppressing search exactly as before.
+  const isFocused = useIsFocused();
   // Drives the slide-in transition: mount off-screen, then animate to 0 on the
   // next frame.
   const [entered, setEntered] = useState(false);
@@ -38,14 +51,16 @@ export function SidePanel({ visible, onClose, children, label }: SidePanelProps)
     return () => document.removeEventListener('keydown', onKey);
   }, [visible, onClose]);
 
-  // While this panel is open, suppress the global header search — an inline
-  // slide-out (e.g. the Share-circle panel mounted in the Circles tab screen)
-  // sits in a lower stacking context than the search box, so hiding the search
-  // is the durable fix (see `overlay-registry`).
+  // While this panel is open AND focused, suppress the global header search — an
+  // inline slide-out (e.g. the Share-circle panel mounted in the Circles tab
+  // screen) sits in a lower stacking context than the search box, so hiding the
+  // search is the durable fix (see `overlay-registry`). Gating on focus (not just
+  // `visible`) releases the suppression when this panel is buried under a tab the
+  // user navigated to while it was open, so search returns on that tab.
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || !isFocused) return;
     return registerOverlayOpen();
-  }, [visible]);
+  }, [visible, isFocused]);
 
   if (!visible) return null;
 
