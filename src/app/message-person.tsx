@@ -12,7 +12,7 @@ import { SidePanel } from '@/components/SidePanel';
 import { Body, Eyebrow, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { addTouchpoint, setPreferredTextChannel } from '@/data/repository';
-import { useContactPoints, usePerson } from '@/hooks/use-dunbar-data';
+import { useContactPoints, usePerson, useSetting } from '@/hooks/use-dunbar-data';
 import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -30,7 +30,13 @@ import { emailOutcomeCountsAsSent } from '@/lib/email-client';
 import { buildInviteUrl, inviteMessage } from '@/lib/invite';
 import { defaultReachOutMessage } from '@/lib/reach-out-message';
 import { firstParam } from '@/lib/share-intent';
-import { openText, type TextChannel } from '@/lib/text-client';
+import {
+  DEFAULT_TEXT_CHANNEL_SETTING_KEY,
+  openText,
+  parseDefaultTextChannel,
+  resolveTextChannelWithDefault,
+  type TextChannel,
+} from '@/lib/text-client';
 
 /** The channels this single-recipient composer can send through. */
 type ComposeChannel = 'text' | 'email';
@@ -112,13 +118,25 @@ export default function MessagePerson() {
   const [starterVisible, setStarterVisible] = useState(false);
   // Guards against double-taps while the availability probe / composer resolves.
   const [sending, setSending] = useState(false);
-  // The per-friend text target for this send. Seeded from the remembered choice
-  // (defaulting to Messages when unset); switching it here also persists the new
-  // per-friend choice. Only meaningful for the text channel — email ignores it.
-  const [textChannel, setTextChannel] = useState<TextChannel>('messages');
+  // The global default messaging app (Settings ▸ Messaging app), read reactively
+  // so a change there re-seeds the toggle live. `'ask'`/unset resolves to null,
+  // which the composer treats as its own default of Messages (the segmented
+  // toggle is the explicit choice here — there's no popup on this screen).
+  const globalTextDefault = parseDefaultTextChannel(useSetting(DEFAULT_TEXT_CHANNEL_SETTING_KEY));
+  // The per-friend text target for this send, seeded via the shared precedence
+  // resolver (per-friend override wins, else the global default, else Messages);
+  // switching it here also persists the new per-friend choice. Only meaningful
+  // for the text channel — email ignores it.
+  const [textChannel, setTextChannel] = useState<TextChannel>(
+    () => resolveTextChannelWithDefault(person, globalTextDefault) ?? 'messages',
+  );
   useEffect(() => {
-    if (person?.preferredTextChannel) setTextChannel(person.preferredTextChannel);
-  }, [person?.preferredTextChannel]);
+    const resolved = resolveTextChannelWithDefault(person, globalTextDefault);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- re-seed the toggle when the friend's remembered channel or the global default changes externally
+    if (resolved) setTextChannel(resolved);
+    // `person` is read only for its phone/channel, already in the deps below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [person?.preferredTextChannel, person?.phone, globalTextDefault]);
 
   // Attach a shared image (iOS share sheet → `/share`) as the compose photo,
   // once on mount. Copy it into the persistent attachment dir so the native

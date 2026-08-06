@@ -10,7 +10,13 @@ import { useAssistant } from '@/hooks/use-assistant';
 import { useEmailComposer } from '@/hooks/use-email-composer';
 import { emailOutcomeCountsAsSent } from '@/lib/email-client';
 import { buildImessageUrl } from '@/lib/imessage';
-import { openText, type TextChannel } from '@/lib/text-client';
+import {
+  type DefaultTextChannel,
+  getDefaultTextChannelSync,
+  openText,
+  resolveTextChannelWithDefault,
+  type TextChannel,
+} from '@/lib/text-client';
 
 /** Channels that hand off to a native composer (Messages / dialer / Mail). */
 export type ReachChannel = 'text' | 'call' | 'email';
@@ -132,12 +138,21 @@ export function useReachOut(
     if (opened) logTouchpoint('text');
   };
 
-  // Resolve the text channel for a native "Text" tap: send straight through the
-  // remembered channel, or open the one-time chooser when none is set yet.
+  // Resolve the text channel for a native "Text" tap: the per-friend override
+  // wins, then the global default (Settings ▸ Messaging app), read
+  // synchronously so it can't go stale; a `null` result (global 'ask'/unset)
+  // opens the one-time chooser. Precedence lives in the pure resolver. `value`
+  // is the phone we're texting (freshly-added ones included), so feed THAT to
+  // the resolver rather than `person.phone`, which can still read empty in this
+  // closure right after the "add a number" prompt saved it.
   const openTextNative = (value: string) => {
     if (!person) return;
-    if (textChannel === 'messages' || textChannel === 'whatsapp') {
-      void sendResolvedText(textChannel, value);
+    const resolved = resolveTextChannelWithDefault(
+      { phone: value, preferredTextChannel: person.preferredTextChannel },
+      getDefaultTextChannelSync(),
+    );
+    if (resolved) {
+      void sendResolvedText(resolved, value);
       return;
     }
     setTextPicker({ mode: 'send', value });
@@ -149,8 +164,10 @@ export function useReachOut(
     setTextPicker({ mode: 'change' });
   };
 
-  const handleTextChannelPick = (channel: TextChannel) => {
-    if (!person) {
+  const handleTextChannelPick = (channel: DefaultTextChannel) => {
+    // The per-friend chooser never offers "Ask me" (that's the global default
+    // only), so a friend's stored choice is always a concrete channel.
+    if (channel === 'ask' || !person) {
       setTextPicker(null);
       return;
     }

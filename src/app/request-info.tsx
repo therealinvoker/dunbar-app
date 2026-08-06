@@ -42,7 +42,13 @@ import {
   parsePresetFields,
 } from '@/lib/info-request';
 import { mintInfoRequest } from '@/lib/info-request-sync';
-import { openText, type TextChannel } from '@/lib/text-client';
+import {
+  type DefaultTextChannel,
+  getDefaultTextChannelSync,
+  openText,
+  resolveTextChannelWithDefault,
+  type TextChannel,
+} from '@/lib/text-client';
 
 /**
  * The handle Dunbar TEXTS a friend on: their phone when present, else their email.
@@ -173,12 +179,17 @@ export default function RequestInfo() {
   // WITHOUT minting. Bulk/circle runs never interrupt with a per-person modal —
   // they fall back to the remembered channel or default to Messages.
   const resolveTextChannel = async (person: Person): Promise<TextChannel | null> => {
-    // WhatsApp keys chats on a phone number, so a phone-less (email-only) friend
-    // can only be texted through Apple Messages (via their email) — never offer
-    // the WhatsApp sub-option, and skip the chooser entirely.
-    if (!person.phone) return 'messages';
-    const remembered = person.preferredTextChannel;
-    if (remembered) return remembered;
+    // Per-friend override wins, then the global default (Settings ▸ Messaging
+    // app), read synchronously so a multi-member run can't go stale. A phone-less
+    // (email-only) friend resolves to Messages inside the resolver — WhatsApp
+    // keys chats on a number — so the WhatsApp sub-option / chooser is skipped.
+    const resolved = resolveTextChannelWithDefault(person, getDefaultTextChannelSync());
+    if (resolved) return resolved;
+    // Resolver returned null → the global default is 'ask'/unset. Bulk/circle
+    // runs never interrupt with a per-person modal — default them to Messages;
+    // single-contact previews open the one-time chooser and AWAIT the pick,
+    // persisting it like `useReachOut`. A cancelled chooser resolves to null so
+    // the caller skips the person WITHOUT minting.
     if (!singleMode) return 'messages';
     const picked = await new Promise<TextChannel | null>((resolve) => {
       textPickerResolve.current = resolve;
@@ -188,11 +199,13 @@ export default function RequestInfo() {
     return picked;
   };
 
-  const handleTextChannelPick = (channel: TextChannel) => {
+  const handleTextChannelPick = (channel: DefaultTextChannel) => {
     setTextPickerPerson(null);
     const resolve = textPickerResolve.current;
     textPickerResolve.current = null;
-    resolve?.(channel);
+    // The per-friend chooser never offers "Ask me" (global-default only); treat
+    // any such value as a cancel so the run skips the person WITHOUT minting.
+    resolve?.(channel === 'ask' ? null : channel);
   };
 
   const handleTextPickerCancel = () => {

@@ -41,10 +41,15 @@ jest.mock('@/components/TextClientPicker', () => ({
 
 // WhatsApp hand-off (deep link with wa.me fallback). Native Messages keeps
 // expo-sms; desktop Messages keeps the clipboard+open composer — so only the
-// WhatsApp channel routes through `openText` here.
+// WhatsApp channel routes through `openText` here. The pure precedence resolver
+// stays REAL (requireActual); only `openText` and the synchronous global-default
+// read are stubbed so a test can drive the default without the db.
 const mockOpenText = jest.fn();
+const mockGetDefaultTextChannelSync = jest.fn((): string | undefined => undefined);
 jest.mock('@/lib/text-client', () => ({
+  ...jest.requireActual('@/lib/text-client'),
   openText: (...args: unknown[]) => mockOpenText(...args),
+  getDefaultTextChannelSync: () => mockGetDefaultTextChannelSync(),
 }));
 
 const mockMint = jest.fn();
@@ -183,6 +188,9 @@ beforeEach(() => {
   mockOpenDesktopText.mockReset().mockResolvedValue(true);
   mockSetPreferredTextChannel.mockReset().mockResolvedValue(undefined);
   mockOpenText.mockReset().mockResolvedValue(true);
+  // Default the global messaging app to unset (⇒ per-friend/chooser behavior);
+  // the global-default suite overrides it per test.
+  mockGetDefaultTextChannelSync.mockReset().mockReturnValue(undefined);
   mockTextPicker.props = null;
 });
 
@@ -616,6 +624,63 @@ describe('RequestInfo text-channel chooser (single contact, no remembered channe
     expect(mockOpenText).not.toHaveBeenCalled();
     expect(mockOpenDesktopText).not.toHaveBeenCalled();
     expect(mockMarkInfoRequestSent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('RequestInfo global default (single contact, no remembered channel)', () => {
+  beforeEach(() => {
+    // A friend with a phone but no per-friend channel, so the global default
+    // decides the app (or the chooser opens for 'ask'/unset).
+    mockPeople = [{ ...mockPerson, preferredTextChannel: undefined }];
+  });
+
+  it('should send via the global WhatsApp default without opening the chooser', async () => {
+    mockGetDefaultTextChannelSync.mockReturnValue('whatsapp');
+    mockOpenText.mockResolvedValue(true);
+    const tree = render();
+
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+
+    // The default resolved the channel — no chooser, straight to the WhatsApp
+    // hand-off — and it is NOT persisted as a per-friend override.
+    expect(mockTextPicker.props?.visible).toBe(false);
+    expect(mockOpenText).toHaveBeenCalledTimes(1);
+    expect(mockOpenText.mock.calls[0][0]).toBe('whatsapp');
+    expect(mockSetPreferredTextChannel).not.toHaveBeenCalled();
+    const mintedToken = mockCreateInfoRequest.mock.calls[0][0].token;
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledWith(mintedToken);
+  });
+
+  it('should send via the global Messages default (native SMS) without opening the chooser', async () => {
+    mockGetDefaultTextChannelSync.mockReturnValue('messages');
+    mockSmsAvailable.mockResolvedValue(true);
+    mockSendSMS.mockResolvedValue({ result: 'sent' });
+    const tree = render();
+
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+
+    expect(mockTextPicker.props?.visible).toBe(false);
+    expect(mockSendSMS).toHaveBeenCalledTimes(1);
+    expect(mockOpenText).not.toHaveBeenCalled();
+    expect(mockSetPreferredTextChannel).not.toHaveBeenCalled();
+  });
+
+  it('should still open the chooser when the global default is "ask"', async () => {
+    mockGetDefaultTextChannelSync.mockReturnValue('ask');
+    const tree = render();
+
+    await act(async () => {
+      void sendButton(tree).props.onPress();
+      await flush();
+    });
+
+    expect(mockTextPicker.props?.visible).toBe(true);
+    expect(mockOpenText).not.toHaveBeenCalled();
+    expect(mockSendSMS).not.toHaveBeenCalled();
   });
 });
 

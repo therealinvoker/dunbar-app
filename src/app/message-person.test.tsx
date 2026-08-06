@@ -59,9 +59,14 @@ jest.mock('expo-document-picker', () => ({
 // contact points (a secondary email exercises the contact-point fallback).
 let mockPerson: Person | undefined;
 let mockContactPoints: ContactPoint[] = [];
+// The composer seeds its Messages/WhatsApp toggle from the global default
+// (Settings ▸ Messaging app) via `useSetting`; default it to unset so the base
+// tests keep Messages as the seed, and set it per-test for the default tests.
+let mockDefaultTextChannel: string | undefined;
 jest.mock('@/hooks/use-dunbar-data', () => ({
   usePerson: () => mockPerson,
   useContactPoints: () => mockContactPoints,
+  useSetting: () => mockDefaultTextChannel,
 }));
 
 // Capture the starter picker's props so a test can drive a selection without
@@ -198,6 +203,12 @@ const preparedVideo = (bytes: number): Prepared => ({
   size: bytes,
 });
 
+// Reset the global messaging-app default before EVERY test (across all describes)
+// so a default-seeding test can't leak its choice into a later text-send test.
+beforeEach(() => {
+  mockDefaultTextChannel = undefined;
+});
+
 describe('MessagePerson', () => {
   beforeEach(() => {
     mockParams = { id: 'p1' };
@@ -288,6 +299,39 @@ describe('MessagePerson', () => {
     const whatsapp = byLabel(tree, 'Send by WhatsApp');
 
     expect(whatsapp?.props.accessibilityState.selected).toBe(true);
+  });
+
+  it('should seed the toggle from the global WhatsApp default when the friend has no choice', () => {
+    mockDefaultTextChannel = 'whatsapp';
+
+    const tree = render();
+
+    const whatsapp = byLabel(tree, 'Send by WhatsApp');
+    const messages = byLabel(tree, 'Send by Messages');
+
+    expect(whatsapp?.props.accessibilityState.selected).toBe(true);
+    expect(messages?.props.accessibilityState.selected).toBe(false);
+  });
+
+  it('should let a per-friend channel WIN over the global default in the toggle', () => {
+    mockDefaultTextChannel = 'whatsapp';
+    mockPerson = { ...person, preferredTextChannel: 'messages' };
+
+    const tree = render();
+
+    const messages = byLabel(tree, 'Send by Messages');
+
+    expect(messages?.props.accessibilityState.selected).toBe(true);
+  });
+
+  it('should default the toggle to Messages when the global default is "ask"', () => {
+    mockDefaultTextChannel = 'ask';
+
+    const tree = render();
+
+    const messages = byLabel(tree, 'Send by Messages');
+
+    expect(messages?.props.accessibilityState.selected).toBe(true);
   });
 
   it('should persist the switch and deep-link WhatsApp with the typed body on send', async () => {

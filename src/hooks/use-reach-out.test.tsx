@@ -61,12 +61,17 @@ const mockSetContactDetail = jest.fn((_id: string, _field: string, _value: strin
   Promise.resolve(),
 );
 const mockSetPreferredTextChannel = jest.fn((_id: string, _channel: string) => Promise.resolve());
+// The global-default resolver (via `text-client.getDefaultTextChannelSync`) reads
+// this on the text send path; default it to unset so the base tests keep today's
+// "ask on first tap" behavior. Dedicated tests below set a concrete default.
+const mockGetSettingSync = jest.fn((_key: string): string | undefined => undefined);
 jest.mock('@/data/repository', () => ({
   addTouchpoint: (id: string, channel: string) => mockAddTouchpoint(id, channel),
   setContactDetail: (id: string, field: string, value: string) =>
     mockSetContactDetail(id, field, value),
   setPreferredTextChannel: (id: string, channel: string) =>
     mockSetPreferredTextChannel(id, channel),
+  getSettingSync: (key: string) => mockGetSettingSync(key),
 }));
 
 const basePerson: Person = {
@@ -110,6 +115,9 @@ describe('useReachOut', () => {
     // jest-expo's Linking mock persists its call log across tests, so clear all
     // mock state before re-establishing the spies for a clean slate.
     jest.clearAllMocks();
+    // Default the global messaging-app setting to unset (⇒ "ask") for the base
+    // suite; the global-default suite overrides it per test.
+    mockGetSettingSync.mockReset().mockReturnValue(undefined);
     jest.spyOn(Linking, 'canOpenURL').mockResolvedValue(true);
     jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
   });
@@ -446,6 +454,60 @@ describe('useReachOut', () => {
     expect(mockDialog.props?.visible).toBe(true);
     expect(mockDialog.props?.secondaryLabel).toBeUndefined();
     expect(mockDialog.props?.onSecondary).toBeUndefined();
+  });
+
+  it('should send straight via the global WhatsApp default on a first tap (no per-friend channel)', async () => {
+    mockGetSettingSync.mockReturnValue('whatsapp');
+    const { api } = mountHook(basePerson);
+
+    await act(async () => {
+      api().reachOut('text');
+    });
+    const url = (Linking.openURL as jest.Mock).mock.calls[0][0];
+
+    // No chooser: the global default resolves the channel outright.
+    expect(mockTextPicker.props?.visible).toBe(false);
+    expect(url).toContain('whatsapp://send?phone=15551234567');
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
+  });
+
+  it('should send straight via the global Messages default on a first tap (no per-friend channel)', async () => {
+    mockGetSettingSync.mockReturnValue('messages');
+    const { api } = mountHook(basePerson);
+
+    await act(async () => {
+      api().reachOut('text');
+    });
+
+    expect(mockTextPicker.props?.visible).toBe(false);
+    expect(Linking.openURL).toHaveBeenCalledWith('sms:5551234567');
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
+  });
+
+  it('should let a per-friend channel WIN over the global default', async () => {
+    mockGetSettingSync.mockReturnValue('whatsapp');
+    const remembered: Person = { ...basePerson, preferredTextChannel: 'messages' };
+    const { api } = mountHook(remembered);
+
+    await act(async () => {
+      api().reachOut('text');
+    });
+
+    // Per-friend Messages beats the global WhatsApp default.
+    expect(mockTextPicker.props?.visible).toBe(false);
+    expect(Linking.openURL).toHaveBeenCalledWith('sms:5551234567');
+  });
+
+  it('should still open the chooser when the global default is "ask"', async () => {
+    mockGetSettingSync.mockReturnValue('ask');
+    const { api } = mountHook(basePerson);
+
+    await act(async () => {
+      api().reachOut('text');
+    });
+
+    expect(mockTextPicker.props?.visible).toBe(true);
+    expect(Linking.openURL).not.toHaveBeenCalled();
   });
 
   it('should ask the Assistant for a missing email when Request is tapped from an email prompt', () => {
