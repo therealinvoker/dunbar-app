@@ -1,4 +1,6 @@
 /// <reference types="jest" />
+import { Platform } from 'react-native';
+
 import {
   CIRCLE_SORT_OPTIONS,
   circleSortLabel,
@@ -207,6 +209,50 @@ describe('circle-member-sort', () => {
       expect(parsed).toEqual({ field: 'photo', direction: 'asc' });
       expect(parsedDesc).toEqual({ field: 'photo', direction: 'desc' });
       expect(parsedUnknownField).toEqual(DEFAULT_CIRCLE_SORT);
+    });
+  });
+
+  // "Has photo" must mean "will actually DISPLAY a photo on this surface", not
+  // merely "the string is non-empty" — otherwise a phone-only `contact-avatars/…`
+  // file reference (unloadable on desktop web) would group UNDER "Has photo" yet
+  // render initials. Keying the group on `resolveStoredPhotoUri` closes that gap.
+  describe('sort by photo — grouped on loadability (desktop web)', () => {
+    const originalOS = Platform.OS;
+
+    beforeEach(() => {
+      (Platform as { OS: string }).OS = 'web';
+    });
+
+    afterEach(() => {
+      (Platform as { OS: string }).OS = originalOS;
+    });
+
+    it('should NOT count an unloadable file reference as Has photo on web', () => {
+      const people = [
+        // A phone-only on-disk ref: non-empty, but the browser can't load it.
+        person('1', 'Ada', { photoUri: 'contact-avatars/ada.png' }),
+        // A self-contained inline image: loadable everywhere.
+        person('2', 'Bob', { photoUri: 'data:image/png;base64,xxx' }),
+      ];
+
+      const sorted = sortCircleMembers(people, { field: 'photo', direction: 'asc' }, getName);
+
+      // Only Bob truly has a displayable photo, so he leads; Ada sinks to the
+      // no-photo group even though her `photoUri` string is non-empty.
+      expect(names(sorted)).toEqual(['Bob', 'Ada']);
+    });
+
+    it('should count a remote http(s) url and a data: uri as Has photo on web', () => {
+      const people = [
+        person('1', 'Cy'),
+        person('2', 'Ada', { photoUri: 'https://cdn.example/a.png' }),
+        person('3', 'Bob', { photoUri: 'data:image/png;base64,xxx' }),
+      ];
+
+      const sorted = sortCircleMembers(people, { field: 'photo', direction: 'asc' }, getName);
+
+      // Both loadable-photo people lead (A–Z), the initials-only person trails.
+      expect(names(sorted)).toEqual(['Ada', 'Bob', 'Cy']);
     });
   });
 });

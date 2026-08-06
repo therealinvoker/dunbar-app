@@ -36,7 +36,12 @@ import {
   selectAddressBackfillUpdates,
   type StoredAddressState,
 } from '@/lib/contact-address';
-import { displayPhotoUri, resolveStoredPhotoUri, toStoredPhotoUri } from '@/lib/avatar-path';
+import {
+  displayableAvatarUri,
+  displayPhotoUri,
+  resolveStoredPhotoUri,
+  toStoredPhotoUri,
+} from '@/lib/avatar-path';
 import { encodeAvatarThumbnail } from '@/lib/avatar-thumbnail';
 import {
   isEphemeralContactPhotoUri,
@@ -364,7 +369,11 @@ export function rowToPerson(
     channelLabel: row.channelLabel,
     phone: row.phone ?? undefined,
     email: row.email ?? undefined,
-    photoUri: displayPhotoUri(row.photoThumb, row.photoUri),
+    // The DISPLAY source the friend cards + the "Has photo" sort both read: the
+    // first of the two columns actually loadable on this surface (so a phone-only
+    // file ref that a desktop-web card can't load never counts as "Has photo"
+    // there). `photoFullUri` stays the RAW full uri for the enlarged viewer.
+    photoUri: displayableAvatarUri(row.photoThumb, row.photoUri),
     photoFullUri: row.photoUri ?? undefined,
     lastContactDays,
     lastContactAt: row.lastContactAt,

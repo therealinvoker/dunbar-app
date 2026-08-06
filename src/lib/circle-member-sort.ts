@@ -21,6 +21,8 @@
  * so repeated runs on the same data always produce the same order.
  */
 
+import { resolveStoredPhotoUri } from './avatar-path';
+
 /** Which key the members are ordered by. */
 export type CircleSortField = 'name' | 'recent' | 'photo';
 
@@ -99,9 +101,16 @@ export function cycleCircleSort(current: CircleSort, field: CircleSortField): Ci
   return { field, direction: defaultDirectionFor(field) };
 }
 
-/** True when the person has a non-empty avatar photo source. */
+/**
+ * True when the person will actually DISPLAY a photo on THIS surface — i.e. their
+ * `photoUri` is a source `resolveStoredPhotoUri` can load here, not merely a
+ * non-empty string. Keying "Has photo" on loadability (the SAME test the cards
+ * use to choose photo vs initials) means a row grouped under "Has photo" can
+ * never turn out to render initials: a phone-only `contact-avatars/…` file
+ * reference, unloadable on desktop web, correctly counts as no-photo there.
+ */
 function hasPhoto(person: SortablePerson): boolean {
-  return typeof person.photoUri === 'string' && person.photoUri.length > 0;
+  return resolveStoredPhotoUri(person.photoUri) !== undefined;
 }
 
 /** A stable, case-insensitive name-then-id comparator (always ascending). */

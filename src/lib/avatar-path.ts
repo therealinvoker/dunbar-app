@@ -81,6 +81,31 @@ export function displayPhotoUri(
 }
 
 /**
+ * The avatar SOURCE a card should hand to its `<img>`/`<Image>` so that "sorts
+ * as has-photo" and "actually renders a photo" can never diverge on a surface.
+ *
+ * Returns the first of the row's two photo columns that `resolveStoredPhotoUri`
+ * can LOAD on this platform (an inline `data:`/remote image, or — on native — an
+ * on-disk avatar file), preferring the sync-surviving thumbnail exactly like
+ * {@link displayPhotoUri}. When NEITHER is loadable here (e.g. a phone-only
+ * `contact-avatars/…` file reference viewed on desktop web), it falls back to
+ * the raw `thumb || full` so nothing regresses on the surface that CAN load it,
+ * and the shared "Has photo" test (`resolveStoredPhotoUri(photoUri)`) correctly
+ * reports no displayable photo here. `undefined` only when the row has neither.
+ *
+ * Mirrors {@link resolveProfileAvatarUri}, which picks the loadable source for
+ * the user's OWN avatar — this is the same idea for a contact row's two columns.
+ */
+export function displayableAvatarUri(
+  thumb: string | null | undefined,
+  full: string | null | undefined,
+): string | undefined {
+  if (resolveStoredPhotoUri(thumb)) return thumb?.trim();
+  if (resolveStoredPhotoUri(full)) return full?.trim();
+  return displayPhotoUri(thumb, full);
+}
+
+/**
  * The avatar to carry in a SHARED-circle contribution: ONLY an inline `data:`
  * image is safe to share, because it is fully self-contained and survives the
  * hop to another member's device. A `contact-avatars/…` file reference (or any

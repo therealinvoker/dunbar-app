@@ -1,4 +1,6 @@
 /// <reference types="jest" />
+import { Platform } from 'react-native';
+
 import type { Person } from '@/data/types';
 
 import {
@@ -43,6 +45,7 @@ import {
 } from './repository';
 import type { PersonRow } from '@/data/schema';
 import { getVersion } from '@/data/store';
+import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { initialsFromName } from '@/lib/format';
 
@@ -775,6 +778,53 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
 
       expect(person.photoUri).toBeUndefined();
       expect(person.photoFullUri).toBeUndefined();
+    });
+
+    it('should surface the inline data: full photo when there is no thumbnail (the live synced-row shape)', () => {
+      // Azim Jamal / Ambrosia Vertesi in the field: `photo_thumb` NULL, an inline
+      // `data:` image in `photo_uri`. `photoUri` must be that loadable image so
+      // the card renders a face (and the "Has photo" sort agrees).
+      const row = makeRow({ photoUri: THUMB, photoThumb: null });
+
+      const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+      expect(person.photoUri).toBe(THUMB);
+      expect(resolveStoredPhotoUri(person.photoUri)).toBe(THUMB);
+      expect(person.photoFullUri).toBe(THUMB);
+    });
+
+    // On desktop web the thumbnail column can hold a phone-only `contact-avatars/…`
+    // ref the browser can't load, while the full column carries the inline image.
+    // The DISPLAY source must be the loadable one so "Has photo" never diverges
+    // from what renders; the enlarged viewer still keeps the raw full uri.
+    describe('on web / Mac desktop', () => {
+      const originalOS = Platform.OS;
+
+      beforeEach(() => {
+        (Platform as { OS: string }).OS = 'web';
+      });
+
+      afterEach(() => {
+        (Platform as { OS: string }).OS = originalOS;
+      });
+
+      it('should fall through an unloadable file-ref thumb to the loadable data: full', () => {
+        const row = makeRow({ photoUri: THUMB, photoThumb: 'contact-avatars/p1.png' });
+
+        const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+        expect(person.photoUri).toBe(THUMB);
+        expect(resolveStoredPhotoUri(person.photoUri)).toBe(THUMB);
+        expect(person.photoFullUri).toBe(THUMB);
+      });
+
+      it('should leave the raw ref (initials on web) when neither column is loadable here', () => {
+        const row = makeRow({ photoUri: 'contact-avatars/full.png', photoThumb: 'contact-avatars/p1.png' });
+
+        const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+        expect(resolveStoredPhotoUri(person.photoUri)).toBeUndefined();
+      });
     });
   });
 

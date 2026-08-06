@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 import {
   CONTACT_AVATARS_DIR,
   contactAvatarFileName,
+  displayableAvatarUri,
   displayPhotoUri,
   isPersistedContactPhotoUri,
   resolveStoredPhotoUri,
@@ -55,6 +56,57 @@ describe('displayPhotoUri', () => {
     const chosen = displayPhotoUri(THUMB, null);
 
     expect(chosen).toBe(THUMB);
+  });
+});
+
+describe('displayableAvatarUri', () => {
+  const THUMB = 'data:image/jpeg;base64,AAAA';
+  const FULL_DATA = 'data:image/jpeg;base64,BBBB';
+  const ON_DISK = `${CONTACT_AVATARS_DIR}/contact_65E92BDF.png`;
+
+  it('should prefer the inline thumbnail when it is loadable (native)', () => {
+    // On native both columns are loadable; the sync-surviving thumb still wins.
+    expect(displayableAvatarUri(THUMB, ON_DISK)).toBe(THUMB);
+  });
+
+  it('should return nothing when the person has no photo at all', () => {
+    expect(displayableAvatarUri(null, null)).toBeUndefined();
+    expect(displayableAvatarUri('  ', '  ')).toBeUndefined();
+  });
+
+  describe('on web / Mac desktop', () => {
+    const originalOS = Platform.OS;
+
+    beforeEach(() => {
+      (Platform as { OS: string }).OS = 'web';
+    });
+
+    afterEach(() => {
+      (Platform as { OS: string }).OS = originalOS;
+    });
+
+    it('should fall through an unloadable on-disk thumb to a loadable data: full', () => {
+      // The exact miscounted-row shape once a thumb is a phone-only file ref: the
+      // thumb can't load on web, but the full column carries an inline image that
+      // can — so the card (and the "Has photo" sort) get the source that displays.
+      const chosen = displayableAvatarUri(ON_DISK, FULL_DATA);
+
+      expect(chosen).toBe(FULL_DATA);
+      expect(resolveStoredPhotoUri(chosen)).toBe(FULL_DATA);
+    });
+
+    it('should surface a data: thumb directly when it is the loadable one', () => {
+      expect(displayableAvatarUri(THUMB, ON_DISK)).toBe(THUMB);
+    });
+
+    it('should fall back to the raw thumb when NEITHER column is loadable here', () => {
+      // Nothing renders on web, but returning the raw ref keeps native (where it
+      // IS loadable) working and lets the loadability-keyed sort report no photo.
+      const chosen = displayableAvatarUri(ON_DISK, 'blob:http://localhost/x');
+
+      expect(chosen).toBe(ON_DISK);
+      expect(resolveStoredPhotoUri(chosen)).toBeUndefined();
+    });
   });
 });
 
