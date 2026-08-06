@@ -286,8 +286,12 @@ export function describeAttachmentDelivery(
   mode: SendMode,
   kind: AttachmentKind | null | undefined,
   smsAttachmentsSupported: boolean,
+  opts: { desktopMessages?: boolean } = {},
 ): string | null {
   if (!kind) return null;
+  // On desktop web the text leg is macOS Messages (via the AppleScript bridge), not the iOS Messages
+  // sheet, so name it accurately — the photo/video genuinely rides along, but through a different path.
+  const { desktopMessages = false } = opts;
   // Audio is the least portable attachment we allow: it only survives the two
   // Apple composers on iOS. Android drops MMS attachments, WhatsApp carries no
   // attachments at all, and every third-party mail client / desktop `mailto:`
@@ -312,9 +316,12 @@ export function describeAttachmentDelivery(
   const emailNote = `each email carries the ${noun} in Apple Mail (other mail apps open without it)`;
   switch (mode) {
     case 'text':
-      return smsAttachmentsSupported
-        ? `Each text carries the ${noun}.`
-        : `Texts can't carry attachments on this device — the ${noun} won't be sent.`;
+      if (!smsAttachmentsSupported) {
+        return `Texts can't carry attachments on this device — the ${noun} won't be sent.`;
+      }
+      return desktopMessages
+        ? `Sent through macOS Messages — the ${noun} rides along.`
+        : `Each text carries the ${noun}.`;
     case 'email':
       return `${emailNote.charAt(0).toUpperCase()}${emailNote.slice(1)}.`;
     case 'both':

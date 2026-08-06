@@ -585,16 +585,21 @@ describe('MessagePerson audio attachment', () => {
     expect(byLabel(tree, 'Add audio file')).toBeDefined();
   });
 
-  it('should hide the audio pick on a non-iOS platform', () => {
+  it('should hide BOTH attach controls on a non-iOS platform that cannot carry a text file', () => {
+    // On a genuinely non-iOS platform with no desktop Messages bridge (Android),
+    // the text leg can't carry any file, so the attach affordance is hidden
+    // entirely — the same honest gate the desktop-web / no-MMS test covers.
     const original = Platform.OS;
     Platform.OS = 'android';
 
-    const tree = render();
+    try {
+      const tree = render();
 
-    expect(byLabel(tree, 'Add photo or video')).toBeDefined();
-    expect(byLabel(tree, 'Add audio file')).toBeUndefined();
-
-    Platform.OS = original;
+      expect(byLabel(tree, 'Add photo or video')).toBeUndefined();
+      expect(byLabel(tree, 'Add audio file')).toBeUndefined();
+    } finally {
+      Platform.OS = original;
+    }
   });
 
   it('should pick an existing audio file and warn honestly that it only leaves iOS Messages', async () => {

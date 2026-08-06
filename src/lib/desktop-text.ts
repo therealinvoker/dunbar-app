@@ -50,40 +50,101 @@ export async function openDesktopTextComposer(handle: string, body: string): Pro
     .catch(() => false);
 }
 
+/**
+ * The bytes of a picked photo/video, ready to hand the desktop bridge. The sandboxed <webview> can't
+ * give main a real file path, so we read the file into base64 and let main materialize a temp file.
+ */
+export type DesktopMessageAttachment = { base64: string; filename: string; mimeType: string };
+
 /** The desktop preload's background-send bridge (dunbar-desktop/preload-app.js). */
 type DunbarMessagesSend = (params: {
   handle: string;
   body: string;
-}) => Promise<{ ok?: boolean; code?: string; via?: string; error?: string }>;
+  attachment?: DesktopMessageAttachment;
+}) => Promise<{
+  ok?: boolean;
+  code?: string;
+  via?: string;
+  error?: string;
+  needsAutomationPermission?: boolean;
+}>;
 
 /**
- * Result of a desktop background-send attempt. `ok:true` means macOS Messages SENT the message with no
- * compose window / paste; a not-ok result carries a `code` (`'unsupported'` off-desktop or when the
- * bridge is missing, `'denied'` when the user hasn't authorized Automation control of Messages, else
- * `'failed'`) so the caller can fall back to {@link openDesktopTextComposer}.
+ * Result of a desktop background-send attempt. `ok:true` means macOS Messages SENT the message (and any
+ * attachment) with no compose window / paste; a not-ok result carries a `code` (`'unsupported'`
+ * off-desktop or when the bridge is missing, `'denied'` when the user hasn't authorized Automation
+ * control of Messages, `'not-found'` for an unreadable attachment, else `'failed'`) and, for the
+ * permission case, `needsAutomationPermission:true` so the caller can show the exact fix.
  */
-export type DesktopMessageResult = { ok: boolean; code?: string };
+export type DesktopMessageResult = { ok: boolean; code?: string; needsAutomationPermission?: boolean };
+
+/** Resolve the desktop shell's Messages bridge, or `undefined` off-desktop / on an older build. */
+function resolveMessagesBridge(): DunbarMessagesSend | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const bridge = (window as unknown as { __dunbarMessagesSend?: DunbarMessagesSend })
+    .__dunbarMessagesSend;
+  return typeof bridge === 'function' ? bridge : undefined;
+}
+
+/**
+ * Read a picked attachment (a `blob:`/`file:` uri inside the desktop <webview>) into the base64 payload
+ * the bridge forwards to main. Resolves `null` on any read failure so the caller can fail honestly
+ * rather than silently sending text without the file the user attached.
+ */
+async function readAttachmentForBridge(
+  attachment: { uri: string; filename: string; mimeType: string },
+): Promise<DesktopMessageAttachment | null> {
+  try {
+    const resp = await fetch(attachment.uri);
+    const buffer = await resp.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+    const base64 =
+      typeof btoa === 'function'
+        ? btoa(binary)
+        : // eslint-disable-next-line no-undef -- Buffer exists in the RN/node runtime; btoa is the web path
+          Buffer.from(bytes).toString('base64');
+    if (!base64) return null;
+    return { base64, filename: attachment.filename, mimeType: attachment.mimeType };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * TRUE background send through macOS Messages via the desktop shell's `__dunbarMessagesSend` bridge —
- * the message (carrying the private friend-update link) is SENT with no compose window and no paste.
- * Used ONLY by the Info Assistant's desktop Apple-Messages request-info path, AFTER the human confirms
- * at Preview; the caller falls back to {@link openDesktopTextComposer} (clipboard + open) on any not-ok.
+ * the message is SENT with no compose window and no paste, optionally carrying a photo/video attachment
+ * (desktop only; the <webview>'s bytes are read here and materialized to a temp file in main). Used by
+ * the Info Assistant's request-info path (body only) and the single-friend "Messages" compose (body +
+ * optional attachment), AFTER the human confirms at Preview.
  *
  * NEVER throws: when the bridge is absent (standalone web / native / an older desktop build) it resolves
- * `{ ok:false, code:'unsupported' }`, and any bridge error resolves `{ ok:false, code:'failed' }`, so
- * the caller degrades cleanly to today's clipboard+open behavior.
+ * `{ ok:false, code:'unsupported' }`; a bridge error resolves `{ ok:false, code:'failed' }`; and when an
+ * attachment was given but its bytes can't be read it resolves `{ ok:false, code:'failed' }` WITHOUT
+ * sending, so the user is never told a file was sent that wasn't. On a permission denial it resolves
+ * `{ ok:false, code:'denied', needsAutomationPermission:true }`.
  */
-export async function sendDesktopMessage(handle: string, body: string): Promise<DesktopMessageResult> {
-  const bridge =
-    typeof window !== 'undefined'
-      ? (window as unknown as { __dunbarMessagesSend?: DunbarMessagesSend }).__dunbarMessagesSend
-      : undefined;
-  if (typeof bridge !== 'function') return { ok: false, code: 'unsupported' };
+export async function sendDesktopMessage(
+  handle: string,
+  body: string,
+  attachment?: { uri: string; filename: string; mimeType: string } | null,
+): Promise<DesktopMessageResult> {
+  const bridge = resolveMessagesBridge();
+  if (!bridge) return { ok: false, code: 'unsupported' };
   try {
-    const res = await bridge({ handle, body });
+    let payload: DesktopMessageAttachment | undefined;
+    if (attachment) {
+      const read = await readAttachmentForBridge(attachment);
+      // The user attached a file — refuse to "send" if we couldn't read it, rather than quietly
+      // dropping it and reporting success.
+      if (!read) return { ok: false, code: 'failed' };
+      payload = read;
+    }
+    const res = await (payload ? bridge({ handle, body, attachment: payload }) : bridge({ handle, body }));
     if (res && res.ok) return { ok: true };
-    return { ok: false, code: res && typeof res.code === 'string' ? res.code : 'failed' };
+    const code = res && typeof res.code === 'string' ? res.code : 'failed';
+    return { ok: false, code, needsAutomationPermission: !!(res && res.needsAutomationPermission) };
   } catch {
     return { ok: false, code: 'failed' };
   }

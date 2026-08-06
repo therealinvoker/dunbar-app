@@ -53,6 +53,12 @@ type Props = {
    * used by the single composer for the WhatsApp "won't ride along" caveat.
    */
   note?: string | null;
+  /**
+   * When the text leg is the desktop macOS Messages bridge (not the iOS Messages
+   * sheet), the computed delivery note names it accurately. Defaults to `false`;
+   * the single composer sets it for a desktop Messages send.
+   */
+  desktopMessages?: boolean;
   /** Optional style merged onto the outer field container (e.g. screen spacing). */
   style?: StyleProp<ViewStyle>;
 };
@@ -76,13 +82,16 @@ export function AttachmentField({
   smsAttachmentsSupported = SMS_ATTACHMENTS_SUPPORTED,
   allowAudio = Platform.OS === 'ios',
   note,
+  desktopMessages = false,
   style,
 }: Props) {
   const styles = useThemedStyles(makeStyles);
   const { pickMedia, pickAudio } = useMediaAttachment(onChange);
 
   const deliveryNote =
-    note !== undefined ? note : describeAttachmentDelivery(mode, value?.kind, smsAttachmentsSupported);
+    note !== undefined
+      ? note
+      : describeAttachmentDelivery(mode, value?.kind, smsAttachmentsSupported, { desktopMessages });
   const sizeWarning = describeAttachmentSizeWarning(value?.size, mode, smsAttachmentsSupported);
   const sizeLabel = formatAttachmentSize(value?.size);
 

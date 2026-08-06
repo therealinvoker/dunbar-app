@@ -11,20 +11,20 @@ import MessagePerson from './message-person';
 // can render in isolation.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
-// Force the "SMS attachments unsupported" condition — the exact gate that fires
-// on desktop-web (and Android), where `SMS_ATTACHMENTS_SUPPORTED` is false. The
-// real module resolves it from `Platform.OS === 'ios'` (true under jest-expo), so
-// we override JUST that flag while keeping `smsResultCountsAsSent` real. Platform
-// stays ios so the sheet renders inline rather than through the desktop-only
-// SidePanel (whose native stub renders nothing) — this isolates the `showPhoto`
-// gate, which is what actually hides the attach control when a text can't carry a
-// file. A desktop-web text send genuinely can't deliver an attachment: expo-sms
-// is iOS-only, and the desktop `sms:`/`imessage:` hand-off drops even the body
-// (see lib/desktop-text.ts), so offering an attach control here would be faking a
-// capability that silently drops the file.
+// Force the "text leg can't carry a file" condition — the exact gate that fires
+// on Android and on a desktop-web build with no attachment-capable Messages
+// bridge. The compose screen gates the attach control on
+// `textAttachmentsSupported()` (iOS expo-sms OR the desktop Messages bridge), so
+// we override that (and the desktop-bridge probe it composes) to false while
+// keeping `smsResultCountsAsSent` real. Platform stays ios so the sheet renders
+// inline rather than through the desktop-only SidePanel (whose native stub
+// renders nothing) — this isolates the `showPhoto` gate. Offering an attach
+// control here would be faking a capability that silently drops the file.
 jest.mock('@/lib/composer-result', () => ({
   ...jest.requireActual('@/lib/composer-result'),
   SMS_ATTACHMENTS_SUPPORTED: false,
+  textAttachmentsSupported: () => false,
+  isDesktopMessagesAttachAvailable: () => false,
 }));
 
 let mockParams: { id: string; channel?: string } = { id: 'p1' };

@@ -83,12 +83,15 @@ describe('sendDesktopMessage', () => {
     __dunbarMessagesSend?: (params: {
       handle: string;
       body: string;
-    }) => Promise<{ ok?: boolean; code?: string }>;
+      attachment?: { base64: string; filename: string; mimeType: string };
+    }) => Promise<{ ok?: boolean; code?: string; needsAutomationPermission?: boolean }>;
   };
   const w = window as unknown as SendGlobal;
+  const realFetch = global.fetch;
 
   afterEach(() => {
     delete w.__dunbarMessagesSend;
+    global.fetch = realFetch;
   });
 
   it('should report unsupported (never throw) when the desktop bridge is absent', async () => {
@@ -103,16 +106,62 @@ describe('sendDesktopMessage', () => {
 
     const result = await sendDesktopMessage('5551234567', 'hi with a link');
 
+    // No attachment → the attachment key is omitted entirely (body-only send).
     expect(bridge).toHaveBeenCalledWith({ handle: '5551234567', body: 'hi with a link' });
     expect(result).toEqual({ ok: true });
   });
 
-  it('should surface the bridge failure code so the caller can fall back', async () => {
-    w.__dunbarMessagesSend = jest.fn().mockResolvedValue({ ok: false, code: 'denied' });
+  it('should read the attachment bytes and forward them as base64 to the bridge', async () => {
+    const bridge = jest.fn().mockResolvedValue({ ok: true, via: 'imessage' });
+    w.__dunbarMessagesSend = bridge;
+    // Model the <webview> reading a blob:/file: uri: three bytes → deterministic base64.
+    global.fetch = jest.fn().mockResolvedValue({
+      arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+    }) as unknown as typeof fetch;
+
+    const result = await sendDesktopMessage('5551234567', 'look', {
+      uri: 'blob:abc',
+      filename: 'photo.jpg',
+      mimeType: 'image/jpeg',
+    });
+
+    expect(global.fetch).toHaveBeenCalledWith('blob:abc');
+    expect(bridge).toHaveBeenCalledWith({
+      handle: '5551234567',
+      body: 'look',
+      attachment: {
+        base64: Buffer.from([1, 2, 3]).toString('base64'),
+        filename: 'photo.jpg',
+        mimeType: 'image/jpeg',
+      },
+    });
+    expect(result).toEqual({ ok: true });
+  });
+
+  it('should fail WITHOUT sending when an attachment was given but its bytes cannot be read', async () => {
+    const bridge = jest.fn().mockResolvedValue({ ok: true });
+    w.__dunbarMessagesSend = bridge;
+    global.fetch = jest.fn().mockRejectedValue(new Error('blob gone')) as unknown as typeof fetch;
+
+    const result = await sendDesktopMessage('5551234567', 'look', {
+      uri: 'blob:abc',
+      filename: 'photo.jpg',
+      mimeType: 'image/jpeg',
+    });
+
+    // Honesty-first: never report a file as sent that we could not read, and never send text-only.
+    expect(bridge).not.toHaveBeenCalled();
+    expect(result).toEqual({ ok: false, code: 'failed' });
+  });
+
+  it('should surface the permission denial with needsAutomationPermission so the caller can prompt', async () => {
+    w.__dunbarMessagesSend = jest
+      .fn()
+      .mockResolvedValue({ ok: false, code: 'denied', needsAutomationPermission: true });
 
     const result = await sendDesktopMessage('5551234567', 'hi');
 
-    expect(result).toEqual({ ok: false, code: 'denied' });
+    expect(result).toEqual({ ok: false, code: 'denied', needsAutomationPermission: true });
   });
 
   it('should default a code-less not-ok result to failed', async () => {
@@ -120,7 +169,7 @@ describe('sendDesktopMessage', () => {
 
     const result = await sendDesktopMessage('5551234567', 'hi');
 
-    expect(result).toEqual({ ok: false, code: 'failed' });
+    expect(result).toEqual({ ok: false, code: 'failed', needsAutomationPermission: false });
   });
 
   it('should map a rejecting bridge to failed without throwing', async () => {

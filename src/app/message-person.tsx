@@ -24,8 +24,14 @@ import {
   resolveAttachmentNaming,
   toSmsAttachments,
 } from '@/lib/attachment';
-import { SMS_ATTACHMENTS_SUPPORTED, smsResultCountsAsSent } from '@/lib/composer-result';
+import {
+  isDesktopMessagesAttachAvailable,
+  SMS_ATTACHMENTS_SUPPORTED,
+  smsResultCountsAsSent,
+  textAttachmentsSupported,
+} from '@/lib/composer-result';
 import { personalizeStarter } from '@/lib/conversation-starters';
+import { sendDesktopMessage } from '@/lib/desktop-text';
 import { emailOutcomeCountsAsSent } from '@/lib/email-client';
 import { buildInviteUrl, inviteMessage } from '@/lib/invite';
 import { defaultReachOutMessage } from '@/lib/reach-out-message';
@@ -237,6 +243,42 @@ export default function MessagePerson() {
       }
       return;
     }
+    // Desktop (Expo web inside Electron): a TRUE background send through macOS
+    // Messages via the shell's AppleScript bridge — the ONLY desktop text path
+    // that can actually carry a photo/video (expo-sms is iOS-only, and the
+    // `sms:` hand-off drops even the body). Gated on the shell reporting the
+    // attachment-capable bridge, so an older desktop build (or standalone web)
+    // falls through to the `sms:` hand-off below and never offers the attach
+    // control in the first place. Failures are surfaced honestly — a send that
+    // Messages didn't take is never reported as sent, and the file is never
+    // silently dropped.
+    if (isDesktopMessagesAttachAvailable()) {
+      const res = await sendDesktopMessage(
+        person.phone,
+        message,
+        image ? { uri: image.uri, filename: image.filename, mimeType: image.mimeType } : null,
+      );
+      if (res.ok) {
+        finishSent();
+        return;
+      }
+      if (res.needsAutomationPermission || res.code === 'denied') {
+        Alert.alert(
+          'Let Dunbar send through Messages',
+          'macOS needs your permission for Dunbar to control Messages. Open System Settings ▸ Privacy & Security ▸ Automation, turn on Messages under Dunbar, then try Send again.',
+        );
+      } else {
+        Alert.alert(
+          "Couldn't send through Messages",
+          image
+            ? "Dunbar couldn't hand your message and attachment to macOS Messages. Please try again."
+            : "Dunbar couldn't hand your message to macOS Messages. Please try again.",
+        );
+      }
+      setSending(false);
+      return;
+    }
+
     const available = await SMS.isAvailableAsync().catch(() => false);
     // Where the composer isn't available (e.g. the iOS Simulator), degrade
     // gracefully to the sms: URL scheme, mirroring the reach-out hook. The URL
@@ -271,7 +313,12 @@ export default function MessagePerson() {
   // This also suppresses the (now-irrelevant) MMS size warning + confirm when
   // WhatsApp is the chosen target.
   const isWhatsapp = !isEmail && textChannel === 'whatsapp';
-  const attachmentsRideText = SMS_ATTACHMENTS_SUPPORTED && !isWhatsapp;
+  // The Messages text leg rides an attachment on iOS (expo-sms) OR on desktop
+  // web (the macOS Messages bridge); WhatsApp deep links never carry a file.
+  const attachmentsRideText = textAttachmentsSupported() && !isWhatsapp;
+  // The desktop Messages bridge delivers the file through macOS Messages, so the
+  // delivery note names that path accurately rather than the iOS Messages sheet.
+  const isDesktopMessages = !isEmail && !isWhatsapp && isDesktopMessagesAttachAvailable();
   // The MMS size caveat for the Messages leg — also gates the send (below).
   const sizeWarning = describeAttachmentSizeWarning(image?.size, channel, attachmentsRideText);
 
@@ -298,10 +345,12 @@ export default function MessagePerson() {
     else await sendText();
   };
 
-  // SMS attachments are iOS-only (see composer-result.ts); Mail attachments work
-  // on every platform. Offer the attachment field whenever the active channel
-  // can actually carry it.
-  const showPhoto = isEmail || SMS_ATTACHMENTS_SUPPORTED;
+  // Mail attachments work on every platform; the text leg carries a file on iOS
+  // (expo-sms) or on desktop web (the macOS Messages bridge). Offer the
+  // attachment field whenever the active channel can actually deliver it — and
+  // keep it hidden on a text leg that would only drop the file (Android,
+  // standalone web, an older desktop build).
+  const showPhoto = isEmail || textAttachmentsSupported();
   // When WhatsApp is the chosen target, replace the field's delivery note with
   // an honest "won't ride along" caveat rather than the misleading "each text
   // carries the …" line.
@@ -405,6 +454,7 @@ export default function MessagePerson() {
             onChange={setImage}
             mode={channel}
             smsAttachmentsSupported={attachmentsRideText}
+            desktopMessages={isDesktopMessages}
             note={whatsappCaveat}
             style={styles.field}
           />
