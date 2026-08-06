@@ -26,7 +26,7 @@ import {
   useLinkedContact,
 } from '@/hooks/use-linked-contact';
 import { useEmailComposer } from '@/hooks/use-email-composer';
-import { setSelfPersonId } from '@/hooks/use-self-person';
+import { setSelfPersonId, useSelfPersonId } from '@/hooks/use-self-person';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { usePeople } from '@/hooks/use-dunbar-data';
@@ -40,6 +40,7 @@ import {
 } from '@/hooks/use-user-profile';
 import { showInfoPill, showSuccessToast } from '@/hooks/use-success-toast';
 import { getOrCreateAnonId } from '@/lib/analytics';
+import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 import { persistContactPhoto } from '@/lib/avatar-storage';
 import { formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
 import { firstNameOf, personalize } from '@/lib/broadcast';
@@ -118,6 +119,14 @@ export default function Profile() {
   // picker is unavailable. Unused on native (which opens the OS picker instead).
   const people = usePeople();
   const [selfPickerOpen, setSelfPickerOpen] = useState(false);
+
+  // The person the user designated as themselves — the SAME record the "You"
+  // circle renders. Its `photoUri` is the sync-surviving inline thumbnail, so it
+  // resolves on desktop web even when the persisted `user_profile_image` is a
+  // native `contact-avatars/…` file ref that can't (the reported bug).
+  const selfPersonId = useSelfPersonId();
+  const selfPerson = people.find((p) => p.id === selfPersonId);
+  const avatarPhotoUri = resolveProfileAvatarUri(profile.image, selfPerson?.photoUri);
 
   const [nameDraft, setNameDraft] = useState(name);
   const [phoneDraft, setPhoneDraft] = useState(profile.phone);
@@ -406,7 +415,7 @@ export default function Profile() {
             <Avatar
               id={contactId || 'me'}
               initials={initialsFromName(name || '')}
-              photoUri={profile.image || undefined}
+              photoUri={avatarPhotoUri}
               size={96}
             />
           </Pressable>
@@ -627,6 +636,29 @@ ${sel}::-webkit-scrollbar-thumb {
 ${sel}::-webkit-scrollbar-thumb:hover { background: ${c.muted}; }
 ${sel}::-webkit-scrollbar-corner { background: transparent; }
 `;
+}
+
+/**
+ * Pick the uri for the Profile panel's top avatar.
+ *
+ * Prefers the user's OWN profile photo (`user_profile_image`, set by "Change
+ * photo" / contact link) whenever it's loadable on THIS platform. When it isn't —
+ * the reported bug: a contact linked on native persists a `contact-avatars/…`
+ * on-disk ref that `resolveStoredPhotoUri` drops on desktop web — it falls back
+ * to the designated self person's `photoUri`, the EXACT same field the "You"
+ * circle renders (the sync-surviving inline `data:` thumbnail, which resolves on
+ * web). Returns `undefined` only when neither source is loadable, so the shared
+ * `Avatar` draws the initials monogram. Independent of the linked-contact state:
+ * the photo shows from the persisted store whether or not the live OS contact is
+ * currently findable.
+ */
+export function resolveProfileAvatarUri(
+  profileImage?: string,
+  selfPhotoUri?: string,
+): string | undefined {
+  if (resolveStoredPhotoUri(profileImage)) return profileImage;
+  if (resolveStoredPhotoUri(selfPhotoUri)) return selfPhotoUri;
+  return undefined;
 }
 
 const makeStyles = (c: Palette) =>

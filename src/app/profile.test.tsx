@@ -6,7 +6,11 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 import { DarkColors, LightColors } from '@/constants/theme';
 import type { Person } from '@/data/types';
 
-import Profile, { ADDRESS_SCROLL_ID, addressScrollbarCss } from './profile';
+import Profile, {
+  ADDRESS_SCROLL_ID,
+  addressScrollbarCss,
+  resolveProfileAvatarUri,
+} from './profile';
 
 // On web the screen wraps its content in a desktop-only `SidePanel`, whose
 // default (native) build renders `null`. Stub it to pass children straight
@@ -26,9 +30,18 @@ jest.mock('@/components/PeoplePicker', () => ({
   },
 }));
 
-// The user's imported people, read by the web branch (empty ⇒ guidance fallback).
+// The user's imported people, read by the web branch (empty ⇒ guidance fallback)
+// AND by the top avatar to source the self person's photo.
 const mockPeopleList: Person[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({ usePeople: () => mockPeopleList }));
+
+// The designated self person id (drives which imported person backs the "You"
+// card and the Profile avatar's photo fallback). Empty ⇒ none designated.
+const mockSelfPersonId = { value: '' };
+jest.mock('@/hooks/use-self-person', () => ({
+  setSelfPersonId: jest.fn(),
+  useSelfPersonId: () => mockSelfPersonId.value,
+}));
 
 const makePerson = (over: Partial<Person> & Pick<Person, 'id' | 'name'>): Person =>
   ({
@@ -193,6 +206,7 @@ beforeEach(() => {
   mockPersistPhoto.mockReset().mockResolvedValue('contact-avatars/user.jpg');
   mockPeoplePicker.mockClear();
   mockPeopleList.length = 0;
+  mockSelfPersonId.value = '';
   mockMint.mockClear();
   mockSmsAvailable.mockReset().mockResolvedValue(true);
   mockSendSMS.mockReset().mockResolvedValue({ result: 'sent' });
@@ -205,6 +219,77 @@ beforeEach(() => {
   mockCreateManualPerson.mockReset().mockResolvedValue('test-person-1');
   mockSetCircle.mockReset().mockResolvedValue(undefined);
   mockCreateInfoRequest.mockReset().mockResolvedValue(undefined);
+});
+
+describe('resolveProfileAvatarUri', () => {
+  const originalOS = Platform.OS;
+  afterEach(() => {
+    Platform.OS = originalOS;
+  });
+
+  it('should fall back to the self person photo when the profile image is a native ref unloadable on web (reported bug)', () => {
+    Platform.OS = 'web';
+    // A contact linked on native persists a contact-avatars/… file ref, which
+    // `resolveStoredPhotoUri` drops on web; the self person carries the inline
+    // data: thumbnail the "You" circle renders, which resolves on web.
+    const chosen = resolveProfileAvatarUri('contact-avatars/user.jpg', 'data:image/png;base64,SELF');
+
+    expect(chosen).toBe('data:image/png;base64,SELF');
+  });
+
+  it('should prefer the user\'s own profile image when it is loadable', () => {
+    Platform.OS = 'web';
+    const chosen = resolveProfileAvatarUri('data:image/png;base64,OWN', 'data:image/png;base64,SELF');
+
+    expect(chosen).toBe('data:image/png;base64,OWN');
+  });
+
+  it('should return undefined (→ initials) when no photo is stored anywhere', () => {
+    Platform.OS = 'web';
+    const chosen = resolveProfileAvatarUri('', undefined);
+
+    expect(chosen).toBeUndefined();
+  });
+});
+
+describe('Profile avatar photo', () => {
+  const originalOS = Platform.OS;
+  const imageSources = (tree: TestRenderer.ReactTestRenderer, uri: string) =>
+    tree.root.findAll((n) => (n.props as { source?: { uri?: string } }).source?.uri === uri);
+
+  afterEach(() => {
+    Platform.OS = originalOS;
+  });
+
+  it('should render the self person photo even when the linked contact is no longer resolvable', () => {
+    Platform.OS = 'web';
+    // The exact reported state: a card linked on native (contact now "not found"
+    // on web) with a contact-avatars/… profile image that cannot resolve on web.
+    mockLinked.contactId = 'OS-42';
+    mockLinked.notFound = true;
+    mockProfile.image = 'contact-avatars/user.jpg';
+    const selfPhoto = 'data:image/png;base64,SELF';
+    mockSelfPersonId.value = 'self-1';
+    mockPeopleList.push(makePerson({ id: 'self-1', name: 'Ryan Holmes', photoUri: selfPhoto }));
+    const tree = render();
+
+    const photo = imageSources(tree, selfPhoto);
+
+    expect(photo.length).toBeGreaterThan(0);
+  });
+
+  it('should draw the initials monogram when no photo is stored anywhere', () => {
+    Platform.OS = 'web';
+    mockProfile.image = '';
+    mockSelfPersonId.value = '';
+    const tree = render();
+
+    const anyImage = tree.root.findAll((n) =>
+      Boolean((n.props as { source?: { uri?: string } }).source?.uri),
+    );
+
+    expect(anyImage).toHaveLength(0);
+  });
 });
 
 describe('Profile Address scrollbar theming', () => {
