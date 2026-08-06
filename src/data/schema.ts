@@ -203,6 +203,16 @@ export const suppressedIdentities = sqliteTable('suppressed_identities', {
   key: text('key').primaryKey(),
   kind: text('kind').$type<'phone' | 'email' | 'name' | 'namesrc'>().notNull(),
   createdAt: integer('created_at').notNull(),
+  // WHY a tombstone was written. A user DELETE and a MERGE both suppress the
+  // absorbed/removed identity so a re-import can't resurrect it — but only a
+  // delete should surface in Settings ▸ Recently deleted. `'merge'` lets that
+  // screen exclude a person who was merged away (they weren't deleted), while a
+  // genuine delete stays listed. Defaults to `'delete'` so every row that
+  // predates this column (and any legacy/sync insert that doesn't set it) is
+  // treated as a delete — the safe, still-restorable classification. LOCAL-only:
+  // the sync snapshot serializes `key, kind, created_at` (see db-handoff), so
+  // this never rides the wire and never churns the sync digest.
+  reason: text('reason').$type<'delete' | 'merge'>().notNull().default('delete'),
 });
 
 /**

@@ -76,7 +76,8 @@ CREATE TABLE IF NOT EXISTS people (
 CREATE TABLE IF NOT EXISTS suppressed_identities (
   key TEXT PRIMARY KEY NOT NULL,
   kind TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  reason TEXT NOT NULL DEFAULT 'delete'
 );
 
 CREATE TABLE IF NOT EXISTS contact_points (

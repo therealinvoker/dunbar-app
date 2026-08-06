@@ -3247,6 +3247,23 @@ function suppressedKeySet(): Set<string> {
 }
 
 /**
+ * Each suppressed identity key mapped to WHY it was suppressed — `'delete'` (a
+ * user removal) or `'merge'` (absorbed into a survivor). Only `listRemovedPeople`
+ * needs the reason (to keep merged-away people off the Recently deleted list), so
+ * the hot re-import path keeps using the cheaper {@link suppressedKeySet}.
+ */
+function suppressedReasonMap(): Map<string, 'delete' | 'merge'> {
+  if (!db) return new Map();
+  return new Map(
+    db
+      .select({ key: schema.suppressedIdentities.key, reason: schema.suppressedIdentities.reason })
+      .from(schema.suppressedIdentities)
+      .all()
+      .map((r) => [r.key, r.reason]),
+  );
+}
+
+/**
  * True when a re-import-safe key (phone/email, or the name-keyed `namesrc:`
  * composite) derived from `parts` is in the suppressed `set`. Used by the import
  * re-hide sites to fold a genuinely-new re-creation of a permanently-removed /
@@ -3515,7 +3532,10 @@ export async function hideContactWithUndo(id: string): Promise<HideUndo | undefi
     const kind = key.slice(0, key.indexOf(':')) as 'phone' | 'email' | 'name' | 'namesrc';
     database
       .insert(schema.suppressedIdentities)
-      .values({ key, kind, createdAt: now })
+      // An explicit user DELETE: `reason: 'delete'` (also the column default) so
+      // this person stays listed in Settings ▸ Recently deleted and restorable —
+      // the counterpart to the `'merge'` reason `mergePeopleTx` writes.
+      .values({ key, kind, createdAt: now, reason: 'delete' })
       .onConflictDoNothing()
       .run();
   }
@@ -3674,24 +3694,35 @@ export async function listRemovedPeople(): Promise<RemovedPerson[]> {
     counts.set(row.personId, row.n);
   }
 
-  const suppressed = suppressedKeySet();
-  const removed: RemovedPerson[] = rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    initials: row.initials,
-    circle: row.circle,
-    photoUri: row.photoUri,
-    hiddenAt: row.hiddenAt,
-    // A placeholder import stamp is not a real contact date, so don't present it
-    // as one — the row falls back to "Added …" instead of a false "Last spoke …".
-    lastContactAt: row.contactAnchorReal === 1 ? row.lastContactAt : null,
-    touchpointCount: counts.get(row.id) ?? 0,
-    hasNote: !!row.contactNote?.trim(),
-    hasBirthday: row.birthdayMonth != null && row.birthdayDay != null,
-    blockedBy: identityKeys(row)
-      .filter((key) => suppressed.has(key))
-      .map(suppressionKind),
-  }));
+  const suppressedReason = suppressedReasonMap();
+  const removed: RemovedPerson[] = [];
+  for (const row of rows) {
+    const claimed = identityKeys(row).filter((key) => suppressedReason.has(key));
+    // A person whose ONLY tombstones are merge-origin was absorbed into a
+    // survivor, not deleted by the user — so leave them off Recently deleted
+    // (they were never "deleted" to restore). A genuine soft delete either has a
+    // `'delete'` tombstone or, for a person with no re-importable identity keys,
+    // none at all (`claimed` empty) — both stay listed and restorable.
+    if (claimed.length > 0 && claimed.every((key) => suppressedReason.get(key) === 'merge')) {
+      continue;
+    }
+    removed.push({
+      id: row.id,
+      name: row.name,
+      initials: row.initials,
+      circle: row.circle,
+      photoUri: row.photoUri,
+      hiddenAt: row.hiddenAt,
+      // A placeholder import stamp is not a real contact date, so don't present
+      // it as one — the row falls back to "Added …" instead of a false "Last
+      // spoke …".
+      lastContactAt: row.contactAnchorReal === 1 ? row.lastContactAt : null,
+      touchpointCount: counts.get(row.id) ?? 0,
+      hasNote: !!row.contactNote?.trim(),
+      hasBirthday: row.birthdayMonth != null && row.birthdayDay != null,
+      blockedBy: claimed.map(suppressionKind),
+    });
+  }
 
   return removed.sort((a, b) => {
     if (a.hiddenAt !== b.hiddenAt) {
@@ -7090,7 +7121,12 @@ function mergePeopleTx(ids: string[], preloadedRows?: PersonRow[]): MergeTxResul
         if (existing.has(key)) continue;
         database
           .insert(schema.suppressedIdentities)
-          .values({ key, kind, createdAt: now })
+          // `reason: 'merge'` marks this tombstone as a MERGE absorption, not a
+          // user delete, so Recently deleted (`listRemovedPeople`) can leave a
+          // merged-away person off the list while still suppressing their
+          // re-import. onConflictDoNothing means a key a real delete already
+          // wrote keeps its `'delete'` reason — the conservative choice (show it).
+          .values({ key, kind, createdAt: now, reason: 'merge' })
           .onConflictDoNothing()
           .run();
         insertedKeys.push(key);

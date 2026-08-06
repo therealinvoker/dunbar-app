@@ -100,7 +100,9 @@ function touchpoint(over: Partial<TouchpointRow> = {}): TouchpointRow {
 }
 
 function suppressed(over: Partial<SuppressedIdentityRow> = {}): SuppressedIdentityRow {
-  return { key: 'email:x@y.com', kind: 'email', createdAt: NOW, ...over };
+  // `reason` defaults to 'delete' to match how a wire-parsed peer row (which
+  // omits the local-only column) lands after `parseSuppressedIdentities`.
+  return { key: 'email:x@y.com', kind: 'email', createdAt: NOW, reason: 'delete', ...over };
 }
 
 function relationship(over: Partial<RelationshipRow> = {}): RelationshipRow {

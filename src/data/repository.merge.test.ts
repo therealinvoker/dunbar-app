@@ -340,6 +340,29 @@ describe('undoMerge — restores each contact and its original handles', () => {
   });
 });
 
+describe('mergePeopleWithUndo — tombstones the absorbed identity as a MERGE, not a delete', () => {
+  it('should record the absorbed identity with reason "merge" so it stays off Recently deleted', async () => {
+    seedPerson('p1', { name: 'Joel Hansen', email: 'joel.hansen@mytwu.ca' });
+    seedPerson('p2', { name: 'Joel Hansen', email: 'joelshansen@gmail.com' });
+
+    await mergePeopleWithUndo(['p1', 'p2']);
+
+    const tombstones = mockDrizzle!
+      .select({
+        key: schema.suppressedIdentities.key,
+        reason: schema.suppressedIdentities.reason,
+      })
+      .from(schema.suppressedIdentities)
+      .all();
+
+    // The absorbed email is suppressed (so a re-import can't resurrect it)…
+    expect(tombstones.map((t) => t.key)).toContain('email:joelshansen@gmail.com');
+    // …but every tombstone this merge wrote is tagged 'merge', which is what lets
+    // `listRemovedPeople` distinguish it from a user deletion.
+    expect(tombstones.every((t) => t.reason === 'merge')).toBe(true);
+  });
+});
+
 describe('mergePeopleBatch — merges many clusters in one batched pass', () => {
   it('should merge every selected group and report an accurate tally', async () => {
     // Three disjoint duplicate clusters, two records each.

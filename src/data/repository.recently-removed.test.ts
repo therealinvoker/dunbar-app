@@ -137,8 +137,15 @@ function seedPerson(seed: PersonSeed): void {
     .run();
 }
 
-function seedSuppression(key: string, kind: 'phone' | 'email' | 'name'): void {
-  mockDrizzle!.insert(schema.suppressedIdentities).values({ key, kind, createdAt: NOW }).run();
+function seedSuppression(
+  key: string,
+  kind: 'phone' | 'email' | 'name',
+  reason: 'delete' | 'merge' = 'delete',
+): void {
+  mockDrizzle!
+    .insert(schema.suppressedIdentities)
+    .values({ key, kind, createdAt: NOW, reason })
+    .run();
 }
 
 function seedTouchpoint(id: string, personId: string): void {
@@ -300,6 +307,71 @@ describe('listRemovedPeople', () => {
 
     expect(total).toBe(2);
   });
+
+  it('should exclude a person hidden ONLY because they were merged away', async () => {
+    // A merge hard-deletes the absorbed person but leaves a `reason: 'merge'`
+    // tombstone; a later re-import/sync can re-create + re-hide them by that key.
+    // They weren't deleted by the user, so Recently deleted must not list them.
+    seedPerson({
+      id: 'absorbed',
+      name: 'Jane Doe',
+      phone: '+16045551234',
+      email: 'jane@example.com',
+      hidden: 1,
+      hiddenAt: NOW,
+    });
+    seedSuppression('phone:6045551234', 'phone', 'merge');
+    seedSuppression('email:jane@example.com', 'email', 'merge');
+
+    const removed = await listRemovedPeople();
+
+    expect(removed.map((p) => p.id)).toEqual([]);
+  });
+
+  it('should still list a genuinely user-deleted person (delete-reason tombstone)', async () => {
+    seedPerson({
+      id: 'deleted',
+      name: 'Ron Lake',
+      phone: '+16049990000',
+      hidden: 1,
+      hiddenAt: NOW,
+    });
+    seedSuppression('phone:6049990000', 'phone', 'delete');
+
+    const removed = await listRemovedPeople();
+
+    expect(removed.map((p) => p.id)).toEqual(['deleted']);
+  });
+
+  it('should list a hidden person with a MIX of merge and delete tombstones', async () => {
+    // Any delete-origin tombstone means the user did remove this identity, so the
+    // row stays listed even if some of its keys were only ever merge-suppressed.
+    seedPerson({
+      id: 'mixed',
+      name: 'Jane Doe',
+      phone: '+16045551234',
+      email: 'jane@example.com',
+      hidden: 1,
+      hiddenAt: NOW,
+    });
+    seedSuppression('phone:6045551234', 'phone', 'merge');
+    seedSuppression('email:jane@example.com', 'email', 'delete');
+
+    const [person] = await listRemovedPeople();
+
+    expect(person?.id).toBe('mixed');
+    expect(person?.blockedBy.sort()).toEqual(['email', 'phone']);
+  });
+
+  it('should keep listing a hidden person that has NO tombstone at all', async () => {
+    // A soft delete of someone with no re-importable identity keys writes no
+    // tombstone; with nothing marked 'merge', they must remain restorable.
+    seedPerson({ id: 'noname-keys', name: 'Legacy Removal', hidden: 1, hiddenAt: NOW });
+
+    const removed = await listRemovedPeople();
+
+    expect(removed.map((p) => p.id)).toEqual(['noname-keys']);
+  });
 });
 
 describe('restoreRemovedPerson', () => {
@@ -347,6 +419,24 @@ describe('restoreRemovedPerson', () => {
     const remaining = suppressedKeys();
 
     expect(remaining).toEqual([]);
+  });
+
+  it('should list a person deleted through the real hide path, then restore them', async () => {
+    // End-to-end proof the merge filter never swallows a genuine deletion: the
+    // real `hideContactWithUndo` writes `reason: 'delete'` tombstones, so the
+    // person shows in Recently deleted and restores cleanly.
+    seedPerson({ id: 'p1', name: 'Jane Doe', phone: '+16045551234', hidden: 0 });
+
+    await hideContactWithUndo('p1');
+    const listed = await listRemovedPeople();
+
+    expect(listed.map((p) => p.id)).toEqual(['p1']);
+
+    const done = await restoreRemovedPerson('p1');
+
+    expect(done).toBe(true);
+    expect(personById('p1')?.hidden).toBe(0);
+    expect(await listRemovedPeople()).toEqual([]);
   });
 
   it('should end a real hide-then-restore round trip with nothing suppressed', async () => {

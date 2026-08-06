@@ -216,6 +216,16 @@ export function createSchema(): void {
   // mirrored in the desktop's appdb.js) or a synced circle's edit/delete is lost.
   ensureColumn('circles', 'updated_at', 'INTEGER');
   ensureColumn('circles', 'deleted_at', 'INTEGER');
+  // Why a tombstone was written — 'delete' (the user removed someone) vs 'merge'
+  // (the row was absorbed into a survivor). Both suppress a re-import, but only a
+  // delete belongs in Settings ▸ Recently deleted. Net-new; every pre-existing
+  // row (and any sync/legacy insert that omits it) reads the 'delete' default, so
+  // genuine deletes stay listed and restorable. LOCAL-only: the sync snapshot
+  // serializes only key/kind/created_at (see db-handoff), so this never crosses a
+  // device sync and never churns the sync digest — meaning a merge performed on a
+  // PEER can't mark the tombstone here, so a merged-away person can still appear
+  // under Recently deleted on a device that only learned of the merge over sync.
+  ensureColumn('suppressed_identities', 'reason', "TEXT NOT NULL DEFAULT 'delete'");
   // Confirmed-send flag on info requests (net-new for mint-on-preview). Rows are
   // now created at PREVIEW time so a copied friend-update link resolves
   // immediately and the answer poll watches the token; this column stays 0 until
