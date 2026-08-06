@@ -45,9 +45,34 @@ const FLING_VELOCITY = 600;
 
 /** How many reconnect-feed cards to reveal per just-in-time extension. */
 const FEED_BATCH = 6;
-/** Extend the feed once the user is within this many pages of the last one. */
-const FEED_LOOKAHEAD = 2;
-/** Only mount the heavy card for pages within this window of the current page. */
+/**
+ * Extend the feed once the user is within this many pages of the last one.
+ * Widened from the old 2 so the tail — the terminal "up to date" card and the
+ * first fresh reconnect cards after it — is materialized well BEFORE the user
+ * swipes onto it, instead of popping in at the very end (each card also kicks
+ * off its own avatar load on mount, so growing sooner starts that work sooner).
+ * Kept strictly below FEED_BATCH so a single grow always clears the look-ahead
+ * window and the feed can't grow on every settle (no runaway extension).
+ */
+const FEED_LOOKAHEAD = 4;
+/**
+ * How far AHEAD of the current page the heavy card window pre-mounts. Widened
+ * from the old ±2 so the trailing cards — including the terminal "up to date"
+ * card — mount several pages EARLY rather than popping in as the user reaches
+ * them (the reported late/slow-loading carousel cards). Only the FORWARD edge
+ * grows: the high-water mark below still retains every already-loaded card
+ * behind the active page (the swipe-back fix), so nothing loaded is dropped.
+ * Still a bounded window (not the whole deck), so a huge reconnect feed stays
+ * light ahead of the user — the trade is a few extra mounted cards ahead.
+ */
+const RENDER_AHEAD = 4;
+/**
+ * How far a single drag may travel before React re-renders to advance the
+ * mounted window mid-fling. Kept small (and ≤ RENDER_AHEAD) so a long
+ * multi-page drag wakes React often enough that the pre-mounted forward window
+ * stays ahead of the finger, while a normal one-page swipe still defers all
+ * re-rendering to the gesture end.
+ */
 const RENDER_WINDOW = 2;
 /**
  * Max pager dots shown at once. The reconnect feed can grow to hundreds of
@@ -570,7 +595,7 @@ export default function Today() {
   // fix as the desktop-web carousel). Declared here — before the day-rollover
   // effect that resets it — and the forward-window derivation + growth live
   // below once `safePage` exists. See `mountPagesUpTo`.
-  const [maxMountedPage, setMaxMountedPage] = useState(RENDER_WINDOW);
+  const [maxMountedPage, setMaxMountedPage] = useState(RENDER_AHEAD);
 
   const tx = useSharedValue(0);
   const startTx = useSharedValue(0);
@@ -589,7 +614,7 @@ export default function Today() {
       setFeedCount(FEED_BATCH);
       // Drop the retained-mount high-water mark so the fresh day's deck starts
       // from the leading window rather than keeping yesterday's cards mounted.
-      setMaxMountedPage(RENDER_WINDOW);
+      setMaxMountedPage(RENDER_AHEAD);
       // Drop any mid-flight celebrations from yesterday's deck.
       for (const t of celebrateTimers.current.values()) clearTimeout(t);
       celebrateTimers.current.clear();
@@ -646,10 +671,11 @@ export default function Today() {
             // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
             reportedPage.value = live;
             // Live page tracking stays on the UI thread (the dots read
-            // `reportedPage` directly). React only wakes mid-drag when a LONG
-            // drag is about to out-run the ±RENDER_WINDOW mounted window —
-            // a normal one-page swipe defers all re-rendering to onEnd, so
-            // nothing mounts or re-renders while the finger is down.
+            // `reportedPage` directly). React only wakes mid-drag every
+            // RENDER_WINDOW pages of a LONG drag — kept ≤ RENDER_AHEAD so the
+            // re-render advances the (wider) forward mount window before the
+            // finger can out-run it. A normal one-page swipe defers all
+            // re-rendering to onEnd, so nothing mounts while the finger is down.
             if (Math.abs(live - mountedPage.value) >= RENDER_WINDOW) {
               // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
               mountedPage.value = live;
@@ -677,16 +703,17 @@ export default function Today() {
   const safePage = Math.min(page, N - 1);
 
   // Retain every card the user has already reached in the native swipe pager
-  // (state declared above). A symmetric ±RENDER_WINDOW band alone dropped cards
+  // (state declared above). A symmetric ±window band alone dropped cards
   // BEHIND the current page: swiping forward then back re-mounted them,
   // re-running each card's avatar reload / entrance animation / local state (the
   // reported "loaded cards disappear and reload as you swipe back"). We mount
   // every page from 0 up to `mountPagesUpTo` = max(high-water, forward window):
-  // the forward edge still pre-mounts the incoming neighbour so a long drag
-  // never out-runs the mounted band, while retreating never unmounts an
-  // already-seen card. Bounded by how far the user has actually paged (the feed
-  // itself grows lazily); reset with the deck on a day rollover (above).
-  const mountPagesUpTo = Math.max(maxMountedPage, safePage + RENDER_WINDOW);
+  // the forward edge pre-mounts RENDER_AHEAD pages ahead so the trailing cards
+  // (incl. the terminal "up to date" card) are ready several pages EARLY and a
+  // long drag never out-runs the mounted band, while retreating never unmounts
+  // an already-seen card. Bounded by how far the user has actually paged (the
+  // feed itself grows lazily); reset with the deck on a day rollover (above).
+  const mountPagesUpTo = Math.max(maxMountedPage, safePage + RENDER_AHEAD);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- monotonic high-water mark; grows the retained-mount window as the user pages forward (mirrors the lazy-feed lookahead effects)
     if (mountPagesUpTo > maxMountedPage) setMaxMountedPage(mountPagesUpTo);
@@ -1009,10 +1036,11 @@ export default function Today() {
             colors={c}
             isDark={isDark}
             railInset={railInset}
-            // Pre-mount the same ±window as the native pager so the neighbour that
-            // slides into the peek band is already rendered as the swipe begins,
-            // not mounted only after the swipe settles (the perceived slow load).
-            renderWindow={RENDER_WINDOW}
+            // Pre-mount the same forward look-ahead as the native pager
+            // (RENDER_AHEAD) so the trailing cards — including the terminal "up
+            // to date" card — are already rendered several cards early, not
+            // mounted only after the swipe settles (the perceived slow load).
+            renderWindow={RENDER_AHEAD}
             canGrowPastEnd={!feedExhausted}
             onRequestGrow={() =>
               setFeedCount((count) => Math.min(feedEligibleIds.length, count + FEED_BATCH))
@@ -1046,10 +1074,11 @@ export default function Today() {
               <View key={item.key} style={[styles.page, { width: W }]}>
                 <View style={styles.pageInner}>
                   {/* Virtualize FORWARD only: mount every page the user has
-                      reached (≤ the high-water mark) plus the pre-mounted
-                      incoming neighbour, so the infinite feed stays light AHEAD
-                      (thousands of contacts) while already-seen cards behind stay
-                      mounted — swiping back never re-loads them. */}
+                      reached (≤ the high-water mark) plus the RENDER_AHEAD pages
+                      ahead, so the trailing cards (incl. the terminal "up to
+                      date" card) are ready early while the infinite feed stays
+                      light AHEAD (thousands of contacts) and already-seen cards
+                      behind stay mounted — swiping back never re-loads them. */}
                   {i > mountPagesUpTo ? null : renderCardContent(item)}
                 </View>
               </View>

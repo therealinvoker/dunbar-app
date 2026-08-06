@@ -492,6 +492,37 @@ describe('Today ▸ deck assembly', () => {
     });
   });
 
+  describe('native pager ▸ forward look-ahead', () => {
+    /** A reconnect feed that fits in the first lazy batch (exhausted deck). */
+    const seedShortFeed = (length: number) => {
+      mockNudges = [];
+      mockPeople = Array.from({ length }, (_, i) =>
+        makePerson(`feed-${i}`, `Feed Person ${i}`, {
+          circle: 'friends',
+          intervalDays: 14,
+          lastContactDays: 60 - i, // descending → deterministic feed order
+          lastContactAt: Date.now() - (60 - i) * DAY_MS,
+          rhythmProgress: 1,
+        }),
+      );
+    };
+
+    it('should pre-mount trailing cards several pages ahead of the resting page', () => {
+      // Deck [caught-up(0), feed-0(1) … feed-5(6), end(7)]. Resting on page 0,
+      // the widened forward window (RENDER_AHEAD = 4) mounts deck indices 0..4 —
+      // so feed-3 (deck index 4) is ready EARLY. Under the old ±2 window this
+      // card was virtualized out and popped in only as the user swiped to it.
+      seedShortFeed(6);
+
+      const tree = render();
+      const ids = collectMarkers(tree).flatMap((m) => (m.type === 'person' ? [m.id] : []));
+
+      expect(ids).toContain('feed-3');
+      // A card past the forward window stays virtualized so the feed stays light.
+      expect(ids).not.toContain('feed-5');
+    });
+  });
+
   describe('pager position indicator ▸ large feed', () => {
     // A big deck: a handful of daily nudges plus a large reconnect feed. The
     // feed can lazily grow to hundreds of cards, so the indicator must NOT
@@ -993,7 +1024,7 @@ describe('Today ▸ desktop web (rail carousel)', () => {
     expect(headerStyle.paddingLeft).toBe(Spacing.xl);
   });
 
-  it('should rest on the caught-up card, pre-mount near cards, and virtualize far cards', () => {
+  it('should rest on the caught-up card while pre-mounting the trailing cards within the wider look-ahead', () => {
     seedFeed();
 
     const tree = render();
@@ -1003,14 +1034,44 @@ describe('Today ▸ desktop web (rail carousel)', () => {
     const satisfied = markers.find((m) => m.type === 'person' && m.id === 'satisfied');
     const treeJson = JSON.stringify(tree.toJSON());
 
-    // The resting card is the caught-up card. The ±RENDER_WINDOW (2) band
-    // pre-mounts the near cards — including 'satisfied' at deck index 2 — so the
-    // neighbour that slides into the peek band on a swipe is already rendered
-    // (the perceived-slow-load fix). A FAR card (the trailing "end" card at deck
-    // index 3, distance 3) stays virtualized out, so a huge feed stays light.
+    // Starting position preserved: the resting card is the caught-up card (deck
+    // index 0), NOT the up-to-date card being scrolled onto. The wider forward
+    // look-ahead (RENDER_AHEAD = 4) now pre-mounts the whole short tail of this
+    // exhausted deck [caught-up(0), high(1), satisfied(2), end(3)] — including
+    // the trailing terminal "That's everyone for now." card at deck index 3 —
+    // so it is ready well BEFORE the user reaches it (the late-load fix). A far
+    // card beyond the window is covered by the large-feed virtualization test.
     expect(active).toBe('caughtUp');
     expect(satisfied).toBeDefined();
-    expect(treeJson).not.toContain("That's everyone for now.");
+    expect(treeJson).toContain("That's everyone for now.");
+  });
+
+  it('should still virtualize cards far beyond the look-ahead so a huge feed stays light', () => {
+    // A large reconnect feed (well past the initial lazy batch) so the deck does
+    // NOT fit within the forward look-ahead — the window must stay bounded.
+    const feed = Array.from({ length: 20 }, (_, i) =>
+      makePerson(`feed-${i}`, `Feed Person ${i}`, {
+        circle: 'friends',
+        intervalDays: 14,
+        lastContactDays: 60 - i, // descending → deterministic feed order
+        lastContactAt: Date.now() - (60 - i) * DAY_MS,
+        rhythmProgress: 1,
+      }),
+    );
+    mockNudges = [];
+    mockPeople = feed;
+
+    const tree = render();
+
+    const ids = collectMarkers(tree).flatMap((m) => (m.type === 'person' ? [m.id] : []));
+
+    // Deck is [caught-up(0), feed-0(1), … feed-5(6), …] (first lazy batch of 6).
+    // Resting at index 0, the RENDER_AHEAD (4) forward window mounts deck indices
+    // 0..4 → caught-up + feed-0..feed-3, so feed-3 is pre-mounted early…
+    expect(ids).toContain('feed-3');
+    // …but a card past the window (feed-5, deck index 6, distance 6) stays
+    // virtualized out, so the deck never eagerly mounts a huge feed.
+    expect(ids).not.toContain('feed-5');
   });
 
   it('should render the carousel (not swipe) primary CTA plus the assistant CTA', () => {
@@ -1254,6 +1315,47 @@ describe('Today ▸ desktop web (rail carousel)', () => {
     // 'feed-15' sits past the first lazy batch; the focus effect must extend the
     // feed and jump the carousel so that card becomes the resting (active) one.
     expect(activeCardId(tree)).toBe('feed-15');
+  });
+
+  it('should grow the tail EARLY so trailing feed cards mount before the user reaches the end', () => {
+    // Seven eligible reconnect people: the first lazy batch loads six
+    // (feed-0..feed-5), leaving feed-6 unloaded, so the deck opens as
+    // [caught-up(0), feed-0(1) … feed-5(6)] (not yet exhausted, no end card).
+    mockNudges = [];
+    mockPeople = Array.from({ length: 7 }, (_, i) =>
+      makePerson(`feed-${i}`, `Feed Person ${i}`, {
+        circle: 'friends',
+        intervalDays: 14,
+        lastContactDays: 60 - i, // descending → deterministic feed order
+        lastContactAt: Date.now() - (60 - i) * DAY_MS,
+        rhythmProgress: 1,
+      }),
+    );
+
+    const tree = render();
+
+    // The seventh feed card is not loaded yet (only the batch of six).
+    const before = collectMarkers(tree).flatMap((m) => (m.type === 'person' ? [m.id] : []));
+    expect(before).not.toContain('feed-6');
+
+    // Advance a few cards with the › chevron — landing on deck index 3 (feed-2),
+    // still several cards from the loaded end. The widened FEED_LOOKAHEAD (4)
+    // grows the feed EARLY (well before the last card), and the widened forward
+    // window (RENDER_AHEAD = 4) mounts the freshly loaded feed-6 (deck index 7)
+    // ahead of the user rather than popping it in only at the very end.
+    press(findByTestID(tree, 'today-next'));
+    press(findByTestID(tree, 'today-next'));
+    press(findByTestID(tree, 'today-next'));
+
+    const after = collectMarkers(tree).flatMap((m) => (m.type === 'person' ? [m.id] : []));
+    const treeJson = JSON.stringify(tree.toJSON());
+
+    // Resting on feed-2 — comfortably before the end — yet feed-6 is already
+    // materialized and mounted, while the terminal card is still virtualized out
+    // (proof the growth fired ahead of time, not at the last card).
+    expect(activeCardId(tree)).toBe('feed-2');
+    expect(after).toContain('feed-6');
+    expect(treeJson).not.toContain("That's everyone for now.");
   });
 
   it('should open on the leading card (deck index 0), not the caught-up card, after the async data load', () => {
