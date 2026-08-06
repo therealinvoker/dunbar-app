@@ -192,7 +192,7 @@ export default function RecentlyRemoved() {
   // Desktop web: present as a right-hand side panel instead of a bottom sheet.
   if (Platform.OS === 'web') {
     return (
-      <SidePanel visible onClose={() => router.back()} label="Recently removed">
+      <SidePanel visible onClose={() => router.back()} label="Recently deleted">
         {content}
       </SidePanel>
     );

@@ -1543,7 +1543,7 @@ export default function PersonDetail() {
       <ConfirmDialog
         visible={confirmHide}
         title={`Remove ${person.name}?`}
-        message="They'll disappear from your circles and lists, and future imports won't add them back. Nothing is deleted though — you can restore them any time from Settings ▸ Your data ▸ Recently removed."
+        message="They'll disappear from your circles and lists, and future imports won't add them back. Nothing is deleted though — you can restore them any time from Settings ▸ Your data ▸ Recently deleted."
         confirmLabel="Remove"
         destructive
         onCancel={() => setConfirmHide(false)}

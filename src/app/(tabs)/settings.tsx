@@ -768,11 +768,11 @@ export default function Settings() {
               // Removing someone is a soft delete, so their history is still
               // here — this is the surface that brings them (and it) back.
               {
-                title: 'Recently removed',
-                sub: 'Restore someone you removed — their history came with them',
+                title: 'Recently deleted',
+                sub: 'Restore someone you removed',
                 value: removedCount > 0 ? String(removedCount) : undefined,
                 onPress: () => router.push('/recently-removed'),
-                accessibilityLabel: 'Recently removed people',
+                accessibilityLabel: 'Recently deleted people',
               },
             ]}
           />
