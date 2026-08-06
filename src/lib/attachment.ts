@@ -2,8 +2,12 @@ import { Directory, File, Paths } from 'expo-file-system';
 
 import type { SendMode } from '@/lib/broadcast';
 
-/** Whether an attachment is a still image or a movie. Drives copy + previews. */
-export type AttachmentKind = 'image' | 'video';
+/**
+ * Whether an attachment is a still image, a movie, or an audio file. Drives the
+ * copy naming, the preview tile, and the honesty-first delivery notes (audio is
+ * far less portable than photo/video — see {@link describeAttachmentDelivery}).
+ */
+export type AttachmentKind = 'image' | 'video' | 'audio';
 
 /** The subset of an `ImagePicker` asset the composers need. */
 export type PickedMedia = {
@@ -31,6 +35,15 @@ export type PreparedAttachment = {
   size?: number;
 };
 
+/**
+ * A prepared attachment plus the on-screen-only `displayName` (the original
+ * picker name, shown in the preview label). The single shape both composers
+ * hold in state and hand to the shared `AttachmentField` — keeping the display
+ * field out of {@link PreparedAttachment} so it can never leak into the
+ * `toSmsAttachments` payload.
+ */
+export type AttachmentAsset = PreparedAttachment & { displayName?: string | null };
+
 /** Persistent subfolder (never auto-purged like the cache dir) for picked media. */
 const ATTACHMENT_DIR = 'broadcast-attachments';
 
@@ -38,9 +51,10 @@ const ATTACHMENT_DIR = 'broadcast-attachments';
 const DEFAULT_MIME: Record<AttachmentKind, string> = {
   image: 'image/jpeg',
   video: 'video/mp4',
+  audio: 'audio/mpeg',
 };
 
-/** File extension → canonical mime type (images and videos). */
+/** File extension → canonical mime type (images, videos, and audio). */
 const MIME_BY_EXT: Record<string, string> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
@@ -57,6 +71,13 @@ const MIME_BY_EXT: Record<string, string> = {
   qt: 'video/quicktime',
   '3gp': 'video/3gpp',
   webm: 'video/webm',
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  wav: 'audio/wav',
+  aif: 'audio/aiff',
+  aiff: 'audio/aiff',
+  caf: 'audio/x-caf',
 };
 
 /** Canonical mime type → the extension we store the file under. */
@@ -74,6 +95,12 @@ const EXT_BY_MIME: Record<string, string> = {
   'video/quicktime': 'mov',
   'video/3gpp': '3gp',
   'video/webm': 'webm',
+  'audio/mpeg': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/aac': 'aac',
+  'audio/wav': 'wav',
+  'audio/aiff': 'aiff',
+  'audio/x-caf': 'caf',
 };
 
 /** Fold common non-canonical mime spellings onto the canonical one we support. */
@@ -84,11 +111,20 @@ const MIME_ALIASES: Record<string, string> = {
   'video/mpeg4': 'video/mp4',
   'video/x-quicktime': 'video/quicktime',
   'video/mov': 'video/quicktime',
+  'audio/mp3': 'audio/mpeg',
+  'audio/x-mpeg': 'audio/mpeg',
+  'audio/m4a': 'audio/mp4',
+  'audio/x-m4a': 'audio/mp4',
+  'audio/wave': 'audio/wav',
+  'audio/x-wav': 'audio/wav',
+  'audio/x-aiff': 'audio/aiff',
 };
 
 /** The kind a canonical mime type belongs to. */
 function kindOfMime(mime: string): AttachmentKind {
-  return mime.startsWith('video/') ? 'video' : 'image';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('audio/')) return 'audio';
+  return 'image';
 }
 
 /** The extension of a path or filename, lower-cased, without the dot; `null` if none. */
@@ -111,7 +147,7 @@ function canonicalMime(mime: string | null | undefined): string | null {
 
 /** A filesystem-safe base name (no extension) from a picked filename, else the kind default. */
 function safeBaseName(fileName: string | null | undefined, kind: AttachmentKind): string {
-  const fallback = kind === 'video' ? 'video' : 'photo';
+  const fallback = kind === 'video' ? 'video' : kind === 'audio' ? 'audio' : 'photo';
   if (!fileName) return fallback;
   const base = fileName.slice(fileName.lastIndexOf('/') + 1);
   const dot = base.lastIndexOf('.');
@@ -122,8 +158,9 @@ function safeBaseName(fileName: string | null | undefined, kind: AttachmentKind)
 
 /**
  * Derive a mime type, extension, and filename that are guaranteed consistent
- * for a picked photo or video, so the native SMS/Mail composers never get a
- * mime/extension mismatch (e.g. an original `.HEIC` filename on JPEG bytes).
+ * for a picked photo, video, or audio file, so the native SMS/Mail composers
+ * never get a mime/extension mismatch (e.g. an original `.HEIC` filename on
+ * JPEG bytes).
  *
  * The picker's `mimeType` wins when it's a recognized type (it reflects the
  * actual output bytes); otherwise we fall back to the uri extension, then the
@@ -151,8 +188,8 @@ export function resolveAttachmentNaming(input: PickedMedia): {
 }
 
 /**
- * Copy a freshly picked photo or video into the app's persistent document
- * directory and return a send-ready attachment.
+ * Copy a freshly picked photo, video, or audio file into the app's persistent
+ * document directory and return a send-ready attachment.
  *
  * Why copy: `ImagePicker` (with `quality` set) writes its output into the
  * reclaimable cache directory. "Message all" then presents one SMS/Mail sheet
@@ -251,6 +288,26 @@ export function describeAttachmentDelivery(
   smsAttachmentsSupported: boolean,
 ): string | null {
   if (!kind) return null;
+  // Audio is the least portable attachment we allow: it only survives the two
+  // Apple composers on iOS. Android drops MMS attachments, WhatsApp carries no
+  // attachments at all, and every third-party mail client / desktop `mailto:`
+  // opens without the file. Say so plainly rather than implying it travels like
+  // a photo — the offer is deliberately iOS-only, but the note stays honest for
+  // every mode so a dropped clip is never a silent surprise.
+  if (kind === 'audio') {
+    switch (mode) {
+      case 'text':
+        return smsAttachmentsSupported
+          ? 'Audio only sends from iOS Messages — WhatsApp, Android, and desktop drop it.'
+          : "Texts can't carry audio on this device — the audio file won't be sent.";
+      case 'email':
+        return 'Audio rides only Apple Mail on iOS — other mail apps and desktop send without it.';
+      case 'both':
+        return smsAttachmentsSupported
+          ? 'Audio only sends from iOS Messages or Apple Mail — WhatsApp, other mail apps, Android, and desktop drop it.'
+          : "Texts can't carry audio on this device — only Apple Mail on iOS sends the audio file.";
+    }
+  }
   const noun = kind === 'video' ? 'video' : 'photo';
   const emailNote = `each email carries the ${noun} in Apple Mail (other mail apps open without it)`;
   switch (mode) {

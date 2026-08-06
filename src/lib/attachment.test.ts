@@ -164,6 +164,49 @@ describe('resolveAttachmentNaming for video', () => {
   });
 });
 
+describe('resolveAttachmentNaming for audio', () => {
+  it('should keep an m4a pick consistent and report the audio kind', () => {
+    const result = resolveAttachmentNaming({
+      uri: 'file:///cache/Memo.m4a',
+      mimeType: 'audio/x-m4a',
+      fileName: 'Memo.m4a',
+      kind: 'audio',
+    });
+
+    expect(result.mimeType).toBe('audio/mp4');
+    expect(result.extension).toBe('m4a');
+    expect(result.filename).toBe('Memo.m4a');
+    expect(result.kind).toBe('audio');
+  });
+
+  it('should resolve an mp3 from the uri extension when the picker gives no mime type', () => {
+    const result = resolveAttachmentNaming({ uri: 'file:///cache/song.mp3', kind: 'audio' });
+
+    expect(result.mimeType).toBe('audio/mpeg');
+    expect(result.extension).toBe('mp3');
+    expect(result.kind).toBe('audio');
+  });
+
+  it('should fall back to mp3 (never image/jpeg) for a type-less audio pick', () => {
+    const result = resolveAttachmentNaming({ uri: 'file:///cache/tmpfile', kind: 'audio' });
+
+    expect(result.mimeType).toBe('audio/mpeg');
+    expect(result.filename).toBe('audio.mp3');
+    expect(result.kind).toBe('audio');
+  });
+
+  it('should normalize a non-canonical audio/mp3 spelling to audio/mpeg', () => {
+    const result = resolveAttachmentNaming({
+      uri: 'file:///cache/clip',
+      mimeType: 'audio/mp3',
+      kind: 'audio',
+    });
+
+    expect(result.mimeType).toBe('audio/mpeg');
+    expect(result.extension).toBe('mp3');
+  });
+});
+
 describe('formatAttachmentSize', () => {
   it('should render bytes, kilobytes, and megabytes at readable precision', () => {
     const bytes = formatAttachmentSize(512);
@@ -238,6 +281,44 @@ describe('describeAttachmentDelivery', () => {
 
     expect(note).toBe(
       'Each text carries the video, and each email carries the video in Apple Mail (other mail apps open without it).',
+    );
+  });
+});
+
+describe('describeAttachmentDelivery for audio', () => {
+  it('should admit audio only leaves iOS Messages on a text run', () => {
+    const note = describeAttachmentDelivery('text', 'audio', true);
+
+    expect(note).toBe('Audio only sends from iOS Messages — WhatsApp, Android, and desktop drop it.');
+  });
+
+  it('should say audio will not be sent when the platform cannot attach to a text', () => {
+    const note = describeAttachmentDelivery('text', 'audio', false);
+
+    expect(note).toBe("Texts can't carry audio on this device — the audio file won't be sent.");
+  });
+
+  it('should flag that only Apple Mail carries audio on an email run', () => {
+    const note = describeAttachmentDelivery('email', 'audio', true);
+
+    expect(note).toBe(
+      'Audio rides only Apple Mail on iOS — other mail apps and desktop send without it.',
+    );
+  });
+
+  it('should spell out every dropped surface for a mixed run', () => {
+    const note = describeAttachmentDelivery('both', 'audio', true);
+
+    expect(note).toBe(
+      'Audio only sends from iOS Messages or Apple Mail — WhatsApp, other mail apps, Android, and desktop drop it.',
+    );
+  });
+
+  it('should narrow a mixed run to Apple Mail when texts cannot attach', () => {
+    const note = describeAttachmentDelivery('both', 'audio', false);
+
+    expect(note).toBe(
+      "Texts can't carry audio on this device — only Apple Mail on iOS sends the audio file.",
     );
   });
 });
