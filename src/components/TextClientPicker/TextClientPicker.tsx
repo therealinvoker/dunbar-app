@@ -7,14 +7,17 @@ import { Popover } from '@/components/Popover';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-import type { TextChannel } from '@/lib/text-client';
+import type { DefaultTextChannel } from '@/lib/text-client';
 
 type TextChannelOption = {
-  id: TextChannel;
+  id: DefaultTextChannel;
   name: string;
   hint: string;
-  /** Which vendored {@link BrandLogo} mark to render for the channel. */
-  mark: BrandMarkName;
+  /**
+   * Which vendored {@link BrandLogo} mark to render for the channel, or absent
+   * for the non-brand "Ask me" option (which shows a neutral glyph instead).
+   */
+  mark?: BrandMarkName;
   /** Brand accent for the glyph (shared with the ConversationSection badges). */
   color: string;
 };
@@ -41,6 +44,19 @@ export const TEXT_CHANNELS: readonly TextChannelOption[] = [
   },
 ];
 
+/**
+ * The GLOBAL-default-only extra: "Ask me each time" routes a send to the popup
+ * picker rather than a fixed app. Not offered per friend (a friend's choice is
+ * exactly Messages or WhatsApp), so it lives outside {@link TEXT_CHANNELS} and is
+ * appended only when `includeAsk` is set.
+ */
+const ASK_TEXT_CHANNEL: TextChannelOption = {
+  id: 'ask',
+  name: 'Ask me each time',
+  hint: 'Choose the app each time you send',
+  color: '#8E8E93',
+};
+
 type Props = {
   visible: boolean;
   /**
@@ -48,33 +64,53 @@ type Props = {
    * chooser to CHANGE the choice; omitted on the first-run contextual ask where
    * nothing is chosen yet.
    */
-  selectedId?: TextChannel;
-  onSelect: (id: TextChannel) => void;
+  selectedId?: DefaultTextChannel;
+  onSelect: (id: DefaultTextChannel) => void;
   onCancel: () => void;
+  /**
+   * Append the "Ask me each time" option — used by the GLOBAL default picker
+   * (Settings ▸ Messaging app). Per-friend uses omit it, keeping the friend's
+   * choice at exactly Messages or WhatsApp.
+   */
+  includeAsk?: boolean;
+  /** Sheet heading; defaults to the per-friend "How do you text them?" copy. */
+  heading?: string;
+  /** Sheet sub-copy; defaults to the per-friend explanation. */
+  subhead?: string;
 };
 
 /**
  * A slide-up bottom-sheet (native) / popover (desktop web) that lets the user
- * pick which app Dunbar's "Text" action opens for a friend — Apple Messages or
- * WhatsApp. Shown the first time "Text" is tapped on a friend with no channel
- * chosen (then remembered on that friend), and reopened from the detail-card
- * glyph or the composer toggle to switch. Mirrors {@link EmailClientPicker}'s
- * chrome exactly (Grabber, tap-outside / Cancel to dismiss, slide-from-bottom).
+ * pick which app Dunbar's "Text" action opens — Apple Messages or WhatsApp (and,
+ * for the GLOBAL default, an "Ask me each time" option via `includeAsk`). Shown
+ * the first time "Text" is tapped on a friend with no channel chosen (then
+ * remembered on that friend), reopened from the detail-card glyph or the composer
+ * toggle to switch, and reused by Settings ▸ Messaging app to set the global
+ * default. Mirrors {@link EmailClientPicker}'s chrome exactly (Grabber,
+ * tap-outside / Cancel to dismiss, slide-from-bottom).
  */
-export function TextClientPicker({ visible, selectedId, onSelect, onCancel }: Props) {
+export function TextClientPicker({
+  visible,
+  selectedId,
+  onSelect,
+  onCancel,
+  includeAsk = false,
+  heading = 'How do you text them?',
+  subhead = 'Dunbar will open this app when you tap Text for this friend. You can change it later.',
+}: Props) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+
+  const channels = includeAsk ? [...TEXT_CHANNELS, ASK_TEXT_CHANNEL] : TEXT_CHANNELS;
 
   const body = (
     <>
       <Eyebrow style={styles.eyebrow}>Text</Eyebrow>
-      <Title style={styles.heading}>How do you text them?</Title>
-      <Muted style={styles.subhead}>
-        Dunbar will open this app when you tap Text for this friend. You can change it later.
-      </Muted>
+      <Title style={styles.heading}>{heading}</Title>
+      <Muted style={styles.subhead}>{subhead}</Muted>
 
       <View style={styles.list}>
-        {TEXT_CHANNELS.map((channel) => {
+        {channels.map((channel) => {
           const selected = channel.id === selectedId;
           return (
             <Pressable
@@ -85,7 +121,11 @@ export function TextClientPicker({ visible, selectedId, onSelect, onCancel }: Pr
               accessibilityLabel={`Use ${channel.name}`}
               style={[styles.client, selected && styles.clientSelected]}>
               <View style={[styles.badge, { backgroundColor: channel.color }]}>
-                <BrandLogo name={channel.mark} size={18} color="#fff" accessibilityLabel="" />
+                {channel.mark ? (
+                  <BrandLogo name={channel.mark} size={18} color="#fff" accessibilityLabel="" />
+                ) : (
+                  <Body style={styles.askGlyph}>?</Body>
+                )}
               </View>
               <View style={styles.clientText}>
                 <Body style={styles.clientName}>{channel.name}</Body>
@@ -186,6 +226,11 @@ const makeStyles = (c: Palette) =>
       borderRadius: Radius.sm,
       alignItems: 'center',
       justifyContent: 'center',
+    },
+    askGlyph: {
+      color: '#fff',
+      fontSize: 17,
+      fontWeight: '700',
     },
     clientText: {
       flex: 1,

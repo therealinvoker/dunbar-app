@@ -4,6 +4,7 @@ import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { EMAIL_CLIENT_SETTING_KEY } from '@/lib/email-client';
+import { DEFAULT_TEXT_CHANNEL_SETTING_KEY } from '@/lib/text-client';
 import { DEVICE_SYNC_SOURCE } from '@/lib/import-history';
 import { setThemePref } from '@/hooks/use-theme';
 
@@ -94,6 +95,17 @@ const mockEmailPicker = { props: null as Record<string, any> | null };
 jest.mock('@/components/EmailClientPicker', () => ({
   EmailClientPicker: (props: Record<string, any>) => {
     mockEmailPicker.props = props;
+    return null;
+  },
+}));
+
+// Same treatment for the messaging-app picker (extended with the "Ask me"
+// option) so the Your data ▸ Messaging app tests can drive a selection without
+// rendering the real sheet.
+const mockTextPicker = { props: null as Record<string, any> | null };
+jest.mock('@/components/TextClientPicker', () => ({
+  TextClientPicker: (props: Record<string, any>) => {
+    mockTextPicker.props = props;
     return null;
   },
 }));
@@ -338,6 +350,89 @@ describe('Settings ▸ Connections ▸ Email', () => {
 
     expect(mockSetSetting).toHaveBeenCalledWith(EMAIL_CLIENT_SETTING_KEY, 'gmail');
     expect(mockEmailPicker.props?.visible).toBe(false);
+  });
+});
+
+describe('Settings ▸ Your data ▸ Messaging app', () => {
+  beforeEach(() => {
+    mockPush.mockClear();
+    mockSetSetting.mockClear();
+    mockTextPicker.props = null;
+    for (const key of Object.keys(mockSettingsMap)) delete mockSettingsMap[key];
+  });
+
+  it('should surface the Messaging app row as an accessible button', () => {
+    const tree = render();
+
+    const messaging = buttonByLabel(tree, 'Choose your messaging app');
+
+    expect(messaging.props.accessibilityRole).toBe('button');
+  });
+
+  it('should show "Ask me" as the value when no default has been picked yet', () => {
+    const tree = render();
+
+    const messaging = buttonByLabel(tree, 'Choose your messaging app');
+    const askLabel = messaging.findAll((n) => n.props.children === 'Ask me');
+
+    expect(askLabel.length).toBeGreaterThan(0);
+  });
+
+  it('should show the stored default (WhatsApp) as the value once chosen', () => {
+    mockSettingsMap[DEFAULT_TEXT_CHANNEL_SETTING_KEY] = 'whatsapp';
+    const tree = render();
+
+    const messaging = buttonByLabel(tree, 'Choose your messaging app');
+    const nameLabel = messaging.findAll((n) => n.props.children === 'WhatsApp');
+
+    expect(nameLabel.length).toBeGreaterThan(0);
+  });
+
+  it('should show Messages as the value when the default is Messages', () => {
+    mockSettingsMap[DEFAULT_TEXT_CHANNEL_SETTING_KEY] = 'messages';
+    const tree = render();
+
+    const messaging = buttonByLabel(tree, 'Choose your messaging app');
+    const nameLabel = messaging.findAll((n) => n.props.children === 'Messages');
+
+    expect(nameLabel.length).toBeGreaterThan(0);
+  });
+
+  it('should open the messaging-app picker (with the "Ask me" option) when the row is tapped', () => {
+    const tree = render();
+
+    expect(mockTextPicker.props?.visible).toBe(false);
+
+    act(() => {
+      buttonByLabel(tree, 'Choose your messaging app').props.onPress();
+    });
+
+    expect(mockTextPicker.props?.visible).toBe(true);
+    expect(mockTextPicker.props?.includeAsk).toBe(true);
+  });
+
+  it('should preselect "Ask me" in the picker when no default is stored', () => {
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Choose your messaging app').props.onPress();
+    });
+
+    expect(mockTextPicker.props?.selectedId).toBe('ask');
+  });
+
+  it('should persist the chosen default (a synced setting) when a channel is selected', () => {
+    const tree = render();
+
+    act(() => {
+      buttonByLabel(tree, 'Choose your messaging app').props.onPress();
+    });
+    act(() => {
+      mockTextPicker.props?.onSelect('whatsapp');
+    });
+
+    expect(mockSetSetting).toHaveBeenCalledWith(DEFAULT_TEXT_CHANNEL_SETTING_KEY, 'whatsapp');
+    expect(mockTextPicker.props?.visible).toBe(false);
   });
 });
 

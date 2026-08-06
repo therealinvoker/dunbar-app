@@ -12,6 +12,7 @@ import { InvitePicker } from '@/components/InvitePicker';
 import { Screen } from '@/components/Screen';
 import { SettingsTour } from '@/components/SettingsTour';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
+import { TextClientPicker } from '@/components/TextClientPicker';
 import { Toggle } from '@/components/Toggle';
 import {
   type CircleKey,
@@ -55,6 +56,12 @@ import {
 } from '@/lib/email-client';
 import { REPLAY_TIPS_FLAG_RESETS } from '@/lib/replay-tips';
 import {
+  DEFAULT_TEXT_CHANNEL_SETTING_KEY,
+  type DefaultTextChannel,
+  parseDefaultTextChannel,
+  setDefaultTextChannel,
+} from '@/lib/text-client';
+import {
   setCircleTheme,
   setThemePref,
   type ThemePref,
@@ -80,6 +87,16 @@ const THEME_OPTIONS: { key: ThemePref; label: string }[] = [
 
 /** The four rings previewed on each palette swatch (Inner → Acquaintances). */
 const PALETTE_PREVIEW_KEYS = RING_KEYS;
+
+/**
+ * The "Messaging app" row value for the current global default. An unset value
+ * behaves like `'ask'` (the send-time popup picker), so it reads "Ask me" too.
+ */
+function messagingAppLabel(channel: DefaultTextChannel | undefined): string {
+  if (channel === 'messages') return 'Messages';
+  if (channel === 'whatsapp') return 'WhatsApp';
+  return 'Ask me';
+}
 
 const PALETTE_OPTIONS: { key: CircleTheme; label: string }[] = [
   { key: 'earthtone', label: 'Earthtone' },
@@ -520,6 +537,7 @@ export default function Settings() {
   const [featureRequestOpen, setFeatureRequestOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [emailClientOpen, setEmailClientOpen] = useState(false);
+  const [textChannelOpen, setTextChannelOpen] = useState(false);
   const [resortConfirmOpen, setResortConfirmOpen] = useState(false);
   const [unpairConfirmOpen, setUnpairConfirmOpen] = useState(false);
 
@@ -541,6 +559,22 @@ export default function Settings() {
     setEmailClientOpen(false);
     void setPreferredEmailClient(id);
     showSuccessToast(`Email opens ${emailClientById(id).name}`);
+  };
+
+  // The global default messaging app (undefined until picked ⇒ behaves like the
+  // send-time popup "Ask me"). Drives the "Messaging app" row value and the
+  // pre-selected item when reopening the picker. A per-friend choice still wins
+  // over this default on every single-friend send.
+  const defaultTextChannel = parseDefaultTextChannel(useSetting(DEFAULT_TEXT_CHANNEL_SETTING_KEY));
+
+  const chooseDefaultTextChannel = (channel: DefaultTextChannel) => {
+    setTextChannelOpen(false);
+    void setDefaultTextChannel(channel);
+    showSuccessToast(
+      channel === 'ask'
+        ? 'Dunbar will ask each time'
+        : `Texts open ${messagingAppLabel(channel)}`,
+    );
   };
 
   // The user's own display name, used to sign the "information assistant"
@@ -760,6 +794,13 @@ export default function Settings() {
                 accessibilityLabel: 'Choose your email app',
               },
               {
+                title: 'Messaging app',
+                sub: 'Choose which app Dunbar opens to send texts',
+                value: messagingAppLabel(defaultTextChannel),
+                onPress: () => setTextChannelOpen(true),
+                accessibilityLabel: 'Choose your messaging app',
+              },
+              {
                 title: 'Clean up contacts',
                 sub: 'Tidy names and numbers, merge duplicates',
                 value: duplicateClusters > 0 ? String(duplicateClusters) : undefined,
@@ -913,6 +954,16 @@ export default function Settings() {
           selectedId={chosenEmailClient}
           onSelect={chooseEmailClient}
           onCancel={() => setEmailClientOpen(false)}
+        />
+
+        <TextClientPicker
+          visible={textChannelOpen}
+          includeAsk
+          selectedId={defaultTextChannel ?? 'ask'}
+          heading="Default messaging app"
+          subhead="Dunbar opens this app to send a text. A friend’s own choice always wins over this."
+          onSelect={chooseDefaultTextChannel}
+          onCancel={() => setTextChannelOpen(false)}
         />
       </Screen>
 
