@@ -1,15 +1,15 @@
-import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Image, Linking, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
+import { AttachmentField } from '@/components/AttachmentField';
 import { Avatar } from '@/components/Avatar';
 import { ConversationStarterPicker } from '@/components/ConversationStarterPicker';
 import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { SidePanel } from '@/components/SidePanel';
-import { Body, Eyebrow, Muted, Title } from '@/components/Text';
+import { Body, Eyebrow, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { addTouchpoint, setPreferredTextChannel } from '@/data/repository';
 import { useContactPoints, usePerson } from '@/hooks/use-dunbar-data';
@@ -17,7 +17,13 @@ import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { getOrCreateAnonId } from '@/lib/analytics';
-import { prepareImageAttachment, resolveAttachmentNaming, toSmsAttachments } from '@/lib/attachment';
+import {
+  type AttachmentAsset,
+  describeAttachmentSizeWarning,
+  prepareMediaAttachment,
+  resolveAttachmentNaming,
+  toSmsAttachments,
+} from '@/lib/attachment';
 import { SMS_ATTACHMENTS_SUPPORTED, smsResultCountsAsSent } from '@/lib/composer-result';
 import { personalizeStarter } from '@/lib/conversation-starters';
 import { emailOutcomeCountsAsSent } from '@/lib/email-client';
@@ -36,19 +42,12 @@ const TEXT_CHANNEL_OPTIONS: { key: TextChannel; label: string }[] = [
 ];
 
 /**
- * A photo chosen for the message, already prepared for the SMS / Mail attachment
- * APIs: `uri` is a stable, readable `file://` copy and `mimeType` / `filename`
- * are guaranteed consistent. `displayName` is the original picker name, kept only
- * for the on-screen label. Mirrors the "Message all" composer's PhotoAsset.
- */
-type PhotoAsset = { uri: string; mimeType: string; filename: string; displayName?: string | null };
-
-/**
  * Single-contact in-app compose sheet — the individual mirror of the "Message
  * all" composer. Opened from a Text OR Email reach-out long-press (and the Today
  * card compose), it pre-fills the standard reach-out message (editable), offers
  * an inline conversation-starter chip and an Invite chip, and optionally
- * PRE-attaches a photo before handing off to the native composer.
+ * PRE-attaches a photo, video, or (iOS) audio file before handing off to the
+ * native composer.
  *
  * Text sends through the iOS Messages sheet (via expo-sms, which can carry a
  * pre-attached photo the native sheet's disabled "+" can't). Email routes
@@ -109,7 +108,7 @@ export default function MessagePerson() {
   // greeting. A shared text/url seeds the body once at mount (kept editable).
   const [message, setMessage] = useState(() => sharedBody ?? '');
   const [subject, setSubject] = useState('');
-  const [image, setImage] = useState<PhotoAsset | null>(null);
+  const [image, setImage] = useState<AttachmentAsset | null>(null);
   const [starterVisible, setStarterVisible] = useState(false);
   // Guards against double-taps while the availability probe / composer resolves.
   const [sending, setSending] = useState(false);
@@ -124,17 +123,17 @@ export default function MessagePerson() {
   // Attach a shared image (iOS share sheet → `/share`) as the compose photo,
   // once on mount. Copy it into the persistent attachment dir so the native
   // composer can read it at send time, falling back to the raw uri if the copy
-  // fails — exactly mirroring `pickPhoto` and the Message-all composer.
+  // fails — exactly mirroring the shared attachment field's pick.
   const sharedImageLoaded = useRef(false);
   useEffect(() => {
     if (!sharedImageUri || sharedImageLoaded.current) return;
     sharedImageLoaded.current = true;
-    const picked = { uri: sharedImageUri };
-    void prepareImageAttachment(picked)
+    const picked = { uri: sharedImageUri, kind: 'image' as const };
+    void prepareMediaAttachment(picked)
       .then((prepared) => setImage({ ...prepared, displayName: null }))
       .catch(() => {
-        const { mimeType, filename } = resolveAttachmentNaming(picked);
-        setImage({ uri: sharedImageUri, mimeType, filename, displayName: null });
+        const { mimeType, filename, kind } = resolveAttachmentNaming(picked);
+        setImage({ uri: sharedImageUri, mimeType, filename, kind, displayName: null });
       });
   }, [sharedImageUri]);
 
@@ -170,27 +169,6 @@ export default function MessagePerson() {
       </Screen>
     );
   }
-
-  const pickPhoto = async () => {
-    const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      quality: 0.8,
-    }).catch(() => null);
-    if (res && !res.canceled && res.assets?.[0]) {
-      const a = res.assets[0];
-      const picked = { uri: a.uri, mimeType: a.mimeType, fileName: a.fileName };
-      // Copy the picked image into the persistent document dir so the native
-      // composer can still read it at send time. If the copy fails (e.g. web),
-      // fall back to the raw asset with consistent naming.
-      const prepared = await prepareImageAttachment(picked).catch(() => null);
-      if (prepared) {
-        setImage({ ...prepared, displayName: a.fileName });
-      } else {
-        const { mimeType, filename } = resolveAttachmentNaming(picked);
-        setImage({ uri: a.uri, mimeType, filename, displayName: a.fileName });
-      }
-    }
-  };
 
   // A real Send / launched hand-off logs the touchpoint (matching the reach-out
   // hook) and dismisses.
@@ -229,8 +207,9 @@ export default function MessagePerson() {
     if (!person.phone) return;
     // WhatsApp has no in-app compose sheet — hand off to its deep link with the
     // typed body prefilled (a launched hand-off counts as sent, mirroring the
-    // reach-out path). A pre-attached photo can't ride the deep link, so it's
-    // dropped here; the message text still goes through.
+    // reach-out path). A pre-attached photo, video, or audio file can't ride the
+    // deep link, so it's dropped here; the message text still goes through (the
+    // attachment field shows a caveat up front when WhatsApp is selected).
     if (textChannel === 'whatsapp') {
       const launched = await openText('whatsapp', person.phone, message);
       if (launched) finishSent();
@@ -269,18 +248,51 @@ export default function MessagePerson() {
     else setSending(false);
   };
 
+  // WhatsApp deep links carry no file and Android can't attach to texts, so the
+  // Messages text leg is the only one that actually rides an SMS attachment.
+  // This also suppresses the (now-irrelevant) MMS size warning + confirm when
+  // WhatsApp is the chosen target.
+  const isWhatsapp = !isEmail && textChannel === 'whatsapp';
+  const attachmentsRideText = SMS_ATTACHMENTS_SUPPORTED && !isWhatsapp;
+  // The MMS size caveat for the Messages leg — also gates the send (below).
+  const sizeWarning = describeAttachmentSizeWarning(image?.size, channel, attachmentsRideText);
+
+  /**
+   * Last chance to back out when the attachment is too big for MMS. Only
+   * reachable on the Messages text leg with a large file (the warning is null
+   * for email, WhatsApp, and small files), so the web build never hits
+   * react-native-web's Alert stub.
+   */
+  const confirmLargeAttachment = (warning: string) =>
+    new Promise<boolean>((resolve) => {
+      Alert.alert('Large attachment', warning, [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Send anyway', onPress: () => resolve(true) },
+      ]);
+    });
+
   const send = async () => {
     if (sending) return;
     if (isEmail ? !resolvedEmail : !person.phone) return;
+    if (sizeWarning && !(await confirmLargeAttachment(sizeWarning))) return;
     setSending(true);
     if (isEmail) await sendEmail();
     else await sendText();
   };
 
   // SMS attachments are iOS-only (see composer-result.ts); Mail attachments work
-  // on every platform. Offer the photo field whenever the active channel can
-  // actually carry it.
+  // on every platform. Offer the attachment field whenever the active channel
+  // can actually carry it.
   const showPhoto = isEmail || SMS_ATTACHMENTS_SUPPORTED;
+  // When WhatsApp is the chosen target, replace the field's delivery note with
+  // an honest "won't ride along" caveat rather than the misleading "each text
+  // carries the …" line.
+  const attachmentNoun =
+    image?.kind === 'video' ? 'video' : image?.kind === 'audio' ? 'audio file' : 'photo';
+  const whatsappCaveat =
+    isWhatsapp && image
+      ? `WhatsApp sends your message only — the ${attachmentNoun} won't ride along.`
+      : undefined;
   const hasDetail = isEmail ? !!resolvedEmail : !!person.phone;
   const canSend = hasDetail && message.trim().length > 0 && !sending;
 
@@ -370,29 +382,14 @@ export default function MessagePerson() {
         ) : null}
 
         {showPhoto ? (
-          <View style={styles.field}>
-            <Eyebrow style={styles.label}>Photo</Eyebrow>
-            {image ? (
-              <View style={styles.photoRow}>
-                <Image source={{ uri: image.uri }} style={styles.thumb} />
-                <Muted style={styles.photoName} numberOfLines={1}>
-                  {image.displayName ?? image.filename}
-                </Muted>
-                <Pressable
-                  onPress={() => setImage(null)}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Remove photo"
-                  style={styles.removePhoto}>
-                  <Body style={styles.removePhotoText}>✕</Body>
-                </Pressable>
-              </View>
-            ) : (
-              <Pressable onPress={pickPhoto} style={styles.photoBtn} accessibilityRole="button">
-                <Body style={styles.photoBtnText}>Add photo</Body>
-              </Pressable>
-            )}
-          </View>
+          <AttachmentField
+            value={image}
+            onChange={setImage}
+            mode={channel}
+            smsAttachmentsSupported={attachmentsRideText}
+            note={whatsappCaveat}
+            style={styles.field}
+          />
         ) : null}
 
         <Pressable
@@ -519,48 +516,6 @@ const makeStyles = (c: Palette) =>
     messageInput: {
       minHeight: 108,
       textAlignVertical: 'top',
-    },
-    photoRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 12,
-    },
-    thumb: {
-      width: 48,
-      height: 48,
-      borderRadius: Radius.sm,
-      backgroundColor: c.surfaceAlt,
-    },
-    photoName: {
-      flex: 1,
-      fontSize: 13,
-    },
-    removePhoto: {
-      width: 28,
-      height: 28,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: Radius.pill,
-      backgroundColor: c.surfaceAlt,
-    },
-    removePhotoText: {
-      fontSize: 13,
-      fontWeight: '700',
-      color: c.muted,
-    },
-    photoBtn: {
-      alignItems: 'center',
-      paddingVertical: 11,
-      borderRadius: Radius.sm,
-      borderWidth: 1,
-      borderColor: c.borderStrong,
-      borderStyle: 'dashed',
-      backgroundColor: c.surface,
-    },
-    photoBtnText: {
-      fontSize: 13,
-      fontWeight: '600',
-      color: c.ink,
     },
     sendBtn: {
       alignItems: 'center',

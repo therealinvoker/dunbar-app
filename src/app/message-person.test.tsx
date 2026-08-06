@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { Linking } from 'react-native';
+import { Alert, Linking, Platform } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -21,16 +21,37 @@ jest.mock('expo-router', () => ({
   useRouter: () => ({ back: mockBack, push: jest.fn() }),
 }));
 
-// The attachment helpers touch the filesystem (no native fs under Jest); stub
-// them so the shared-image prefill effect resolves deterministically.
-const mockPrepare = jest.fn((_input: { uri: string }) =>
-  Promise.resolve({ uri: 'file:///prepared.jpg', mimeType: 'image/jpeg', filename: 'photo.jpg' }),
-);
+// Only the filesystem copy is stubbed (no native fs under Jest) — the pure
+// naming / delivery-note / size helpers stay real so the notes the screen shows
+// are the ones the library actually produces.
+type Prepared = { uri: string; mimeType: string; filename: string; kind: string; size?: number };
+let mockPrepared: Prepared = {
+  uri: 'file:///prepared.jpg',
+  mimeType: 'image/jpeg',
+  filename: 'photo.jpg',
+  kind: 'image',
+};
+const mockPrepare = jest.fn((_input: { uri: string }) => Promise.resolve(mockPrepared));
 jest.mock('@/lib/attachment', () => ({
-  prepareImageAttachment: (input: { uri: string }) => mockPrepare(input),
-  resolveAttachmentNaming: () => ({ mimeType: 'image/jpeg', extension: 'jpg', filename: 'photo.jpg' }),
-  toSmsAttachments: (image: { uri: string; mimeType: string; filename: string } | null) =>
-    image ? { attachments: [image] } : undefined,
+  ...jest.requireActual('@/lib/attachment'),
+  prepareMediaAttachment: (input: { uri: string }) => mockPrepare(input),
+}));
+
+// Drive the library + document pickers without a native sheet.
+let mockLibraryResult: Record<string, any> = { canceled: true };
+const mockLaunchLibrary = jest.fn((_options: Record<string, unknown>) =>
+  Promise.resolve(mockLibraryResult),
+);
+jest.mock('expo-image-picker', () => ({
+  launchImageLibraryAsync: (options: Record<string, unknown>) => mockLaunchLibrary(options),
+}));
+
+let mockDocumentResult: Record<string, any> = { canceled: true };
+const mockGetDocument = jest.fn((_options: Record<string, unknown>) =>
+  Promise.resolve(mockDocumentResult),
+);
+jest.mock('expo-document-picker', () => ({
+  getDocumentAsync: (options: Record<string, unknown>) => mockGetDocument(options),
 }));
 
 // `mock`-prefixed names are allowed inside a jest.mock factory; drive the person
@@ -65,12 +86,14 @@ jest.mock('@/hooks/use-email-composer', () => ({
   }),
 }));
 
-const mockSendSMS = jest.fn((_recipients: string[], _body: string) =>
-  Promise.resolve({ result: 'sent' as const }),
+const mockSendSMS = jest.fn(
+  (_recipients: string[], _body: string, _options?: Record<string, unknown>) =>
+    Promise.resolve({ result: 'sent' as const }),
 );
 jest.mock('expo-sms', () => ({
   isAvailableAsync: jest.fn(() => Promise.resolve(true)),
-  sendSMSAsync: (recipients: string[], body: string) => mockSendSMS(recipients, body),
+  sendSMSAsync: (recipients: string[], body: string, options?: Record<string, unknown>) =>
+    mockSendSMS(recipients, body, options),
 }));
 
 const mockAddTouchpoint = jest.fn();
@@ -135,6 +158,8 @@ const byLabel = (
 const messageInput = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
   tree.root.find((n) => n.props.multiline === true);
 
+const text = (tree: TestRenderer.ReactTestRenderer): string => JSON.stringify(tree.toJSON());
+
 const flush = async () => {
   await act(async () => {
     await Promise.resolve();
@@ -142,12 +167,46 @@ const flush = async () => {
   });
 };
 
+const MB = 1024 * 1024;
+
+/** Pick a library asset through the "Add photo or video" control and settle the copy. */
+const attach = async (
+  tree: TestRenderer.ReactTestRenderer,
+  asset: Record<string, unknown>,
+  prepared: Prepared,
+) => {
+  mockLibraryResult = { canceled: false, assets: [asset] };
+  mockPrepared = prepared;
+  await act(async () => {
+    await byLabel(tree, 'Add photo or video')!.props.onPress();
+  });
+};
+
+const videoAsset = (bytes: number) => ({
+  uri: 'file:///cache/IMG_0002.MOV',
+  mimeType: 'video/quicktime',
+  fileName: 'IMG_0002.MOV',
+  type: 'video',
+  fileSize: bytes,
+});
+
+const preparedVideo = (bytes: number): Prepared => ({
+  uri: 'file:///docs/attachment-1.mov',
+  mimeType: 'video/quicktime',
+  filename: 'IMG_0002.mov',
+  kind: 'video',
+  size: bytes,
+});
+
 describe('MessagePerson', () => {
   beforeEach(() => {
     mockParams = { id: 'p1' };
     mockPerson = person;
     mockContactPoints = [];
     mockStarterPicker.props = null;
+    mockLibraryResult = { canceled: true };
+    mockDocumentResult = { canceled: true };
+    mockPrepared = { uri: 'file:///prepared.jpg', mimeType: 'image/jpeg', filename: 'photo.jpg', kind: 'image' };
     jest.clearAllMocks();
   });
 
@@ -160,12 +219,12 @@ describe('MessagePerson', () => {
     expect(input.props.placeholder).toBe('Hi Jane, thinking of you…');
   });
 
-  it('should render the recipient name and an Add photo control for a text compose', () => {
+  it('should render the recipient name and an Add photo or video control for a text compose', () => {
     const tree = render();
     const json = JSON.stringify(tree.toJSON());
 
     expect(json).toContain('Jane Doe');
-    expect(json).toContain('Add photo');
+    expect(json).toContain('Add photo or video');
   });
 
   it('should populate the message body with the personalized starter when one is picked', () => {
@@ -191,9 +250,7 @@ describe('MessagePerson', () => {
 
     const input = messageInput(tree);
 
-    expect(input.props.value).toContain(
-      'https://apps.apple.com/app/id6785679511?ref=ref123',
-    );
+    expect(input.props.value).toContain('https://apps.apple.com/app/id6785679511?ref=ref123');
   });
 
   it('should text exactly what the user typed via SMS when Preview is tapped', async () => {
@@ -208,7 +265,7 @@ describe('MessagePerson', () => {
       send!.props.onPress();
     });
 
-    expect(mockSendSMS).toHaveBeenCalledWith(['5551234567'], 'See you Friday!');
+    expect(mockSendSMS).toHaveBeenCalledWith(['5551234567'], 'See you Friday!', undefined);
     expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
     expect(mockBack).toHaveBeenCalled();
   });
@@ -366,15 +423,212 @@ describe('MessagePerson', () => {
     expect(input.props.value).toBe('Read this: https://example.com');
   });
 
-  it('should attach a shared image as the compose photo', async () => {
+  it('should attach a shared image as the compose attachment (as an image kind)', async () => {
     mockParams = { id: 'p1', imageUri: 'file:///shared.jpg' };
 
     const tree = render();
     await flush();
 
-    const remove = byLabel(tree, 'Remove photo');
+    const remove = byLabel(tree, 'Remove attachment');
 
-    expect(mockPrepare).toHaveBeenCalledWith({ uri: 'file:///shared.jpg' });
+    expect(mockPrepare).toHaveBeenCalledWith({ uri: 'file:///shared.jpg', kind: 'image' });
     expect(remove).toBeDefined();
+  });
+});
+
+describe('MessagePerson video attachment', () => {
+  beforeEach(() => {
+    mockParams = { id: 'p1' };
+    mockPerson = person;
+    mockContactPoints = [];
+    mockLibraryResult = { canceled: true };
+    mockDocumentResult = { canceled: true };
+    mockPrepared = { uri: 'file:///prepared.jpg', mimeType: 'image/jpeg', filename: 'photo.jpg', kind: 'image' };
+    jest.clearAllMocks();
+  });
+
+  it('should offer photos and videos from the one media control', async () => {
+    const tree = render();
+
+    await act(async () => {
+      await byLabel(tree, 'Add photo or video')!.props.onPress();
+    });
+
+    expect(mockLaunchLibrary).toHaveBeenCalledWith(
+      expect.objectContaining({ mediaTypes: ['images', 'videos'] }),
+    );
+  });
+
+  it('should preview a picked video by name and size with an honest delivery note', async () => {
+    const tree = render();
+    await attach(tree, videoAsset(2 * MB), preparedVideo(2 * MB));
+
+    const preview = byLabel(tree, 'Video attachment');
+    const rendered = text(tree);
+
+    expect(preview).toBeDefined();
+    expect(rendered).toContain('IMG_0002.MOV');
+    expect(rendered).toContain('2.0 MB');
+    expect(rendered).toContain('Each text carries the video.');
+  });
+
+  it('should hand the video to the SMS composer with its quicktime mime type', async () => {
+    const tree = render();
+    await attach(tree, videoAsset(2 * MB), preparedVideo(2 * MB));
+
+    act(() => {
+      messageInput(tree).props.onChangeText('Watch this.');
+    });
+    await act(async () => {
+      byLabel(tree, 'Preview message')!.props.onPress();
+    });
+
+    expect(mockSendSMS).toHaveBeenCalledWith(['5551234567'], 'Watch this.', {
+      attachments: [
+        { uri: 'file:///docs/attachment-1.mov', mimeType: 'video/quicktime', filename: 'IMG_0002.mov' },
+      ],
+    });
+  });
+
+  it('should warn before sending a large video and gate the text on confirmation', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    const tree = render();
+    await attach(tree, videoAsset(12 * MB), preparedVideo(12 * MB));
+
+    expect(text(tree)).toContain('is large for a text');
+
+    act(() => {
+      messageInput(tree).props.onChangeText('Watch this.');
+    });
+    await act(async () => {
+      void byLabel(tree, 'Preview message')!.props.onPress();
+    });
+
+    expect(alert).toHaveBeenCalledWith('Large attachment', expect.any(String), expect.any(Array));
+    expect(mockSendSMS).not.toHaveBeenCalled();
+
+    alert.mockRestore();
+  });
+});
+
+describe('MessagePerson audio attachment', () => {
+  beforeEach(() => {
+    mockParams = { id: 'p1' };
+    mockPerson = person;
+    mockContactPoints = [];
+    mockLibraryResult = { canceled: true };
+    mockDocumentResult = { canceled: true };
+    mockPrepared = { uri: 'file:///prepared.jpg', mimeType: 'image/jpeg', filename: 'photo.jpg', kind: 'image' };
+    jest.clearAllMocks();
+  });
+
+  it('should offer the iOS-only audio file pick', () => {
+    const tree = render();
+
+    expect(byLabel(tree, 'Add audio file')).toBeDefined();
+  });
+
+  it('should hide the audio pick on a non-iOS platform', () => {
+    const original = Platform.OS;
+    Platform.OS = 'android';
+
+    const tree = render();
+
+    expect(byLabel(tree, 'Add photo or video')).toBeDefined();
+    expect(byLabel(tree, 'Add audio file')).toBeUndefined();
+
+    Platform.OS = original;
+  });
+
+  it('should pick an existing audio file and warn honestly that it only leaves iOS Messages', async () => {
+    mockDocumentResult = {
+      canceled: false,
+      assets: [{ uri: 'file:///cache/Memo.m4a', name: 'Memo.m4a', mimeType: 'audio/x-m4a', size: 900 * 1024 }],
+    };
+    mockPrepared = {
+      uri: 'file:///docs/attachment-1.m4a',
+      mimeType: 'audio/mp4',
+      filename: 'Memo.m4a',
+      kind: 'audio',
+      size: 900 * 1024,
+    };
+
+    const tree = render();
+    await act(async () => {
+      await byLabel(tree, 'Add audio file')!.props.onPress();
+    });
+
+    const preview = byLabel(tree, 'Audio attachment');
+    const rendered = text(tree);
+
+    expect(mockGetDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'audio/*', copyToCacheDirectory: true }),
+    );
+    expect(preview).toBeDefined();
+    expect(rendered).toContain('Audio only sends from iOS Messages');
+    expect(rendered).toContain('WhatsApp, Android, and desktop drop it');
+  });
+
+  it('should hand the audio file to the SMS composer on send', async () => {
+    mockDocumentResult = {
+      canceled: false,
+      assets: [{ uri: 'file:///cache/Memo.m4a', name: 'Memo.m4a', mimeType: 'audio/x-m4a', size: 900 * 1024 }],
+    };
+    mockPrepared = {
+      uri: 'file:///docs/attachment-1.m4a',
+      mimeType: 'audio/mp4',
+      filename: 'Memo.m4a',
+      kind: 'audio',
+      size: 900 * 1024,
+    };
+
+    const tree = render();
+    await act(async () => {
+      await byLabel(tree, 'Add audio file')!.props.onPress();
+    });
+    act(() => {
+      messageInput(tree).props.onChangeText('Have a listen.');
+    });
+    await act(async () => {
+      byLabel(tree, 'Preview message')!.props.onPress();
+    });
+
+    expect(mockSendSMS).toHaveBeenCalledWith(['5551234567'], 'Have a listen.', {
+      attachments: [
+        { uri: 'file:///docs/attachment-1.m4a', mimeType: 'audio/mp4', filename: 'Memo.m4a' },
+      ],
+    });
+  });
+});
+
+describe('MessagePerson WhatsApp attachment caveat', () => {
+  beforeEach(() => {
+    mockParams = { id: 'p1' };
+    mockPerson = person;
+    mockContactPoints = [];
+    mockLibraryResult = { canceled: true };
+    mockDocumentResult = { canceled: true };
+    mockPrepared = { uri: 'file:///prepared.jpg', mimeType: 'image/jpeg', filename: 'photo.jpg', kind: 'image' };
+    jest.clearAllMocks();
+  });
+
+  it('should replace the delivery note with a "won\'t ride along" caveat when WhatsApp is chosen', async () => {
+    const tree = render();
+    await attach(tree, { uri: 'file:///cache/pic.jpg', mimeType: 'image/jpeg', fileName: 'pic.jpg', type: 'image' }, {
+      uri: 'file:///docs/attachment-1.jpg',
+      mimeType: 'image/jpeg',
+      filename: 'pic.jpg',
+      kind: 'image',
+    });
+
+    act(() => {
+      byLabel(tree, 'Send by WhatsApp')!.props.onPress();
+    });
+
+    const rendered = text(tree);
+
+    expect(rendered).toContain("WhatsApp sends your message only");
+    expect(rendered).toContain("won't ride along");
+    expect(rendered).not.toContain('Each text carries the photo.');
   });
 });
