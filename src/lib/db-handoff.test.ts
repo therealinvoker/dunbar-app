@@ -154,7 +154,9 @@ describe('db-handoff (phone-side full-DB snapshot)', () => {
 
     const query = new URLSearchParams(link.split('?')[1]);
 
-    expect(link.startsWith('dunbar://import?')).toBe(true);
+    // Now an https universal link (was dunbar://import) so a no-app scan degrades gracefully; the
+    // query contract (host/port/token/mode) is unchanged.
+    expect(link.startsWith('https://thedunbar.app/import?')).toBe(true);
     expect(query.get('host')).toBe('192.168.1.5');
     expect(query.get('port')).toBe('8080');
     expect(query.get('token')).toBe('tok-123');

@@ -1,5 +1,6 @@
 import { getShareExtensionKey } from 'expo-share-intent';
 
+import { parseImportUniversalLink } from '@/lib/full-db-wire';
 import { parseFriendUpdateToken } from '@/lib/info-request';
 import { parseCircleInviteToken } from '@/lib/shared-circles/invite-link';
 
@@ -56,6 +57,15 @@ export function redirectSystemPath({ path }: { path: string; initial: boolean })
     const circleInviteToken = parseCircleInviteToken(path);
     if (circleInviteToken) {
       return `/circle-invite/${circleInviteToken}`;
+    }
+    // Device pairing / sync / full-DB handoff: the desktop (and phone) now show an
+    // `https://thedunbar.app/import?…` UNIVERSAL LINK so a no-app scan degrades gracefully. Normalise
+    // it — and the legacy `dunbar://import?…` custom scheme — to the bare `/import?…` path so the
+    // import screen matches and reads host/port/token/mode from the (unchanged) query. Returns null
+    // for non-import links, which then pass straight through.
+    const importPath = parseImportUniversalLink(path);
+    if (importPath) {
+      return importPath;
     }
     return path;
   } catch {

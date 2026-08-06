@@ -331,6 +331,7 @@ export function CirclesBoard({
   onDelete,
   onOpenRhythm,
   onMessageCircle,
+  onMessageShared,
   onShare,
   sharedByCircle,
   sharedRosters,
@@ -1705,6 +1706,18 @@ export function CirclesBoard({
                       displayName,
                     )
                   : [];
+                // A SHARED column's "Message all" targets the POOLED roster (the
+                // shared group of friends), not the local circle's `people`. Show
+                // it whenever the pool has any contributions (use the RAW roster
+                // length, not the de-duped `pooled` above, since a contribution
+                // that matches a personal card is still part of the pool and the
+                // composer de-dupes on its own). Falls back to the personal
+                // "Message all" when the column isn't shared / the pool is empty.
+                const sharedRosterCount = columnShared
+                  ? (sharedRosters?.[columnShared.sharedCircleId]?.length ?? 0)
+                  : 0;
+                const canMessageShared =
+                  !!columnShared && !!onMessageShared && sharedRosterCount > 0;
                 const isOver = overKey === key;
                 const droppable = dragFrom ? canDrop(dragFrom, key) : false;
                 // Mirror the native header rule: the intake ("New Friends") inbox
@@ -1817,14 +1830,62 @@ export function CirclesBoard({
                           style={{ width: 10, height: 10, borderRadius: 5, background: color }}
                         />
                         <span style={{ fontSize: 14, fontWeight: 700, color }}>{label}</span>
+                        {/* Shared-circle pill — inline at the far right of Row 1, just
+                            BEFORE the kebab. Reads simply "Shared" (the fuller
+                            "shared with whom" copy stays in the tooltip + a11y label).
+                            Tapping opens the pooled detail view. Only for THIS local
+                            circle when it's shared; never for the intake inbox. Its
+                            marginLeft:auto pins the pill + kebab together on the right. */}
+                        {!isIntake && columnShared ? (
+                          (() => {
+                            const shared = columnShared;
+                            const detail = sharedWithText(shared.withNames);
+                            const a11y = sharedIndicatorLabel(label, shared.withNames);
+                            const interactive = !!onOpenSharedCircle;
+                            return (
+                              <button
+                                type="button"
+                                aria-label={a11y}
+                                title={detail}
+                                disabled={!interactive}
+                                onMouseDown={preventPointerFocus}
+                                onClick={
+                                  interactive
+                                    ? () => onOpenSharedCircle(shared.sharedCircleId)
+                                    : undefined
+                                }
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                  marginLeft: 'auto',
+                                  padding: '2px 8px',
+                                  borderRadius: 999,
+                                  border: `1px solid ${color}`,
+                                  background: 'transparent',
+                                  color,
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  cursor: interactive ? 'pointer' : 'default',
+                                }}>
+                                <span
+                                  aria-hidden="true"
+                                  style={{ width: 6, height: 6, borderRadius: 3, background: color }}
+                                />
+                                <span>Shared</span>
+                              </button>
+                            );
+                          })()
+                        ) : null}
                         {!isIntake ? (
                           <CircleHeaderMenu
                             colors={c}
                             label={label}
                             canSplit={grouped}
-                            // The kebab is the only trailing control in Row 1, so it
-                            // always pins to the far right (marginLeft: auto).
-                            pushRight
+                            // The kebab pins to the far right. When a shared pill
+                            // precedes it, the pill already carries marginLeft:auto,
+                            // so the kebab sits inline beside it (no extra push).
+                            pushRight={!columnShared}
                             onRename={() => setRenameTarget({ key, label })}
                             onOpenRhythm={() => onOpenRhythm(key)}
                             onSplit={() => handleSplitColumn(key)}
@@ -1835,60 +1896,6 @@ export function CirclesBoard({
                           />
                         ) : null}
                       </div>
-                      {/* Shared-circle indicator — shown only when THIS local circle
-                          has been shared into a pooled shared circle. Names the other
-                          member(s) so the user can see at a glance that the column is
-                          shared and WITH WHOM. Tapping opens the pooled detail view.
-                          Never rendered for the intake inbox or unshared circles. */}
-                      {!isIntake && sharedByCircle?.[key] ? (
-                        (() => {
-                          const shared = sharedByCircle[key];
-                          const text = sharedWithText(shared.withNames);
-                          const a11y = sharedIndicatorLabel(label, shared.withNames);
-                          const interactive = !!onOpenSharedCircle;
-                          return (
-                            <button
-                              type="button"
-                              aria-label={a11y}
-                              title={text}
-                              disabled={!interactive}
-                              onMouseDown={preventPointerFocus}
-                              onClick={
-                                interactive
-                                  ? () => onOpenSharedCircle(shared.sharedCircleId)
-                                  : undefined
-                              }
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 5,
-                                alignSelf: 'flex-start',
-                                maxWidth: '100%',
-                                padding: '2px 8px',
-                                borderRadius: 999,
-                                border: `1px solid ${color}`,
-                                background: 'transparent',
-                                color,
-                                fontSize: 11,
-                                fontWeight: 700,
-                                cursor: interactive ? 'pointer' : 'default',
-                              }}>
-                              <span
-                                aria-hidden="true"
-                                style={{ width: 6, height: 6, borderRadius: 3, background: color }}
-                              />
-                              <span
-                                style={{
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                }}>
-                                {text}
-                              </span>
-                            </button>
-                          );
-                        })()
-                      ) : null}
                       {/* Row 2 — reach-out RHYTHM + "Message all", BELOW the name.
                           Real circles only (the intake inbox has neither). Same
                           handlers/props as before; only their placement moved. */}
@@ -1915,7 +1922,19 @@ export function CirclesBoard({
                               'No Rhythm'
                             )}
                           </button>
-                          {total > 0 ? (
+                          {canMessageShared ? (
+                            <button
+                              type="button"
+                              className="dbc-hdrlink"
+                              aria-label={`Message everyone in ${label}`}
+                              onMouseDown={preventPointerFocus}
+                              onClick={() =>
+                                onMessageShared!(columnShared!.sharedCircleId, label)
+                              }
+                              style={{ ...quietHeaderButtonStyle(c), marginLeft: 'auto' }}>
+                              Message all
+                            </button>
+                          ) : total > 0 ? (
                             <button
                               type="button"
                               className="dbc-hdrlink"

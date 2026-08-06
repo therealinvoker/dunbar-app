@@ -112,6 +112,16 @@ export type CirclesBoardProps = {
    */
   onMessageCircle: (key: CircleKey) => void;
   /**
+   * Open the "Message all" broadcast composer for a SHARED circle — the SAME
+   * `/message-circle` route, scoped by a `shared` param (the shared-circle id)
+   * that resolves the POOLED roster (every member's contributions, yours AND
+   * peers') as ad-hoc recipients, plus a `label` for the header. Distinct from
+   * `onMessageCircle` (which messages the local circle's `people`): a shared
+   * column messages the pool. Absent → the shared column falls back to the
+   * personal "Message all" when it has local members.
+   */
+  onMessageShared?: (sharedCircleId: string, label: string) => void;
+  /**
    * Open the SHARE-CIRCLE flow for a circle — creates or manages a shared,
    * pooled circle from this local circle (opens the `/share-circle` panel).
    * OPTIONAL + config-gated: the shared-circles feature is dormant until the

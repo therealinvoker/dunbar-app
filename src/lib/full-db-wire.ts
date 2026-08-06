@@ -12,6 +12,20 @@
 export const FULL_DB_PATH = '/db.sqlite';
 
 /**
+ * The UNIVERSAL-LINK base for the QR/deep-link a device shows for a handoff (pairing/sync + full-DB).
+ *
+ * We emit an `https://thedunbar.app/import?…` universal link rather than the old `dunbar://import?…`
+ * custom scheme so a scan with the phone's Camera degrades gracefully: iOS opens the Dunbar app
+ * DIRECTLY when it's installed (via the site's AASA, see dunbar-website), or falls back to Safari →
+ * the `/import` landing page → the App Store when it isn't — instead of the dead-end "no app can open
+ * this link" error the custom scheme produced. The query params (host/port/token/mode/hosts) are
+ * IDENTICAL to the old form, and {@link parseImportUniversalLink} + the app's `/import` route still
+ * accept the legacy `dunbar://import?…` link for older desktops/phones. Kept byte-for-byte in sync
+ * with dunbar-desktop's `lib/dbServe.js` (`IMPORT_UNIVERSAL_LINK`).
+ */
+export const IMPORT_UNIVERSAL_LINK = 'https://thedunbar.app/import';
+
+/**
  * Small, dedicated endpoint the phone server exposes ALONGSIDE `/db.sqlite`, serving ONLY the
  * `suppressed_identities` list as JSON (kept in sync with dunbar-desktop's dbSync). Lets the desktop
  * pull the phone's "permanently deleted" list WITHOUT mirroring the whole database, so desktop
@@ -205,19 +219,24 @@ export function buildFullDbUrl(params: { host: string; port: number | string; to
 
 /**
  * Build the QR/deep-link the phone shows for a full-DB handoff. Reuses the existing
- * `dunbar://import?host&port&token` contract and adds `mode=fulldb` so the peer knows to pull the
- * whole database from `/db.sqlite` instead of importing a message CSV.
+ * `…/import?host&port&token` contract and adds `mode=fulldb` so the peer knows to pull the whole
+ * database from `/db.sqlite` instead of importing a message CSV. Emitted as the
+ * {@link IMPORT_UNIVERSAL_LINK} universal link so a no-app scan degrades gracefully (see that
+ * constant); the query is unchanged, so an older peer parsing the legacy `dunbar://import?…` form
+ * still works via {@link parseImportUniversalLink}.
  */
 export function buildFullDbDeepLink(params: { host: string; port: number | string; token: string }): string {
   const { host, port, token } = params;
   const q = new URLSearchParams({ host, port: String(port), token, mode: 'fulldb' });
-  return `dunbar://import?${q.toString()}`;
+  return `${IMPORT_UNIVERSAL_LINK}?${q.toString()}`;
 }
 
 /**
- * Build the QR/deep-link for the non-destructive "Sync devices" union. Same `dunbar://import?…`
- * contract with `mode=syncdevices`, so the peer's `/import` route pulls the JSON snapshot from
+ * Build the QR/deep-link for the non-destructive "Sync devices" union. Same `…/import?…` contract
+ * with `mode=syncdevices`, so the peer's `/import` route pulls the JSON snapshot from
  * {@link SYNC_SNAPSHOT_PATH} and runs the union merge instead of a destructive full-DB overwrite.
+ * Emitted as the {@link IMPORT_UNIVERSAL_LINK} universal link (see that constant) so scanning with
+ * the Camera opens the app when installed or the App Store fallback when not.
  */
 export function buildSyncDevicesDeepLink(params: {
   host: string;
@@ -228,7 +247,39 @@ export function buildSyncDevicesDeepLink(params: {
   const { host, port, token, hosts } = params;
   const q = new URLSearchParams({ host, port: String(port), token, mode: 'syncdevices' });
   if (Array.isArray(hosts) && hosts.length > 0) q.set('hosts', hosts.join(','));
-  return `dunbar://import?${q.toString()}`;
+  return `${IMPORT_UNIVERSAL_LINK}?${q.toString()}`;
+}
+
+/**
+ * PURE: normalise an incoming `/import` deep-link / universal link into the bare in-app path
+ * (`/import?<query>`) Expo Router matches, or `null` when the path is NOT an import link.
+ *
+ * Accepts every shape the pairing/sync + full-DB QR can arrive as, so both the new and legacy forms
+ * route IDENTICALLY through the `/import` screen (which reads host/port/token/mode/hosts from the
+ * query):
+ *  - universal link:  `https://thedunbar.app/import?host=…&port=…&token=…&mode=syncdevices`
+ *  - custom scheme:   `dunbar://import?…`, `dunbarapp://import?…`  (BACKWARD COMPAT — older desktops)
+ *  - bare in-app:     `/import?…`
+ *
+ * The query string is preserved verbatim (params unchanged); only the scheme + host are stripped. A
+ * path whose final segment isn't `import` (and any deeper path) returns `null`, so `+native-intent`
+ * can route a real import link without mis-catching unrelated deep links. Mirrors the precedent set by
+ * `parseFriendUpdateToken` / `parseCircleInviteToken`.
+ */
+export function parseImportUniversalLink(path: string): string | null {
+  if (typeof path !== 'string' || !path) return null;
+  const withoutScheme = path.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
+  const [beforeHash] = withoutScheme.split('#');
+  const qIndex = beforeHash.indexOf('?');
+  const pathPart = qIndex === -1 ? beforeHash : beforeHash.slice(0, qIndex);
+  const queryPart = qIndex === -1 ? '' : beforeHash.slice(qIndex + 1);
+  const segments = pathPart.split('/').filter(Boolean);
+  // Real import links are either `[import]` (custom-scheme / bare) or `[host, import]` (universal),
+  // so require `import` to be the last segment of an at-most-two-segment path — this rejects unrelated
+  // links (e.g. `.../friend-update/import`) that merely happen to end in the word.
+  if (segments.length === 0 || segments.length > 2) return null;
+  if (segments[segments.length - 1] !== 'import') return null;
+  return queryPart ? `/import?${queryPart}` : '/import';
 }
 
 /** Build the LAN URL a peer fetches the JSON sync snapshot from. */

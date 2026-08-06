@@ -71,6 +71,52 @@ export function personalize(template: string, name: string): string {
   return template.replace(/\{firstname\}/gi, firstNameOf(name));
 }
 
+/**
+ * PURE: a light contact-match key for de-dupe — the lowercased name plus the
+ * last 10 phone digits, or the lowercased email. Phone formatting differences
+ * (spaces, +1, dashes) collapse to the same key. Mirrors the pooled board's
+ * `contactMatchKeys` so "who is one person" is judged the same everywhere.
+ */
+function recipientMatchKeys(recipient: BroadcastRecipient): string[] {
+  const n = recipient.name.trim().toLowerCase();
+  const keys: string[] = [];
+  if (recipient.phone) {
+    const digits = recipient.phone.replace(/\D/g, '');
+    if (digits) keys.push(`${n}|p:${digits.slice(-10)}`);
+  }
+  if (recipient.email) {
+    const e = recipient.email.trim().toLowerCase();
+    if (e) keys.push(`${n}|e:${e}`);
+  }
+  return keys;
+}
+
+/**
+ * PURE: collapse recipients that resolve to the SAME contact, keeping the FIRST
+ * occurrence. A SHARED circle pools everyone's contributions, so the same friend
+ * can appear more than once (you AND a peer both contributed them); this messages
+ * them a single time. Two recipients match when they share a name + last-10 phone
+ * digits, or a name + email (case-insensitive; phone formatting ignored).
+ * Recipients with no usable handle can never collide, so they're always kept —
+ * the reach summary still counts them as skipped, exactly like a personal-circle
+ * member with no contact info.
+ */
+export function dedupeRecipients<T extends BroadcastRecipient>(recipients: readonly T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const recipient of recipients) {
+    const keys = recipientMatchKeys(recipient);
+    if (keys.length === 0) {
+      out.push(recipient);
+      continue;
+    }
+    if (keys.some((k) => seen.has(k))) continue;
+    for (const k of keys) seen.add(k);
+    out.push(recipient);
+  }
+  return out;
+}
+
 /** Per-mode tally of who is reachable, for the live recipient summary. */
 export type ReachSummary = {
   /** members who will get a text in this mode */

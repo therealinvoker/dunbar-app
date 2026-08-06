@@ -161,6 +161,30 @@ describe('SharedCircleView', () => {
     });
   });
 
+  it('should broadcast to the pool via the shared-scoped composer when Message all is tapped', async () => {
+    const tree = await render();
+
+    await act(async () => {
+      byA11yLabel(tree, 'Message everyone in this circle').props.onPress();
+    });
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/message-circle',
+      params: { shared: 'c1', label: 'Book club' },
+    });
+  });
+
+  it('should hide Message all when nothing is pooled yet', async () => {
+    mockListContributions.mockResolvedValue([]);
+
+    const tree = await render();
+
+    const messageAll = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Message everyone in this circle',
+    );
+    expect(messageAll).toHaveLength(0);
+  });
+
   it('should clarify that members are participants, distinct from pooled contacts', async () => {
     const tree = await render();
 

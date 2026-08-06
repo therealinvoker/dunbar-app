@@ -97,9 +97,14 @@ function circleSummary(stats: MergeStats): string {
 }
 
 /**
- * Deep-link target for `dunbar://import?host=…&port=…&token=…` (expo-router
- * auto-registers it as `/import`). Fetches the CSV the Mac helper is serving on
- * the LAN and imports it; all heavy lifting lives in `messages-handoff.ts`.
+ * Deep-link target for the handoff QR/link `…/import?host=…&port=…&token=…&mode=…`
+ * (expo-router auto-registers it as `/import`). The pairing/sync + full-DB QR now
+ * encodes the `https://thedunbar.app/import?…` UNIVERSAL LINK (so a no-app scan
+ * degrades gracefully to the App Store); `+native-intent` normalises both that and
+ * the legacy `dunbar://import?…` custom scheme to this route with the SAME params.
+ * Fetches the CSV the Mac helper is serving on the LAN and imports it (or, per
+ * `mode`, pulls the full DB / runs the sync-devices union); all heavy lifting lives
+ * in `messages-handoff.ts` / `db-handoff.ts`.
  */
 export default function ImportFromMac() {
   const styles = useThemedStyles(makeStyles);

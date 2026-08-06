@@ -281,6 +281,53 @@ describe('CirclesBoard (web) — synced contact photos', () => {
       (Platform as { OS: string }).OS = originalOS;
     }
   });
+
+  // Root-cause regression for the "Ambrosia Vertesi" / "Azim Jamal" report: the
+  // person's OWN row holds a valid inline `data:` photo with an empty thumbnail,
+  // while a photoless SAME-IDENTITY duplicate (e.g. a hidden `cal_…` calendar
+  // shadow that surfaces into another ring) sits alongside them in the graph.
+  // The personal card must resolve the face from the person's own row and must
+  // never be shadowed down to the blank twin — and that has to hold even though
+  // these rows were recently CONTACTED (`hasRealContact`) and recently UPDATED
+  // (`recentlyUpdated`), the two traits that distinguished the reported rows
+  // from the acquaintances that always rendered. Pinned to web so the loadable
+  // `data:` source is exercised exactly as the desktop board sees it.
+  it('should keep the real photo when a photoless same-identity duplicate is present', () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = 'web';
+    try {
+      const props = makeProps({
+        byCircle: {
+          new: [],
+          inner: [
+            makePerson('ambrosia-real', 'Ambrosia Vertesi', 'inner', {
+              photoUri: THUMB,
+              photoFullUri: THUMB,
+              hasRealContact: true,
+              recentlyUpdated: true,
+            } as Partial<Person>),
+          ],
+          close: [],
+          // The photoless twin must not lend its blank face to the real card.
+          network: [
+            makePerson('ambrosia-shadow', 'Ambrosia Vertesi', 'network', { photoUri: undefined }),
+          ],
+        },
+        counts: { new: 0, inner: 1, close: 0, network: 1 },
+      });
+
+      const tree = renderWeb(props);
+
+      const images = imagesIn(tree);
+
+      // Exactly one face renders — the real row's data: photo. The photoless
+      // duplicate contributes no <img>, and never suppresses the good one.
+      expect(images).toHaveLength(1);
+      expect(images[0].props.src).toBe(THUMB);
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
 });
 
 describe('CirclesBoard (web)', () => {
@@ -2724,6 +2771,20 @@ describe('CirclesBoard shared-circle indicator', () => {
     expect(badge.length).toBeGreaterThan(0);
   });
 
+  it('should render the pill label as just "Shared" while keeping the descriptive a11y label', () => {
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { inner: { sharedCircleId: 'sc-1', withNames: [] } },
+      }),
+    );
+
+    // Visible copy is trimmed to a single "Shared" — no "· waiting …" suffix.
+    expect(byText(tree, 'Shared').length).toBeGreaterThan(0);
+    expect(byText(tree, 'Shared · waiting for others to join')).toHaveLength(0);
+    // …but the accessible label still conveys the full shared-with context.
+    expect(byAria(tree, sharedIndicatorLabel('Inner', [])).length).toBeGreaterThan(0);
+  });
+
   it('should open the pooled detail view when the indicator is tapped', () => {
     const onOpenSharedCircle = jest.fn();
     const tree = renderWeb(
@@ -2902,6 +2963,59 @@ describe('CirclesBoard (web) — pooled shared-circle roster in the column', () 
     );
 
     expect(pooledCard.length).toBeGreaterThan(0);
+  });
+
+  it('should message the POOLED roster (onMessageShared), not the local circle, from a shared column’s Message all', () => {
+    const onMessageShared = jest.fn();
+    const onMessageCircle = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onMessageShared,
+        onMessageCircle,
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [makePooled('sc-1:peer:z', 'Vera Rubin', { localContribId: 'z', phone: '5551112222', mine: false })],
+        },
+      }),
+    );
+
+    const closeSection = byAria(tree, 'Close circle')[0];
+    const messageAll = closeSection.find(
+      (n) => n.props?.['aria-label'] === 'Message everyone in Close',
+    );
+
+    act(() => {
+      messageAll.props.onClick();
+    });
+
+    expect(onMessageShared).toHaveBeenCalledWith('sc-1', 'Close');
+    expect(onMessageCircle).not.toHaveBeenCalled();
+  });
+
+  it('should fall back to the personal Message all (onMessageCircle) when a shared column’s pool is empty', () => {
+    const onMessageShared = jest.fn();
+    const onMessageCircle = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onMessageShared,
+        onMessageCircle,
+        // Shared, but nothing pooled yet — `close` still has a personal member.
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: { 'sc-1': [] },
+      }),
+    );
+
+    const closeSection = byAria(tree, 'Close circle')[0];
+    const messageAll = closeSection.find(
+      (n) => n.props?.['aria-label'] === 'Message everyone in Close',
+    );
+
+    act(() => {
+      messageAll.props.onClick();
+    });
+
+    expect(onMessageCircle).toHaveBeenCalledWith('close');
+    expect(onMessageShared).not.toHaveBeenCalled();
   });
 
   it('should de-dupe a pooled contribution that is already a personal member of the same column', () => {

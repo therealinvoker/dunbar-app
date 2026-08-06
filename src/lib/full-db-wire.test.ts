@@ -9,6 +9,9 @@ import {
   buildHttpResponseHead,
   buildPushRequestHead,
   buildSyncDevicesDeepLink,
+  buildFullDbDeepLink,
+  parseImportUniversalLink,
+  IMPORT_UNIVERSAL_LINK,
   buildSyncDigestUrl,
   buildSyncSnapshotUrl,
   byteLengthUtf8,
@@ -266,10 +269,23 @@ describe('full-db-wire — sync-converge coords', () => {
 });
 
 describe('full-db-wire — sync-devices deep link + snapshot URL', () => {
-  it('should build a dunbar://import link with mode=syncdevices', () => {
+  it('should build an https://thedunbar.app/import universal link with mode=syncdevices', () => {
     const link = buildSyncDevicesDeepLink({ host: '10.0.0.2', port: 5051, token: 'tok' });
 
-    expect(link).toBe('dunbar://import?host=10.0.0.2&port=5051&token=tok&mode=syncdevices');
+    // Universal link (not the legacy dunbar:// scheme) so a no-app scan degrades gracefully.
+    expect(link).toBe('https://thedunbar.app/import?host=10.0.0.2&port=5051&token=tok&mode=syncdevices');
+  });
+
+  it('should build the full-DB link on the same universal-link contract with mode=fulldb', () => {
+    const link = buildFullDbDeepLink({ host: '192.168.1.5', port: 8080, token: 'tok-123' });
+    const q = new URLSearchParams(link.split('?')[1]);
+
+    expect(link.startsWith(`${IMPORT_UNIVERSAL_LINK}?`)).toBe(true);
+    expect(link.startsWith('https://thedunbar.app/import?')).toBe(true);
+    expect(q.get('mode')).toBe('fulldb');
+    expect(q.get('host')).toBe('192.168.1.5');
+    expect(q.get('port')).toBe('8080');
+    expect(q.get('token')).toBe('tok-123');
   });
 
   it('should append a hosts= candidate list when provided (host kept for back-compat)', () => {
@@ -281,6 +297,7 @@ describe('full-db-wire — sync-devices deep link + snapshot URL', () => {
     });
     const q = new URLSearchParams(link.split('?')[1]);
 
+    expect(link.startsWith('https://thedunbar.app/import?')).toBe(true);
     expect(q.get('host')).toBe('192.168.1.9');
     expect(q.get('hosts')).toBe('192.168.1.9,10.0.0.5');
   });
@@ -289,6 +306,48 @@ describe('full-db-wire — sync-devices deep link + snapshot URL', () => {
     const url = buildSyncSnapshotUrl({ host: '10.0.0.2', port: 5051, token: 'a/b' });
 
     expect(url).toBe(`http://10.0.0.2:5051${SYNC_SNAPSHOT_PATH}?token=a%2Fb`);
+  });
+});
+
+describe('full-db-wire — import link normalisation (universal + legacy custom scheme)', () => {
+  it('should normalise the https universal link to the bare /import path, query preserved', () => {
+    const link = 'https://thedunbar.app/import?host=10.0.0.2&port=5051&token=tok&mode=syncdevices';
+
+    expect(parseImportUniversalLink(link)).toBe(
+      '/import?host=10.0.0.2&port=5051&token=tok&mode=syncdevices',
+    );
+  });
+
+  it('should STILL accept the legacy dunbar://import custom scheme identically (back-compat)', () => {
+    // An older desktop/phone emits the custom scheme; it must parse to the exact same in-app path so
+    // both forms drive the import screen with the same params.
+    const legacy = parseImportUniversalLink('dunbar://import?host=10.0.0.2&port=5051&token=tok&mode=fulldb');
+    const legacyAlt = parseImportUniversalLink('dunbarapp://import?host=10.0.0.2&port=5051&token=tok&mode=fulldb');
+
+    expect(legacy).toBe('/import?host=10.0.0.2&port=5051&token=tok&mode=fulldb');
+    expect(legacyAlt).toBe('/import?host=10.0.0.2&port=5051&token=tok&mode=fulldb');
+  });
+
+  it('should carry the hosts= candidate list through unchanged', () => {
+    const link = 'https://thedunbar.app/import?host=192.168.1.9&port=5051&token=tok&mode=syncdevices&hosts=192.168.1.9,10.0.0.5';
+
+    expect(parseImportUniversalLink(link)).toBe(
+      '/import?host=192.168.1.9&port=5051&token=tok&mode=syncdevices&hosts=192.168.1.9,10.0.0.5',
+    );
+  });
+
+  it('should accept a bare /import path and a query-less import link', () => {
+    expect(parseImportUniversalLink('/import?token=t')).toBe('/import?token=t');
+    expect(parseImportUniversalLink('https://thedunbar.app/import')).toBe('/import');
+  });
+
+  it('should return null for non-import links so they pass straight through', () => {
+    expect(parseImportUniversalLink('https://thedunbar.app/friend-update/abc')).toBeNull();
+    expect(parseImportUniversalLink('dunbarapp://person/42')).toBeNull();
+    expect(parseImportUniversalLink('https://thedunbar.app/circle-invite/tok?x=1')).toBeNull();
+    // A deeper path merely ending in the word must not match.
+    expect(parseImportUniversalLink('https://thedunbar.app/foo/import')).toBeNull();
+    expect(parseImportUniversalLink('')).toBeNull();
   });
 });
 

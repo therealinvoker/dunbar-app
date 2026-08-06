@@ -28,6 +28,7 @@ import { bumpVersion } from '@/data/store';
 import type { Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useGroupCircles } from '@/hooks/use-group-circles';
+import { useSharedCircleRosters } from '@/hooks/use-shared-circle-rosters';
 import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
@@ -44,6 +45,7 @@ import {
 import { SMS_ATTACHMENTS_SUPPORTED, smsResultCountsAsSent } from '@/lib/composer-result';
 import {
   describeReach,
+  dedupeRecipients,
   FIRST_NAME_TOKEN,
   personalize,
   resolveChannel,
@@ -51,6 +53,7 @@ import {
   summarizeReach,
 } from '@/lib/broadcast';
 import { buildInviteUrl, inviteMessage } from '@/lib/invite';
+import { buildPooledDisplayPerson, isPooledCardId } from '@/lib/shared-circles/pooled-display';
 import { firstParam } from '@/lib/share-intent';
 
 /** The three send modes, in segmented-control order. */
@@ -80,6 +83,8 @@ export default function MessageCircle() {
   const params = useLocalSearchParams<{
     circle?: string;
     group?: string;
+    shared?: string;
+    label?: string;
     body?: string;
     imageUri?: string;
   }>();
@@ -97,20 +102,52 @@ export default function MessageCircle() {
   const groupKey = firstParam(params.group);
   const groupColumns = useGroupCircles(people, !!groupKey);
   const group = groupKey ? groupColumns.find((g) => g.key === groupKey) : undefined;
+  // SHARED-circle broadcast: when opened from a shared circle's "Message all",
+  // the `shared` param carries the shared-circle id and `label` its display name.
+  // Its recipients are the POOLED roster (every member's live contributions —
+  // yours AND peers'), not local `people`, so resolve them via the same
+  // db-guarded roster hook the board uses. Inert (empty map, no async) when no
+  // shared id is present or there's no database.
+  const sharedKey = firstParam(params.shared);
+  const sharedLabel = firstParam(params.label);
+  const sharedRosters = useSharedCircleRosters(sharedKey ? [sharedKey] : []);
   // Fall back to the unsorted Network group if an unknown key ever arrives.
   const circleKey: CircleKey = circles.some((cir) => cir.key === params.circle)
     ? (params.circle as CircleKey)
     : 'network';
   const circleMeta = circles.find((cir) => cir.key === circleKey) ?? { label: 'Network' };
-  const meta = groupKey ? { label: group?.label ?? 'Group' } : circleMeta;
+  const meta = sharedKey
+    ? { label: sharedLabel ?? 'Shared circle' }
+    : groupKey
+      ? { label: group?.label ?? 'Group' }
+      : circleMeta;
 
-  // Members of just this circle/group (hidden people are already filtered by
-  // usePeople; group members are resolved against the same people array). When a
-  // group is requested we NEVER fall back to a closeness bucket — an unresolved /
-  // unknown group id simply yields an empty roster, not the Network default.
+  // Ad-hoc recipients built from a shared circle's pooled contributions: each
+  // carries a name + phone/email (no local `Person`), turned into a synthetic
+  // read-only Person so it flows through the SAME send loop as a real member.
+  // De-duped so a contact two members both contributed is messaged once; a
+  // no-handle contribution is kept and simply falls into the "skipped" tally.
+  const sharedMembers = useMemo(() => {
+    if (!sharedKey) return [];
+    const roster = sharedRosters[sharedKey] ?? [];
+    return dedupeRecipients(
+      roster.map((contribution) => buildPooledDisplayPerson(contribution, circleKey)),
+    );
+  }, [sharedKey, sharedRosters, circleKey]);
+
+  // Members of just this circle/group/shared pool (hidden people are already
+  // filtered by usePeople; group members are resolved against the same people
+  // array). When a group or shared circle is requested we NEVER fall back to a
+  // closeness bucket — an unresolved id simply yields an empty roster, not the
+  // Network default.
   const members = useMemo(
-    () => (groupKey ? (group?.members ?? []) : people.filter((p) => p.circle === circleKey)),
-    [groupKey, group, people, circleKey],
+    () =>
+      sharedKey
+        ? sharedMembers
+        : groupKey
+          ? (group?.members ?? [])
+          : people.filter((p) => p.circle === circleKey),
+    [sharedKey, sharedMembers, groupKey, group, people, circleKey],
   );
 
   const [mode, setMode] = useState<SendMode>('text');
@@ -240,7 +277,10 @@ export default function MessageCircle() {
         // iOS: only a real Send logs; Android: the composer can't report an
         // outcome, so returning from it is presumed sent (see composer-result.ts).
         if (smsResultCountsAsSent(smsResult)) {
-          await addTouchpoint(person.id, 'text');
+          // Pooled shared-circle recipients are ad-hoc (a synthetic id, often a
+          // peer's contact with no local person) — there's nothing local to log
+          // a touchpoint against, so only real members record one.
+          if (!isPooledCardId(person.id)) await addTouchpoint(person.id, 'text');
           textSent += 1;
         }
       } else {
@@ -260,7 +300,8 @@ export default function MessageCircle() {
           attachments: media ? [media.uri] : undefined,
         });
         if (result && emailOutcomeCountsAsSent(result.outcome)) {
-          await addTouchpoint(person.id, 'email');
+          // See the SMS branch: skip the touchpoint for ad-hoc pooled recipients.
+          if (!isPooledCardId(person.id)) await addTouchpoint(person.id, 'email');
           emailSent += 1;
         } else if (!result || result.outcome === 'unavailable') {
           skipped += 1;

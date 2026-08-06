@@ -1705,6 +1705,12 @@ export default function Circles() {
           onMessageCircle={(key) =>
             router.push({ pathname: '/message-circle', params: { circle: key } })
           }
+          // "Message all" for a SHARED column opens the SAME composer scoped by
+          // the `shared` param, which resolves the pooled roster (yours + peers')
+          // as ad-hoc recipients; `label` names the header.
+          onMessageShared={(sharedCircleId, label) =>
+            router.push({ pathname: '/message-circle', params: { shared: sharedCircleId, label } })
+          }
           // Share-circle entry point — the SHARED (pooled) circles feature.
           // Passed ONLY when the relay is configured, so the header kebab's
           // "Share circle" item stays hidden until the feature is live.

@@ -423,6 +423,25 @@ export default function SharedCircleView() {
               <Body style={styles.addBtnText}>+ Add your contacts</Body>
             </Pressable>
 
+            {/* "Message all" broadcasts to the POOLED contacts (everyone's
+                contributions, yours AND peers') via the shared-scoped composer —
+                the same one the desktop board's shared column opens. Only shown
+                when there's something pooled to reach. */}
+            {data.contributions.length > 0 ? (
+              <Pressable
+                onPress={() =>
+                  router.push({
+                    pathname: '/message-circle',
+                    params: { shared: id ?? '', label: data.circle?.name ?? '' },
+                  })
+                }
+                accessibilityRole="button"
+                accessibilityLabel="Message everyone in this circle"
+                style={styles.messageAllBtn}>
+                <Body style={styles.messageAllText}>Message all</Body>
+              </Pressable>
+            ) : null}
+
             {data.contributions.length === 0 ? (
               <Muted style={styles.hint}>
                 Nothing pooled yet. Contributions from every member appear here.
@@ -591,6 +610,16 @@ const makeStyles = (c: Palette) =>
       backgroundColor: c.surface,
     },
     addBtnText: { fontSize: 14, fontWeight: '700', color: c.ink },
+    messageAllBtn: {
+      marginTop: Spacing.sm,
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 44,
+      paddingVertical: 12,
+      borderRadius: Radius.sm,
+      backgroundColor: c.accent,
+    },
+    messageAllText: { fontSize: 14, fontWeight: '700', color: c.white },
     contribHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
     contribName: { flex: 1, fontSize: 15 },
     contribDetail: { fontSize: 13 },

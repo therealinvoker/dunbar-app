@@ -83,12 +83,46 @@ export function useThemePref(): ThemePref {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+// ── Desktop OS-appearance bridge (web-only) ─────────────────────────────────────────────────────
+// The desktop shell hosts this app in a <webview> whose `prefers-color-scheme` it forces via CDP
+// media emulation (dunbar-desktop main.js `applyAppViewColorScheme`). That keeps
+// `matchMedia('(prefers-color-scheme: dark)').matches` truthful, but CDP media emulation does NOT
+// dispatch a `change` event — and react-native-web's `useColorScheme()` re-renders ONLY on that event
+// (see its Appearance.addChangeListener). So a live OS Light↔Dark switch left the app view stale until
+// a manual reload. To make it update live, the shell ALSO publishes the resolved scheme on
+// `window.__dunbarColorScheme` and fires a `dunbar-color-scheme` window event on every change; we
+// subscribe to that here and prefer it for the 'system' case. Off desktop (mobile / plain web) the
+// global is absent, so we fall back to `useColorScheme()` exactly as before.
+
+const DESKTOP_COLOR_SCHEME_EVENT = 'dunbar-color-scheme';
+
+function readDesktopColorScheme(): 'light' | 'dark' | null {
+  if (typeof window === 'undefined') return null;
+  const v = (window as unknown as { __dunbarColorScheme?: string }).__dunbarColorScheme;
+  return v === 'light' || v === 'dark' ? v : null;
+}
+
+function subscribeDesktopColorScheme(cb: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {};
+  window.addEventListener(DESKTOP_COLOR_SCHEME_EVENT, cb);
+  return () => window.removeEventListener(DESKTOP_COLOR_SCHEME_EVENT, cb);
+}
+
+/** The desktop shell's forced OS/effective color scheme, or null when this isn't the desktop shell. */
+function useDesktopColorScheme(): 'light' | 'dark' | null {
+  return useSyncExternalStore(subscribeDesktopColorScheme, readDesktopColorScheme, () => null);
+}
+
 /** Resolve dark/light from the preference, deferring to the OS when 'system'. */
 function useResolvedDark(): boolean {
   const pref = useThemePref();
   const system = useColorScheme();
+  const desktopScheme = useDesktopColorScheme();
   if (pref === 'light') return false;
   if (pref === 'dark') return true;
+  // 'system': prefer the desktop shell's explicit signal (its media-emulation `change` events don't
+  // reach react-native-web, so `useColorScheme()` alone wouldn't update live), else defer to the OS.
+  if (desktopScheme) return desktopScheme === 'dark';
   return system === 'dark';
 }
 

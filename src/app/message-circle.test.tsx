@@ -4,6 +4,8 @@ import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import type { Person } from '@/data/types';
+import type { PooledContribution } from '@/hooks/use-shared-circle-rosters';
+import { addTouchpoint } from '@/data/repository';
 
 import MessageCircle from './message-circle';
 
@@ -11,12 +13,26 @@ import MessageCircle from './message-circle';
 // which has no native binding under Jest. Stub it to the no-db path.
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
-// Control the route params (circle + optional shared body/image) without a
-// router root. `mock`-prefixed names are allowed inside a jest.mock factory.
-let mockParams: { circle?: string; body?: string; imageUri?: string } = { circle: 'inner' };
+// Control the route params (circle/shared + optional shared body/image) without
+// a router root. `mock`-prefixed names are allowed inside a jest.mock factory.
+let mockParams: {
+  circle?: string;
+  group?: string;
+  shared?: string;
+  label?: string;
+  body?: string;
+  imageUri?: string;
+} = { circle: 'inner' };
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockParams,
   useRouter: () => ({ back: jest.fn(), push: jest.fn() }),
+}));
+
+// The pooled roster hook backing the SHARED-circle broadcast path. Default empty
+// so the circle/group tests are unaffected; the shared tests set a roster.
+let mockRosters: Record<string, PooledContribution[]> = {};
+jest.mock('@/hooks/use-shared-circle-rosters', () => ({
+  useSharedCircleRosters: () => mockRosters,
 }));
 
 // Only the filesystem copy is stubbed (no native fs under Jest) — the pure
@@ -568,5 +584,78 @@ describe('MessageCircle audio attachment', () => {
         { uri: 'file:///docs/attachment-1.m4a', mimeType: 'audio/mp4', filename: 'Memo.m4a' },
       ],
     });
+  });
+});
+
+describe('MessageCircle shared-circle (pooled) broadcast', () => {
+  const pooled = (over: Partial<PooledContribution> = {}): PooledContribution => ({
+    id: 'sc-1:me:p1',
+    localContribId: 'p1',
+    name: 'Vera Rubin',
+    phone: '5551112222',
+    email: null,
+    note: null,
+    photoThumb: null,
+    mine: true,
+    ...over,
+  });
+
+  beforeEach(() => {
+    // Opened from a shared circle's "Message all": the `shared` param carries the
+    // pool id and `label` its display name — NOT a local circle key.
+    mockParams = { shared: 'sc-1', label: 'Book club' };
+    mockPeople = [];
+    mockRosters = {};
+    jest.clearAllMocks();
+  });
+
+  it('should title the composer with the shared circle label', () => {
+    mockRosters = { 'sc-1': [pooled()] };
+
+    const tree = render();
+
+    expect(text(tree)).toContain('Book club');
+  });
+
+  it('should message a PEER’s pooled contact (no local person) by its shared handle', async () => {
+    mockRosters = {
+      'sc-1': [pooled({ id: 'sc-1:peer:z', localContribId: 'z', name: 'Ada Lovelace', mine: false })],
+    };
+
+    const tree = render();
+    await flush();
+    await send(tree, 'Hi {firstname}, book club soon?');
+
+    expect(mockSendSMS).toHaveBeenCalledWith(
+      ['5551112222'],
+      'Hi Ada, book club soon?',
+      undefined,
+    );
+  });
+
+  it('should NOT log a touchpoint for ad-hoc pooled recipients (no local person to credit)', async () => {
+    mockRosters = { 'sc-1': [pooled()] };
+
+    const tree = render();
+    await flush();
+    await send(tree, 'Hi {firstname}!');
+
+    expect(mockSendSMS).toHaveBeenCalledTimes(1);
+    expect(addTouchpoint).not.toHaveBeenCalled();
+  });
+
+  it('should de-dupe a contact two members both contributed so it is messaged once', async () => {
+    mockRosters = {
+      'sc-1': [
+        pooled({ id: 'sc-1:me:p1', localContribId: 'p1', name: 'Vera Rubin', phone: '+1 (555) 111-2222' }),
+        pooled({ id: 'sc-1:peer:z', localContribId: 'z', name: 'Vera Rubin', phone: '5551112222', mine: false }),
+      ],
+    };
+
+    const tree = render();
+    await flush();
+    await send(tree, 'Hi {firstname}!');
+
+    expect(mockSendSMS).toHaveBeenCalledTimes(1);
   });
 });

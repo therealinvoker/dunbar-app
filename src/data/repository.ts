@@ -5532,6 +5532,12 @@ export async function listCalendarMeetups(): Promise<MeetupTouchpoint[]> {
     .all();
   if (rows.length === 0) return [];
 
+  // Load ALL people — HIDDEN INCLUDED. An attendee's backing row is often a
+  // hidden, email-only calendar/import shadow (`imp_<email>` / `cal_<email>`)
+  // that the sync-merge left behind; filtering `hidden = 0` here silently
+  // DROPPED those attendees from the event card (the reported bug: an event
+  // with two attendees showed only one). We keep every row and instead RESOLVE
+  // each attendee to the best real person by identity below.
   const peopleRows = db
     .select({
       id: schema.people.id,
@@ -5539,15 +5545,70 @@ export async function listCalendarMeetups(): Promise<MeetupTouchpoint[]> {
       initials: schema.people.initials,
       photoThumb: schema.people.photoThumb,
       photoUri: schema.people.photoUri,
+      email: schema.people.email,
+      phone: schema.people.phone,
+      source: schema.people.source,
+      hidden: schema.people.hidden,
     })
     .from(schema.people)
-    .where(eq(schema.people.hidden, 0))
     .all();
   const byId = new Map(peopleRows.map((p) => [p.id, p]));
 
+  type CalPersonRow = (typeof peopleRows)[number];
+
+  // Every normalized identity key (`email:…` / `phone:…`) a person owns — their
+  // primary handle UNIONed with all their `contact_points`, so a friend's SECOND
+  // address resolves too (here Paola's `paola@vueltasur.com` lives in her
+  // contact points; her primary is a different address).
+  const contactPointKeys = loadContactPointKeys();
+  const keysOf = (p: CalPersonRow): Set<string> => {
+    const keys = new Set<string>();
+    const pk = phoneKey(p.phone ?? '');
+    if (pk) keys.add(`phone:${pk}`);
+    const email = normalizeEmail(p.email);
+    if (email) keys.add(`email:${email}`);
+    const extra = contactPointKeys.get(p.id);
+    if (extra) for (const k of extra) keys.add(k);
+    return keys;
+  };
+
+  // Preference when several people share an identity: a real, VISIBLE address-book
+  // contact (name + photo) wins over a bare calendar/import row, which wins over a
+  // hidden shadow. Lower rank = better.
+  const rank = (p: CalPersonRow): number =>
+    p.hidden ? 2 : p.source === 'contacts' ? 0 : 1;
+
+  // Index every identity key owned by a VISIBLE (non-hidden) person to that
+  // person, best-rank-first (ties broken by id for stability). This lets an
+  // email-only attendee resolve to the friend who actually owns that address.
+  const ownerByKey = new Map<string, CalPersonRow>();
+  const rankedVisible = peopleRows
+    .filter((p) => !p.hidden)
+    .sort((a, z) => rank(a) - rank(z) || a.id.localeCompare(z.id));
+  for (const p of rankedVisible) {
+    for (const key of keysOf(p)) {
+      if (!ownerByKey.has(key)) ownerByKey.set(key, p);
+    }
+  }
+
+  // Resolve a touchpoint's attendee to the best real person: prefer a visible
+  // owner of any of the attendee's identities; else fall back to the attendee's
+  // own row (even when hidden) so the attendee is NEVER dropped. Undefined only
+  // when the attendee has no person row at all (nothing to show).
+  const resolveAttendee = (personId: string): CalPersonRow | undefined => {
+    const self = byId.get(personId);
+    const keys = self ? keysOf(self) : (contactPointKeys.get(personId) ?? new Set<string>());
+    let best: CalPersonRow | undefined;
+    for (const key of keys) {
+      const owner = ownerByKey.get(key);
+      if (owner && (!best || rank(owner) < rank(best))) best = owner;
+    }
+    return best ?? self;
+  };
+
   const out: MeetupTouchpoint[] = [];
   for (const r of rows) {
-    const person = byId.get(r.personId);
+    const person = resolveAttendee(r.personId);
     if (!person) continue;
     out.push({
       occurredAt: r.occurredAt,

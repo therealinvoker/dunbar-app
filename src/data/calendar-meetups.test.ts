@@ -269,6 +269,114 @@ describe('recordCalendarMeetings — attendees who are already someone in the gr
   });
 });
 
+describe('listCalendarMeetups — email-only attendees resolve to the real friend', () => {
+  // Regression: an event with TWO attendees showed only ONE because the second
+  // attendee's backing row was a HIDDEN, email-only import shadow
+  // (`imp_<email>`). `listCalendarMeetups` filtered `hidden = 0`, so that row was
+  // never joined and the attendee vanished from the card. It now keeps every
+  // attendee AND resolves the email-only shadow to the friend who owns that
+  // address via `contact_points` (name + photo), so neither is dropped.
+  function seed(o: {
+    id: string;
+    name: string;
+    email: string;
+    hidden?: 0 | 1;
+    source?: string;
+    photoThumb?: string;
+  }): void {
+    client.execSync(
+      `INSERT INTO people (id, name, initials, circle, cadence, channel_label, email,
+         last_contact_at, source, created_at, hidden, photo_thumb)
+       VALUES ('${o.id}', '${o.name}', 'XX', 'network', 'yearly', '', '${o.email}',
+         0, '${o.source ?? 'contacts'}', 1, ${o.hidden ?? 0}, ${
+           o.photoThumb ? `'${o.photoThumb}'` : 'NULL'
+         })`,
+    );
+  }
+
+  const whenMs = 1_785_866_400_000;
+  const place = 'The Bunker Cafe, 7015 Nesters Rd #104, Whistler, BC V8E 0X1, Canada';
+
+  function seedEvent(): void {
+    // Real friend "Ryan" (the user) + the real friend "Paola", whose SECONDARY
+    // email `paola@vueltasur.com` lives in contact_points (primary differs).
+    seed({ id: 'contact_ryan', name: 'Ryan Holmes', email: 'ryanh@loi.vc' });
+    const photo = 'data:image/jpeg;base64,PAOLA';
+    seed({
+      id: 'contact_paola',
+      name: 'Paola Velasquez Holmes',
+      email: 'paolacastelo4@gmail.com',
+      photoThumb: photo,
+    });
+    client.execSync(
+      `INSERT INTO contact_points (id, person_id, kind, value, normalized_key, is_primary, created_at)
+       VALUES ('cp_paola', 'contact_paola', 'email', 'paola@vueltasur.com', 'paola@vueltasur.com', 0, 1)`,
+    );
+    // The email-only import shadow the calendar poll actually attached the
+    // attendee touchpoint to — hidden, name is a bare email.
+    seed({
+      id: 'imp_paola@vueltasur.com',
+      name: 'paola@vueltasur.com',
+      email: 'paola@vueltasur.com',
+      source: 'calendar',
+      hidden: 1,
+    });
+    // The two attendee touchpoints of the SAME event (same day + place).
+    for (const [tpId, personId] of [
+      ['cal_ryanh@loi.vc_1', 'contact_ryan'],
+      ['cal_paola@vueltasur.com_1', 'imp_paola@vueltasur.com'],
+    ] as const) {
+      client.execSync(
+        `INSERT INTO touchpoints (id, person_id, kind, channel, detail, occurred_at, source, location, title)
+         VALUES ('${tpId}', '${personId}', 'met', 'calendar', '', ${whenMs}, 'calendar', '${place}', 'Coffee -test')`,
+      );
+    }
+  }
+
+  it('should return BOTH attendees, with the email-only one resolved to the friend (name + photo)', async () => {
+    seedEvent();
+
+    const meetups = await listCalendarMeetups();
+    const event = meetups.filter((m) => m.title === 'Coffee -test' || m.location === place);
+
+    // Both attendee touchpoints are returned — neither dropped.
+    expect(event).toHaveLength(2);
+    const byId = new Map(event.map((m) => [m.person.id, m.person]));
+
+    // Ryan is present and unchanged.
+    expect(byId.get('contact_ryan')?.name).toBe('Ryan Holmes');
+
+    // The email-only shadow resolved to the real friend — her name + photo, NOT
+    // the raw email, and NOT the hidden `imp_…` id.
+    expect(byId.has('imp_paola@vueltasur.com')).toBe(false);
+    const paola = byId.get('contact_paola');
+    expect(paola?.name).toBe('Paola Velasquez Holmes');
+    expect(paola?.photoUri).toBe('data:image/jpeg;base64,PAOLA');
+  });
+
+  it('should keep an email-only attendee that matches NO existing friend (initials fallback, not dropped)', async () => {
+    // A hidden email-only attendee with no owning friend must still appear.
+    seed({
+      id: 'imp_stranger@x.com',
+      name: 'stranger@x.com',
+      email: 'stranger@x.com',
+      source: 'calendar',
+      hidden: 1,
+    });
+    client.execSync(
+      `INSERT INTO touchpoints (id, person_id, kind, channel, detail, occurred_at, source, location, title)
+       VALUES ('cal_stranger@x.com_1', 'imp_stranger@x.com', 'met', 'calendar', '', ${whenMs}, 'calendar', 'Cafe Z', 'Solo')`,
+    );
+
+    const meetups = await listCalendarMeetups();
+    const solo = meetups.find((m) => m.location === 'Cafe Z');
+
+    expect(solo).toBeDefined();
+    expect(solo?.person.id).toBe('imp_stranger@x.com');
+    expect(solo?.person.photoUri).toBeUndefined();
+  });
+});
+
 describe('listCalendarMeetups — attendee avatar photos', () => {
   it("should forward a resolved photoUri for an attendee who has a stored photo", async () => {
     await recordCalendarMeetings([

@@ -1,6 +1,11 @@
 /// <reference types="jest" />
 import { redirectSystemPath } from './+native-intent';
 
+// `+native-intent` pulls in the circle-invite parser, which transitively reaches the SQLite-backed
+// db (no native binding under Jest). Stub it to the no-db path so the module loads for these
+// pure path-normalisation tests.
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
+
 // `expo-share-intent` is a native module; only `getShareExtensionKey` is used
 // here, so mock it to the app's real key (`dunbarapp` scheme → `…ShareKey`).
 jest.mock('expo-share-intent', () => ({
@@ -45,6 +50,24 @@ describe('redirectSystemPath', () => {
     });
 
     expect(result).toBe(`/friend-update/${token}`);
+  });
+
+  it('should normalise the https import universal link to the bare /import path (query preserved)', () => {
+    const result = redirectSystemPath({
+      path: 'https://thedunbar.app/import?host=10.0.0.2&port=5051&token=tok&mode=syncdevices',
+      initial: true,
+    });
+
+    expect(result).toBe('/import?host=10.0.0.2&port=5051&token=tok&mode=syncdevices');
+  });
+
+  it('should STILL normalise the legacy dunbar://import custom scheme (back-compat)', () => {
+    const result = redirectSystemPath({
+      path: 'dunbar://import?host=10.0.0.2&port=5051&token=tok&mode=fulldb',
+      initial: false,
+    });
+
+    expect(result).toBe('/import?host=10.0.0.2&port=5051&token=tok&mode=fulldb');
   });
 
   it('should leave a malformed friend-update link (bad token) unchanged', () => {
