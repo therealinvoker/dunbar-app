@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -706,5 +707,46 @@ describe('Where ▸ "Friends here" roster city signal', () => {
     render();
 
     expect(mockFriendsHereArgs[4]).toBe('Whistler');
+  });
+});
+
+// The desktop "Friends here" right rail's on-screen width (px). Mirrors the
+// non-exported FRIENDS_RAIL_WIDTH in where.tsx; used to isolate the rail's root
+// View (uniquely `position:'absolute'` at this width) from every other surface.
+const FRIENDS_RAIL_WIDTH = 320;
+
+describe('Where ▸ side rail transparency', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockViewportCities = [];
+    mockLargestCity = undefined;
+    mockFocusedCity = null;
+    mockCityResolver = null;
+    mockPlaceCoords = [];
+    mockViewport = null;
+    mockDominantCity = undefined;
+    mockFriendsHerePeople = [];
+    mockFriendsHereArgs = [];
+  });
+
+  it('should render the "Friends here" rail background at 0.8 alpha (20% transparent)', () => {
+    // The rail's SURFACE is softened to 0.8 alpha via `withAlpha(c.surface, 0.8)`
+    // so the map reads faintly through it (rail content stays fully opaque). The
+    // rail root is the only absolutely-positioned View at the rail width, so we
+    // isolate it by that and assert the resolved backgroundColor's alpha.
+    mockMeetups = [makeMeetup()];
+    mockFocusedCity = 'Vancouver';
+
+    const tree = render();
+    const rail = tree.root.find((n) => {
+      const flat = StyleSheet.flatten(n.props?.style) as
+        | { width?: number; position?: string; backgroundColor?: string }
+        | undefined;
+      return !!flat && flat.width === FRIENDS_RAIL_WIDTH && flat.position === 'absolute';
+    });
+    const flat = StyleSheet.flatten(rail.props.style) as { backgroundColor?: string };
+
+    // withAlpha emits `rgba(r, g, b, 0.8)` — assert the 0.8 alpha (20% transparent).
+    expect(flat.backgroundColor).toMatch(/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0\.8\)$/);
   });
 });

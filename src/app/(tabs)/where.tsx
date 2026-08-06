@@ -2080,7 +2080,10 @@ const makeStyles = (c: Palette) =>
       // receive taps, rather than the map/overlay swallowing them. Below the
       // centered toasts (z 50/51), which no longer stretch over the rail.
       zIndex: 30,
-      backgroundColor: withAlpha(c.surface, 0.9),
+      // 20% transparent (0.8 alpha) so the map reads faintly through the rail —
+      // matching the syncing pill's "20% transparent" convention. withAlpha keeps
+      // it theme-correct (light/dark); rail CONTENT stays fully opaque.
+      backgroundColor: withAlpha(c.surface, 0.8),
       borderRadius: Radius.xl,
       borderWidth: 1,
       borderColor: c.border,
