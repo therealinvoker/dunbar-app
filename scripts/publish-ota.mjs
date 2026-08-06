@@ -545,6 +545,18 @@ async function main() {
     console.log(`\n${yellow(bold(`Completed with ${warnings.length} warning(s):`))}`);
     for (const warning of warnings) console.log(`  ${yellow('!')} ${warning}`);
   }
+
+  // Release notes are written by the desktop build (gen-release-notes.mjs) and published from
+  // dunbar-website — an OTA does not touch them. Nudge the operator to keep the customer-facing
+  // notes for this version accurate across BOTH platforms.
+  console.log(`\n${bold('Release notes reminder')}`);
+  console.log(
+    `  ${dim(`Notes cover iPhone + Desktop and are published from dunbar-website, not by this OTA.`)}`,
+  );
+  console.log(
+    `  ${dim(`Make sure ${headVersion}'s notes are curated/published and platform-tagged correctly:`)}`,
+  );
+  console.log(`  ${dim(`→ dunbar-desktop/release-notes/README.md`)}`);
   console.log('');
 }
 

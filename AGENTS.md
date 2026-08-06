@@ -227,6 +227,24 @@ Native releases go through EAS with the **`production`** profile → TestFlight 
 `app.json`). A new native build is required for anything not OTA-able (new native modules/targets,
 `app.json` native config, SDK bumps).
 
+### Release notes (iPhone + Desktop)
+
+Customer-facing release notes cover **both platforms** and live in
+[`../dunbar-desktop/release-notes/README.md`](../dunbar-desktop/release-notes/README.md). One version
+line ships to iPhone and Desktop, so a release's notes describe that version wherever it landed. The
+public page at https://thedunbar.app/releases shows **iPhone** / **Desktop** badges per release and
+flags platform-specific items.
+
+- **The desktop build writes the notes.** `predist:mac` runs `gen-release-notes.mjs`, which auto-drafts
+  from conventional commits across **both** repos (dunbar-app → `iphone`, dunbar-desktop → `desktop`;
+  a change in both → shared) and upserts the current version into
+  `../dunbar-website/public/releases.json`. Curate `../dunbar-desktop/release-notes/<version>.md`
+  (which wins over auto-draft) for real releases, then **commit + deploy `dunbar-website`** to publish.
+- **When cutting a release (either platform), review the notes for this version** and make sure they
+  cover iPhone + Desktop: platform badges are correct and any platform-specific highlights are tagged
+  (`- new(iphone): …` / `- fixed(desktop): …`, or a `## Fixed (Desktop)` section). `npm run publish:ota`
+  ships the same version to mobile but does **not** generate notes — it prints a reminder to do this.
+
 ## Cloudflare / D1 (dunbar-website)
 
 - **npm 403 is a red herring.** `npx wrangler …` fails only because the corp registry blocks
