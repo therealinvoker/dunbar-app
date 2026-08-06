@@ -238,6 +238,19 @@ describe('MessagePerson', () => {
     expect(json).toContain('Add photo or video');
   });
 
+  it('should offer photo/video AND iOS audio attach on the Messages text channel (long-press Text regression)', () => {
+    // The long-press "Text" path opens this sheet on the Messages channel (the
+    // default toggle). Under jest-expo Platform.OS === 'ios', so MMS attachments
+    // are supported and the shared AttachmentField must surface both the
+    // photo/video control and the iOS-only audio pick — the affordance the bug
+    // report said was missing in Messages.
+    const tree = render();
+
+    expect(byLabel(tree, 'Send by Messages')?.props.accessibilityState.selected).toBe(true);
+    expect(byLabel(tree, 'Add photo or video')).toBeDefined();
+    expect(byLabel(tree, 'Add audio file')).toBeDefined();
+  });
+
   it('should populate the message body with the personalized starter when one is picked', () => {
     const tree = render();
 
