@@ -1,5 +1,13 @@
 /// <reference types="jest" />
-import { resolveAttachmentNaming, toSmsAttachments } from './attachment';
+import {
+  describeAttachmentDelivery,
+  describeAttachmentSizeWarning,
+  formatAttachmentSize,
+  isOversizedForText,
+  resolveAttachmentNaming,
+  TEXT_ATTACHMENT_SIZE_WARNING_BYTES,
+  toSmsAttachments,
+} from './attachment';
 
 describe('resolveAttachmentNaming', () => {
   it('should trust a recognized picker mime type and derive a matching extension', () => {
@@ -92,6 +100,177 @@ describe('resolveAttachmentNaming', () => {
     });
 
     expect(result.filename).toBe('photo.jpg');
+  });
+
+  it('should report the image kind for a picked photo', () => {
+    const result = resolveAttachmentNaming({ uri: 'file:///cache/pic.png' });
+
+    expect(result.kind).toBe('image');
+  });
+});
+
+describe('resolveAttachmentNaming for video', () => {
+  it('should keep a quicktime pick consistent as mov and report the video kind', () => {
+    const result = resolveAttachmentNaming({
+      uri: 'file:///cache/IMG_0002.MOV',
+      mimeType: 'video/quicktime',
+      fileName: 'IMG_0002.MOV',
+      kind: 'video',
+    });
+
+    expect(result.mimeType).toBe('video/quicktime');
+    expect(result.extension).toBe('mov');
+    expect(result.filename).toBe('IMG_0002.mov');
+    expect(result.kind).toBe('video');
+  });
+
+  it('should resolve an mp4 from the uri extension when the picker gives no mime type', () => {
+    const result = resolveAttachmentNaming({ uri: 'file:///cache/clip.mp4', kind: 'video' });
+
+    expect(result.mimeType).toBe('video/mp4');
+    expect(result.extension).toBe('mp4');
+    expect(result.kind).toBe('video');
+  });
+
+  it('should fall back to mp4 (never image/jpeg) for a type-less video pick', () => {
+    const result = resolveAttachmentNaming({ uri: 'file:///cache/tmpfile', kind: 'video' });
+
+    expect(result.mimeType).toBe('video/mp4');
+    expect(result.filename).toBe('video.mp4');
+  });
+
+  it('should normalize a non-canonical video/mov spelling to quicktime', () => {
+    const result = resolveAttachmentNaming({
+      uri: 'file:///cache/clip',
+      mimeType: 'video/mov',
+      kind: 'video',
+    });
+
+    expect(result.mimeType).toBe('video/quicktime');
+    expect(result.extension).toBe('mov');
+  });
+
+  it('should trust a recognized video mime over an image kind hint', () => {
+    // The kind hint only picks the FALLBACK — a real mime always wins, so an
+    // Android provider reporting `type: null` can't mislabel the bytes.
+    const result = resolveAttachmentNaming({
+      uri: 'file:///cache/clip.mp4',
+      mimeType: 'video/mp4',
+      kind: 'image',
+    });
+
+    expect(result.mimeType).toBe('video/mp4');
+    expect(result.kind).toBe('video');
+  });
+});
+
+describe('formatAttachmentSize', () => {
+  it('should render bytes, kilobytes, and megabytes at readable precision', () => {
+    const bytes = formatAttachmentSize(512);
+    const kilobytes = formatAttachmentSize(850 * 1024);
+    const megabytes = formatAttachmentSize(24.5 * 1024 * 1024);
+
+    expect(bytes).toBe('512 B');
+    expect(kilobytes).toBe('850 KB');
+    expect(megabytes).toBe('24.5 MB');
+  });
+
+  it('should render nothing when the size is unknown', () => {
+    const missing = formatAttachmentSize(undefined);
+    const nulled = formatAttachmentSize(null);
+
+    expect(missing).toBe('');
+    expect(nulled).toBe('');
+  });
+});
+
+describe('isOversizedForText', () => {
+  it('should only flag files above the MMS warning threshold', () => {
+    const small = isOversizedForText(TEXT_ATTACHMENT_SIZE_WARNING_BYTES);
+    const large = isOversizedForText(TEXT_ATTACHMENT_SIZE_WARNING_BYTES + 1);
+    const unknown = isOversizedForText(undefined);
+
+    expect(small).toBe(false);
+    expect(large).toBe(true);
+    expect(unknown).toBe(false);
+  });
+});
+
+describe('describeAttachmentDelivery', () => {
+  it('should say nothing when there is no attachment', () => {
+    const note = describeAttachmentDelivery('both', null, true);
+
+    expect(note).toBeNull();
+  });
+
+  it('should confirm a video rides the text on a platform that attaches to SMS', () => {
+    const note = describeAttachmentDelivery('text', 'video', true);
+
+    expect(note).toBe('Each text carries the video.');
+  });
+
+  it('should admit the video will not be sent when the platform cannot attach to a text', () => {
+    const note = describeAttachmentDelivery('text', 'video', false);
+
+    expect(note).toBe(
+      "Texts can't carry attachments on this device — the video won't be sent.",
+    );
+  });
+
+  it('should flag that only Apple Mail carries the attachment on an email run', () => {
+    const note = describeAttachmentDelivery('email', 'image', true);
+
+    expect(note).toBe(
+      'Each email carries the photo in Apple Mail (other mail apps open without it).',
+    );
+  });
+
+  it('should narrow a mixed run down to the emailed people when texts cannot attach', () => {
+    const note = describeAttachmentDelivery('both', 'video', false);
+
+    expect(note).toBe(
+      "Texts can't carry attachments on this device — only the emailed people get the video.",
+    );
+  });
+
+  it('should cover both legs of a mixed run when texts can attach', () => {
+    const note = describeAttachmentDelivery('both', 'video', true);
+
+    expect(note).toBe(
+      'Each text carries the video, and each email carries the video in Apple Mail (other mail apps open without it).',
+    );
+  });
+});
+
+describe('describeAttachmentSizeWarning', () => {
+  const large = TEXT_ATTACHMENT_SIZE_WARNING_BYTES * 2;
+
+  it('should warn about MMS compression for a large file on a text run', () => {
+    const warning = describeAttachmentSizeWarning(large, 'text', true);
+
+    expect(warning).toBe(
+      '10.0 MB is large for a text. iMessage handles it, but anyone on MMS may get a heavily compressed version — or no attachment at all.',
+    );
+  });
+
+  it('should stay quiet on an email-only run, which has no MMS ceiling', () => {
+    const warning = describeAttachmentSizeWarning(large, 'email', true);
+
+    expect(warning).toBeNull();
+  });
+
+  it('should stay quiet when the platform never attaches to texts anyway', () => {
+    const warning = describeAttachmentSizeWarning(large, 'both', false);
+
+    expect(warning).toBeNull();
+  });
+
+  it('should stay quiet for a small file or an unknown size', () => {
+    const small = describeAttachmentSizeWarning(200 * 1024, 'text', true);
+    const unknown = describeAttachmentSizeWarning(undefined, 'text', true);
+
+    expect(small).toBeNull();
+    expect(unknown).toBeNull();
   });
 });
 

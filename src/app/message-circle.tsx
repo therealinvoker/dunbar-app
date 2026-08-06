@@ -4,6 +4,7 @@ import * as SMS from 'expo-sms';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Image,
   Platform,
   Pressable,
@@ -33,7 +34,15 @@ import { useDisplayName } from '@/hooks/use-name-order';
 import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { emailOutcomeCountsAsSent } from '@/lib/email-client';
 import { getOrCreateAnonId } from '@/lib/analytics';
-import { prepareImageAttachment, resolveAttachmentNaming } from '@/lib/attachment';
+import {
+  type AttachmentKind,
+  describeAttachmentDelivery,
+  describeAttachmentSizeWarning,
+  formatAttachmentSize,
+  prepareMediaAttachment,
+  resolveAttachmentNaming,
+  toSmsAttachments,
+} from '@/lib/attachment';
 import { SMS_ATTACHMENTS_SUPPORTED, smsResultCountsAsSent } from '@/lib/composer-result';
 import {
   describeReach,
@@ -54,12 +63,20 @@ const MODE_OPTIONS: { key: SendMode; label: string }[] = [
 ];
 
 /**
- * A photo chosen for the broadcast, already prepared for both the SMS + Mail
- * attachment APIs: `uri` is a stable, readable `file://` copy and `mimeType` /
- * `filename` are guaranteed consistent. `displayName` is the original picker
- * name, kept only for the on-screen label.
+ * A photo OR video chosen for the broadcast, already prepared for both the SMS
+ * + Mail attachment APIs: `uri` is a stable, readable `file://` copy and
+ * `mimeType` / `filename` are guaranteed consistent. `displayName` is the
+ * original picker name, kept only for the on-screen label; `size` drives the
+ * "large for a text" warning and is undefined when the fs can't report it.
  */
-type PhotoAsset = { uri: string; mimeType: string; filename: string; displayName?: string | null };
+type MediaAsset = {
+  uri: string;
+  mimeType: string;
+  filename: string;
+  kind: AttachmentKind;
+  size?: number;
+  displayName?: string | null;
+};
 
 /** Where the screen is in the broadcast lifecycle. */
 type Phase = 'compose' | 'running' | 'done';
@@ -118,7 +135,7 @@ export default function MessageCircle() {
   // Seed the body from a shared text/url once at mount (kept editable after).
   const [message, setMessage] = useState(() => sharedBody ?? '');
   const [subject, setSubject] = useState('');
-  const [image, setImage] = useState<PhotoAsset | null>(null);
+  const [media, setMedia] = useState<MediaAsset | null>(null);
   const [starterVisible, setStarterVisible] = useState(false);
 
   const [phase, setPhase] = useState<Phase>('compose');
@@ -129,26 +146,37 @@ export default function MessageCircle() {
   // synchronously between members without waiting for a re-render.
   const cancelRef = useRef(false);
 
-  // Attach a shared image (iOS share sheet → `/share`) as the compose photo,
-  // once on mount. Copy it into the persistent attachment dir so the native
-  // composer can read it on every member of the run, falling back to the raw
-  // uri if the copy fails — exactly mirroring `pickPhoto`.
+  // Attach a shared image (iOS share sheet → `/share`) as the compose
+  // attachment, once on mount. Copy it into the persistent attachment dir so
+  // the native composer can read it on every member of the run, falling back to
+  // the raw uri if the copy fails — exactly mirroring `pickMedia`.
   const sharedImageLoaded = useRef(false);
   useEffect(() => {
     if (!sharedImageUri || sharedImageLoaded.current) return;
     sharedImageLoaded.current = true;
-    const picked = { uri: sharedImageUri };
-    void prepareImageAttachment(picked)
-      .then((prepared) => setImage({ ...prepared, displayName: null }))
+    const picked = { uri: sharedImageUri, kind: 'image' as const };
+    void prepareMediaAttachment(picked)
+      .then((prepared) => setMedia({ ...prepared, displayName: null }))
       .catch(() => {
-        const { mimeType, filename } = resolveAttachmentNaming(picked);
-        setImage({ uri: sharedImageUri, mimeType, filename, displayName: null });
+        const { mimeType, filename, kind } = resolveAttachmentNaming(picked);
+        setMedia({ uri: sharedImageUri, mimeType, filename, kind, displayName: null });
       });
   }, [sharedImageUri]);
 
   const showSubject = mode !== 'text';
   const summary = useMemo(() => summarizeReach(members, mode), [members, mode]);
   const canStart = message.trim().length > 0 && summary.reachable > 0 && phase === 'compose';
+
+  // What actually happens to the attachment on this mode (and whether it's too
+  // big for the text leg). Both are pure over `mode` + the picked file, so the
+  // note the user reads is the same rule the send loop applies.
+  const deliveryNote = describeAttachmentDelivery(mode, media?.kind, SMS_ATTACHMENTS_SUPPORTED);
+  const sizeWarning = describeAttachmentSizeWarning(media?.size, mode, SMS_ATTACHMENTS_SUPPORTED);
+  const sizeLabel = formatAttachmentSize(media?.size);
+  // The one case where the attachment changes who receives WHAT, so it earns a
+  // line in the footer tally next to the reach summary rather than only sitting
+  // under the attachment.
+  const attachmentDroppedOnText = !!media && mode !== 'email' && !SMS_ATTACHMENTS_SUPPORTED;
 
   const insertFirstName = () => {
     // Append the literal token; personalize() swaps every occurrence per member.
@@ -172,29 +200,51 @@ export default function MessageCircle() {
     setMessage((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${invite}` : invite));
   };
 
-  const pickPhoto = async () => {
+  const pickMedia = async () => {
     const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
+      // One attachment slot, either type — the library shows photos and videos
+      // together so it stays a single "Add photo or video" tap.
+      mediaTypes: ['images', 'videos'],
+      // Only affects still images; videos are exported at the device default.
       quality: 0.8,
     }).catch(() => null);
     if (res && !res.canceled && res.assets?.[0]) {
       const a = res.assets[0];
-      const picked = { uri: a.uri, mimeType: a.mimeType, fileName: a.fileName };
-      // Copy the picked image into the persistent document dir so the native
+      const picked = {
+        uri: a.uri,
+        mimeType: a.mimeType,
+        fileName: a.fileName,
+        kind: a.type === 'video' ? ('video' as const) : ('image' as const),
+      };
+      // Copy the picked file into the persistent document dir so the native
       // composer can still read it on every member of the run. If the copy
       // fails (e.g. web), fall back to the raw asset with consistent naming.
-      const prepared = await prepareImageAttachment(picked).catch(() => null);
+      const prepared = await prepareMediaAttachment(picked).catch(() => null);
       if (prepared) {
-        setImage({ ...prepared, displayName: a.fileName });
+        setMedia({ ...prepared, size: prepared.size ?? a.fileSize, displayName: a.fileName });
       } else {
-        const { mimeType, filename } = resolveAttachmentNaming(picked);
-        setImage({ uri: a.uri, mimeType, filename, displayName: a.fileName });
+        const { mimeType, filename, kind } = resolveAttachmentNaming(picked);
+        setMedia({ uri: a.uri, mimeType, filename, kind, size: a.fileSize, displayName: a.fileName });
       }
     }
   };
 
+  /**
+   * Last chance to back out of a run whose attachment is too big for MMS. Only
+   * reachable on a platform that actually attaches to texts (the warning is
+   * null otherwise), so the web build never hits react-native-web's Alert stub.
+   */
+  const confirmLargeAttachment = (warning: string) =>
+    new Promise<boolean>((resolve) => {
+      Alert.alert('Large attachment', warning, [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Send anyway', onPress: () => resolve(true) },
+      ]);
+    });
+
   const start = async () => {
     if (!canStart) return;
+    if (sizeWarning && !(await confirmLargeAttachment(sizeWarning))) return;
     cancelRef.current = false;
     setResult(null);
     setPhase('running');
@@ -230,19 +280,10 @@ export default function MessageCircle() {
         const { result: smsResult } = await SMS.sendSMSAsync(
           [person.phone],
           body,
-          // SMS attachments are iOS-only (see composer-result.ts); the same
-          // photo still rides along on the mail branch below on both platforms.
-          image && SMS_ATTACHMENTS_SUPPORTED
-            ? {
-                attachments: [
-                  {
-                    uri: image.uri,
-                    mimeType: image.mimeType,
-                    filename: image.filename,
-                  },
-                ],
-              }
-            : undefined,
+          // SMS attachments are iOS-only (see composer-result.ts), where the
+          // Messages composer takes photos AND videos by mime type; the same
+          // file still rides along on the mail branch below on both platforms.
+          SMS_ATTACHMENTS_SUPPORTED ? toSmsAttachments(media) : undefined,
         ).catch(() => ({ result: 'error' as const }));
         // iOS: only a real Send logs; Android: the composer can't report an
         // outcome, so returning from it is presumed sent (see composer-result.ts).
@@ -264,7 +305,7 @@ export default function MessageCircle() {
           to: person.email,
           subject: subject.trim() || undefined,
           body,
-          attachments: image ? [image.uri] : undefined,
+          attachments: media ? [media.uri] : undefined,
         });
         if (result && emailOutcomeCountsAsSent(result.outcome)) {
           await addTouchpoint(person.id, 'email');
@@ -315,6 +356,7 @@ export default function MessageCircle() {
                       key={opt.key}
                       onPress={() => setMode(opt.key)}
                       accessibilityRole="button"
+                      accessibilityLabel={`Send by ${opt.label}`}
                       accessibilityState={{ selected: active }}
                       style={[styles.segment, active && styles.segmentActive]}>
                       <Body
@@ -383,37 +425,65 @@ export default function MessageCircle() {
             ) : null}
 
             <View style={styles.field}>
-              <Eyebrow style={styles.label}>Photo</Eyebrow>
-              {image ? (
+              <Eyebrow style={styles.label}>Attachment</Eyebrow>
+              {media ? (
                 <View style={styles.photoRow}>
-                  <Image source={{ uri: image.uri }} style={styles.thumb} />
-                  <Muted style={styles.photoName} numberOfLines={1}>
-                    {image.displayName ?? image.filename}
-                  </Muted>
+                  {media.kind === 'video' ? (
+                    <View
+                      style={[styles.thumb, styles.videoThumb]}
+                      accessible
+                      accessibilityLabel="Video attachment">
+                      <Body style={styles.videoGlyph}>▶</Body>
+                    </View>
+                  ) : (
+                    <Image
+                      source={{ uri: media.uri }}
+                      style={styles.thumb}
+                      accessible
+                      accessibilityLabel="Photo attachment"
+                    />
+                  )}
+                  <View style={styles.attachmentMeta}>
+                    <Muted style={styles.photoName} numberOfLines={1}>
+                      {media.displayName ?? media.filename}
+                    </Muted>
+                    {sizeLabel ? <Muted style={styles.attachmentSize}>{sizeLabel}</Muted> : null}
+                  </View>
                   <Pressable
-                    onPress={() => setImage(null)}
+                    onPress={() => setMedia(null)}
                     hitSlop={8}
                     accessibilityRole="button"
-                    accessibilityLabel="Remove photo"
+                    accessibilityLabel="Remove attachment"
                     style={styles.removePhoto}>
                     <Body style={styles.removePhotoText}>✕</Body>
                   </Pressable>
                 </View>
               ) : (
-                <Pressable onPress={pickPhoto} style={styles.photoBtn} accessibilityRole="button">
-                  <Body style={styles.photoBtnText}>Add photo</Body>
+                <Pressable
+                  onPress={pickMedia}
+                  style={styles.photoBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Add photo or video">
+                  <Body style={styles.photoBtnText}>Add photo or video</Body>
                 </Pressable>
               )}
+              {deliveryNote ? <Muted style={styles.hint}>{deliveryNote}</Muted> : null}
+              {sizeWarning ? <Muted style={styles.warning}>{sizeWarning}</Muted> : null}
             </View>
 
             <View style={styles.summaryCard}>
               <Muted style={styles.summaryText}>{describeReach(summary, mode)}</Muted>
+              {attachmentDroppedOnText ? (
+                <Muted style={styles.summaryText}>{deliveryNote}</Muted>
+              ) : null}
             </View>
 
             <Pressable
               onPress={start}
               disabled={!canStart}
               accessibilityRole="button"
+              accessibilityLabel="Preview messages"
+              accessibilityState={{ disabled: !canStart }}
               style={[styles.startBtn, !canStart && styles.startBtnDisabled]}>
               <Body style={styles.startBtnText}>Preview</Body>
             </Pressable>
@@ -577,9 +647,31 @@ const makeStyles = (c: Palette) =>
       borderRadius: Radius.sm,
       backgroundColor: c.surfaceAlt,
     },
-    photoName: {
+    videoThumb: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderWidth: 1,
+      borderColor: c.borderStrong,
+    },
+    videoGlyph: {
+      fontSize: 16,
+      color: c.muted,
+    },
+    attachmentMeta: {
       flex: 1,
+      gap: 2,
+    },
+    photoName: {
       fontSize: 13,
+    },
+    attachmentSize: {
+      fontSize: 12,
+      color: c.faint,
+    },
+    warning: {
+      fontSize: 12,
+      lineHeight: 17,
+      color: c.inkSecondary,
     },
     removePhoto: {
       width: 28,
