@@ -488,12 +488,14 @@ describe('paired call-home clean-foreground gate — converged maintenance must 
   it('leaves the counter untouched when the shared-circle relay poll advances its op cursor', async () => {
     // THE RESIDUAL TREADMILL. With the relay armed (`sharedCircleRelayEnabled: true`), `pullSharedCircles`
     // runs off the SAME foreground as the call-home and, for each joined circle whose relay high-water mark
-    // moved, `pullAndApply` calls `setOpCursor` — an UPDATE of the per-device `op_cursor` COLUMN on the
-    // SYNCED `shared_circles` table. It fires the native change hook with NO user-data change behind it
-    // (the merge resolves the cursor local-wins; it never crosses to the desktop), so before the fix each
-    // ~3-minute poll advanced the user-data counter by one PER circle. Two joined circles is the exact
-    // "phantom +2 on an idle foreground, attributed to no job" the device reported: the gate withheld the
-    // digest and re-pulled the whole ~17.7MB snapshot every other pass.
+    // moved, `pullAndApply` calls `setOpCursor`. That write now lands in the per-device
+    // `shared_circle_op_cursors` bookkeeping table (it never crosses to the desktop), so the native change
+    // hook reports a bookkeeping table name and the user-data counter never moves. It USED to be an UPDATE
+    // of an `op_cursor` COLUMN on the SYNCED `shared_circles` table, and before the fix each ~3-minute poll
+    // advanced the counter by one PER circle. Two joined circles is the exact "phantom +2 on an idle
+    // foreground, attributed to no job" the device reported: the gate withheld the digest and re-pulled the
+    // whole ~17.7MB snapshot every other pass. (Here events fire inline; the credit-expiry timing that made
+    // the earlier column-plus-scope fix insufficient is covered by `shared-circles/op-cursor-gate.test.ts`.)
     seedSharedCircle('sc-book-club');
     seedSharedCircle('sc-family');
     const { computeSync, transfers } = await pairedHavingMerged('D');
@@ -541,10 +543,11 @@ describe('paired call-home clean-foreground gate — converged maintenance must 
   });
 
   it('CONTROL: still forces the pull when a shared circle is genuinely renamed', async () => {
-    // The carve-out is COLUMN-scoped, not table-scoped: `shared_circles` also carries the circle name and
-    // roster, which a peer legitimately reads. A genuine edit there (a rename) is written OUTSIDE the
-    // op-cursor scope and must still withhold the digest so the pass carries it to the desktop — suppressing
-    // the whole table to quiet the cursor would strand every real shared-circle change on this device.
+    // The carve-out is a DEDICATED cursor TABLE, so it does not touch the synced `shared_circles` registry:
+    // that table still carries the circle name and roster, which a peer legitimately reads. A genuine edit
+    // there (a rename) writes a non-bookkeeping table and must still withhold the digest so the pass carries
+    // it to the desktop — housing the cursor on `shared_circles` and suppressing the whole table to quiet it
+    // would strand every real shared-circle change on this device.
     seedSharedCircle('sc-book-club');
     const { computeSync, transfers } = await pairedHavingMerged('D');
 

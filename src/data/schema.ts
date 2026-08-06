@@ -628,6 +628,38 @@ export const sharedCircleContributions = sqliteTable('shared_circle_contribution
 });
 
 /**
+ * PER-DEVICE relay-consumption watermark for each shared circle — the last relay op `seq` this device
+ * has pulled + applied, moved by the foreground poll ({@link import('@/lib/shared-circles/sync').pullAndApply}).
+ *
+ * This lives in its OWN table, DELIBERATELY SEPARATE from the {@link sharedCircles} registry, for one
+ * reason: it is pure per-device BOOKKEEPING (see `BOOKKEEPING_TABLES` in `data/store.ts`). The cursor
+ * advances on the ~3-minute poll's own schedule with no user-data change behind it, and it never crosses
+ * to the paired desktop (each device keeps its own). It USED to be an `op_cursor` COLUMN on the synced
+ * `shared_circles` table, so every poll's write fired the native change hook and advanced the user-data
+ * counter the paired call-home reads to gate its cheap `/sync-digest.json` probe — the "phantom +N on an
+ * idle foreground" that re-pulled the whole ~17MB snapshot. Bracketing that write in
+ * `runWhileApplyingSyncSnapshot` (commit eb0de81) suppressed it ONLY when the native change event was
+ * delivered inline or within the suppression-credit's grace window; on iOS the event lands a tick (or
+ * more) late, and once the credit had drained the write advanced the counter anyway. A DEDICATED
+ * bookkeeping TABLE is the durable fix: the change listener classifies it by table NAME (the only thing
+ * the native hook reports), so its writes NEVER advance the user-data counter regardless of when the
+ * event is delivered — while a GENUINE `shared_circles` edit (rename, roster) is a DIFFERENT table and
+ * still counts, so it still forces the pass that carries it to the desktop.
+ *
+ * Not part of the device-sync `DbSnapshot` (like `group_circles`), so it never rides the JSON snapshot.
+ * Across a full-DB replace it is preserved LOCAL-WINS alongside the relay registry (see
+ * `RELAY_REGISTRY_TABLES` in `lib/db-handoff.ts`); a circle newly ADOPTED via merge simply has no row
+ * here, so {@link import('@/data/shared-circles').getOpCursor} reads 0 and the device re-pulls the whole
+ * op log — the same reset-on-adopt behaviour the old column's `mergeSharedCircles` special-case gave.
+ */
+export const sharedCircleOpCursors = sqliteTable('shared_circle_op_cursors', {
+  /** the shared circle's global id — one cursor row per joined circle */
+  sharedCircleId: text('shared_circle_id').primaryKey(),
+  /** last-applied relay op `seq`; 0 before the first pull. Advances monotonically. */
+  opCursor: integer('op_cursor').notNull().default(0),
+});
+
+/**
  * LOCAL-ONLY group circles — the durable, user-visible grouping created by the
  * desktop Where "Group all as <place>" action. A group circle gathers friends
  * under a named label (e.g. "Vancouver") that they JOIN **in addition to** their

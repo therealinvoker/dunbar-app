@@ -809,7 +809,16 @@ export async function fetchFullDbBytes(
 // the swap and re-assert it AFTER (reopening the freshly-installed file), mirroring the desktop's
 // `hydrateFromBytes` — so a full-DB replace treats these relay-only tables as device-local, exactly as
 // the JSON snapshot does.
-const RELAY_REGISTRY_TABLES = ['shared_circles', 'shared_circle_members'] as const;
+// `shared_circle_op_cursors` is this device's PER-DEVICE relay-consumption watermark (see the table's
+// docs in `data/schema.ts`) — like the registry it is relay state this device owns, never crosses to the
+// peer, and must survive a full-DB replace that swaps in the peer's bytes. Preserved LOCAL-WINS with the
+// registry so a full-DB adopt keeps THIS device's cursors rather than the peer's; a circle newly adopted
+// from the peer simply has no cursor row here, so `getOpCursor` reads 0 and re-pulls the whole op log.
+const RELAY_REGISTRY_TABLES = [
+  'shared_circles',
+  'shared_circle_members',
+  'shared_circle_op_cursors',
+] as const;
 
 // The pooled-contribution rows (`shared_circle_contributions`) are ALSO device-local for full-DB sync
 // purposes — they ride NO device-sync JSON snapshot (they're not in `DbSnapshot`), so a full-DB

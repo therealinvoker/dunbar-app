@@ -12,7 +12,6 @@
 import { and, asc, eq, isNull, like } from 'drizzle-orm';
 
 import { db } from '@/data/db';
-import { runWhileApplyingSyncSnapshot } from '@/data/store';
 import * as schema from '@/data/schema';
 import type {
   SharedCircleContributionInsert,
@@ -283,17 +282,38 @@ export async function deleteSharedCircleLocal(id: string): Promise<void> {
     .where(eq(schema.sharedCircleMembers.sharedCircleId, id))
     .run();
   db.delete(schema.sharedCircles).where(eq(schema.sharedCircles.id, id)).run();
+  // Drop the per-device consumption watermark too, so a later re-join re-pulls the whole op log from 0
+  // (the registry row is gone, so there is nothing left to key a stale cursor to).
+  db.delete(schema.sharedCircleOpCursors)
+    .where(eq(schema.sharedCircleOpCursors.sharedCircleId, id))
+    .run();
 }
 
-/** The last-applied relay op `seq` for a circle (0 when unknown / no database). */
+/**
+ * The last-applied relay op `seq` for a circle (0 when unknown / no database).
+ *
+ * Read from the dedicated per-device {@link schema.sharedCircleOpCursors} bookkeeping table (see below).
+ * FALLS BACK to the legacy `shared_circles.op_cursor` COLUMN when this circle has no cursor row yet — so a
+ * device UPGRADING to the split table keeps its watermark seamlessly (no needless full op-log re-pull) and
+ * a circle freshly ADOPTED via merge (which writes the registry row with `op_cursor = 0`) still reads 0 and
+ * re-pulls the whole log, exactly as before. The first {@link setOpCursor} then writes the new table and
+ * this fallback is never consulted for that circle again.
+ */
 export async function getOpCursor(sharedCircleId: string): Promise<number> {
   if (!db) return 0;
-  const row = db
+  const cursorRow = db
+    .select({ opCursor: schema.sharedCircleOpCursors.opCursor })
+    .from(schema.sharedCircleOpCursors)
+    .where(eq(schema.sharedCircleOpCursors.sharedCircleId, sharedCircleId))
+    .get();
+  if (cursorRow) return cursorRow.opCursor;
+  // Legacy fallback: the watermark used to live on the synced registry row.
+  const legacy = db
     .select({ opCursor: schema.sharedCircles.opCursor })
     .from(schema.sharedCircles)
     .where(eq(schema.sharedCircles.id, sharedCircleId))
     .get();
-  return row?.opCursor ?? 0;
+  return legacy?.opCursor ?? 0;
 }
 
 /**
@@ -302,32 +322,29 @@ export async function getOpCursor(sharedCircleId: string): Promise<number> {
  * The op cursor is a PER-DEVICE relay-consumption watermark: it advances on the foreground relay poll's
  * own schedule (`lib/shared-circles/sync.ts` {@link pullAndApply}, once per joined circle whenever the
  * relay's high-water mark has moved — even when every pulled op was the device's own echo or was skipped),
- * `mergeDatabases` resolves it LOCAL-WINS and resets it on a fresh adopt, so it never needs to cross to the
- * paired desktop. But it lives as a COLUMN on the SYNCED `shared_circles` table, so a bare `update` fires
- * the native change listener and advances the USER-DATA counter the paired call-home reads to decide
- * whether it may offer its cheap `/sync-digest.json` probe. With the relay armed (`sharedCircleRelayEnabled`)
- * and N joined circles, every ~3-minute poll bumped that counter by N with no user-data change behind it —
- * the residual "phantom +N on an idle foreground" that re-withheld the digest and re-pulled the whole ~17MB
- * snapshot every other pass.
+ * and it never needs to cross to the paired desktop (each device keeps its own).
  *
- * So the write is bracketed by the SAME `runWhileApplyingSyncSnapshot` scope the contribution return leg
- * uses (`applyIncomingSharedContributions` in `db-handoff.ts`): a relay-convergence write, not a local
- * user edit, so it must not dirty the device-sync gate. It stays a real write (the throttle/cursor still
- * advances and the merge still local-wins it); only its effect on the user-data version is suppressed.
- * Declared as one row so the async-delivery credit is granted even where SQLite's `total_changes()` is
- * blind (see `store.ts`). A GENUINE shared-circle edit — a rename, a membership change — is written
- * elsewhere, outside this scope, and still counts.
+ * It is written to its OWN bookkeeping table, {@link schema.sharedCircleOpCursors}, NOT to the synced
+ * `shared_circles` registry. That separation is the durable fix for the residual "phantom +N on an idle
+ * foreground": the store's change listener classifies a write by TABLE NAME (the only thing the native
+ * change hook reports), and this table is in `BOOKKEEPING_TABLES`, so its write NEVER advances the
+ * user-data counter the paired call-home reads to gate its cheap `/sync-digest.json` probe — regardless of
+ * whether iOS delivers the change event inline or a tick late. The earlier fix bracketed a
+ * `shared_circles` column write in `runWhileApplyingSyncSnapshot` (commit eb0de81), but that relied on the
+ * async-delivery suppression CREDIT, which a late-delivered event outlasted once the credit's grace had
+ * drained — so every ~3-minute poll still bumped the counter by N (one per joined circle) and re-pulled the
+ * whole ~17MB snapshot. A GENUINE shared-circle edit — a rename, a membership change — is written to the
+ * `shared_circles` / `shared_circle_members` tables, which are NOT bookkeeping, and still counts.
  */
 export async function setOpCursor(sharedCircleId: string, seq: number): Promise<void> {
-  const database = db;
-  if (!database) return;
-  runWhileApplyingSyncSnapshot(() => {
-    database
-      .update(schema.sharedCircles)
-      .set({ opCursor: seq })
-      .where(eq(schema.sharedCircles.id, sharedCircleId))
-      .run();
-  }, 1);
+  if (!db) return;
+  db.insert(schema.sharedCircleOpCursors)
+    .values({ sharedCircleId, opCursor: seq })
+    .onConflictDoUpdate({
+      target: schema.sharedCircleOpCursors.sharedCircleId,
+      set: { opCursor: seq },
+    })
+    .run();
 }
 
 // --- Members ---------------------------------------------------------------

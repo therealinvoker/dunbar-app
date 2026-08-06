@@ -15,7 +15,18 @@ const listeners = new Set<() => void>();
  * change listener fires on that same row), so if those writes moved the user-data signal the phone
  * would re-pull the whole ~17MB snapshot every idle sync instead of skipping it (see `paired-callhome.ts`).
  */
-const BOOKKEEPING_TABLES = new Set(['paired_desktop', 'import_events']);
+const BOOKKEEPING_TABLES = new Set([
+  'paired_desktop',
+  'import_events',
+  // The per-device shared-circle relay-consumption watermark (see `shared_circle_op_cursors` in
+  // `data/schema.ts`). The foreground poll advances it on its own schedule with no user-data change
+  // behind it, and it never crosses to the paired desktop. Housed in its OWN table PRECISELY so it can
+  // be classified here by table name — the only thing the native change hook reports — instead of
+  // depending on a synchronous scope or the async-delivery suppression credit to catch its write, which
+  // a late-delivered iOS change event outlasted once the credit had drained ("phantom +N on an idle
+  // foreground"). A genuine `shared_circles` edit (rename, roster) is a DIFFERENT table and still counts.
+  'shared_circle_op_cursors',
+]);
 
 /**
  * Per-device BOOKKEEPING KEYS inside the otherwise-synced `settings` table — the key-level counterpart to
