@@ -3,6 +3,17 @@ const mockFetch = jest.fn();
 jest.mock('@/lib/fetch-timeout', () => ({
   fetchWithTimeout: (...args: unknown[]) => mockFetch(...args),
 }));
+// The networked calls route through `relayFetch`, which reads `Platform.OS` and
+// the desktop `window.__dunbarRelayFetch` bridge. Mock react-native's Platform so
+// we can flip between the desktop-web (bridge) and native (direct fetch) paths;
+// default to native so the existing direct-fetch assertions are unaffected.
+jest.mock('react-native', () => ({
+  Platform: {
+    get OS() {
+      return (globalThis as { __mockPlatformOS?: string }).__mockPlatformOS ?? 'ios';
+    },
+  },
+}));
 // The sync module pulls in the repository (and thus the SQLite-backed db) at
 // load time, which has no native binding under Jest. Stub it like the
 // repository tests do; the dormant-backend paths never touch it anyway.
@@ -33,7 +44,23 @@ import {
   mintInfoRequest,
   pullInfoRequestAnswers,
   shouldPullInfoRequests,
+  verifyInfoRequestRegistered,
 } from './info-request-sync';
+
+type MutableGlobal = { __mockPlatformOS?: string; __dunbarRelayFetch?: unknown };
+function setPlatform(os: string | undefined): void {
+  if (os === undefined) delete (globalThis as MutableGlobal).__mockPlatformOS;
+  else (globalThis as MutableGlobal).__mockPlatformOS = os;
+}
+function setRelayBridge(fn: unknown): void {
+  if (fn === undefined) delete (globalThis as MutableGlobal).__dunbarRelayFetch;
+  else (globalThis as MutableGlobal).__dunbarRelayFetch = fn;
+}
+
+afterEach(() => {
+  setPlatform(undefined);
+  setRelayBridge(undefined);
+});
 
 describe('shouldPullInfoRequests', () => {
   const NOW = 1_700_000_000_000;
@@ -265,5 +292,160 @@ describe('pullInfoRequestAnswers aborts the batch on a transport failure', () =>
     const fetchCalls = mockFetch.mock.calls.length;
 
     expect(fetchCalls).toBe(3);
+  });
+});
+
+describe('mintInfoRequest transport (bridge on desktop vs direct on native)', () => {
+  const params = {
+    token: 'tok123456789012345678',
+    ownerRef: 'anon',
+    requesterName: 'Ryan',
+    fields: ['birthday'] as const,
+    expiresAt: Date.now() + 1000,
+  };
+
+  beforeEach(() => {
+    mockBackendConfigured = true;
+    mockFetch.mockReset();
+    setPlatform(undefined);
+    setRelayBridge(undefined);
+  });
+
+  afterAll(() => {
+    mockBackendConfigured = false;
+  });
+
+  it('should route the mint through the desktop main-process bridge on the desktop shell', async () => {
+    const bridge = jest
+      .fn()
+      .mockResolvedValue({ ok: true, status: 200, statusText: 'OK', body: '{}' });
+    setPlatform('web');
+    setRelayBridge(bridge);
+
+    const result = await mintInfoRequest({ ...params, fields: ['birthday'] });
+
+    expect(result).toBe('ok');
+    // The bridge carried it — the webview's own (proxy-blocked) fetch was NOT used.
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(bridge).toHaveBeenCalledTimes(1);
+    const [url] = bridge.mock.calls[0] as [string];
+    expect(url).toBe('https://thedunbar.app/api/friend-update/mint');
+  });
+
+  it('should use the direct fetch on native (no desktop bridge)', async () => {
+    mockFetch.mockResolvedValue({ ok: true });
+
+    const result = await mintInfoRequest({ ...params, fields: ['birthday'] });
+
+    expect(result).toBe('ok');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url] = mockFetch.mock.calls[0] as [string];
+    expect(url).toBe('https://thedunbar.app/api/friend-update/mint');
+  });
+});
+
+describe('mintInfoRequest reports success/failure (send-path gate)', () => {
+  const params = {
+    token: 'tok123456789012345678',
+    ownerRef: 'anon',
+    requesterName: 'Ryan',
+    fields: ['birthday'] as const,
+    expiresAt: Date.now() + 1000,
+  };
+
+  beforeEach(() => {
+    mockFetch.mockReset();
+    setPlatform(undefined);
+    setRelayBridge(undefined);
+  });
+
+  afterAll(() => {
+    mockBackendConfigured = false;
+  });
+
+  it('should return "dormant" without touching the network when the backend is off', async () => {
+    mockBackendConfigured = false;
+
+    const result = await mintInfoRequest({ ...params, fields: ['birthday'] });
+
+    expect(result).toBe('dormant');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('should return "ok" when the backend accepts the mint', async () => {
+    mockBackendConfigured = true;
+    mockFetch.mockResolvedValue({ ok: true });
+
+    const result = await mintInfoRequest({ ...params, fields: ['birthday'] });
+
+    expect(result).toBe('ok');
+  });
+
+  it('should return "failed" (not swallow) on a non-OK response', async () => {
+    mockBackendConfigured = true;
+    mockFetch.mockResolvedValue({ ok: false, status: 500 });
+
+    const result = await mintInfoRequest({ ...params, fields: ['birthday'] });
+
+    expect(result).toBe('failed');
+  });
+
+  it('should return "failed" (not swallow) on a thrown transport/TLS failure', async () => {
+    mockBackendConfigured = true;
+    mockFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+
+    const result = await mintInfoRequest({ ...params, fields: ['birthday'] });
+
+    expect(result).toBe('failed');
+  });
+});
+
+describe('verifyInfoRequestRegistered', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    setPlatform(undefined);
+    setRelayBridge(undefined);
+  });
+
+  afterAll(() => {
+    mockBackendConfigured = false;
+  });
+
+  it('should report true when the public GET resolves (link is live)', async () => {
+    mockBackendConfigured = true;
+    mockFetch.mockResolvedValue({ ok: true, status: 200 });
+
+    const ok = await verifyInfoRequestRegistered('tok123456789012345678');
+
+    expect(ok).toBe(true);
+    const [url] = mockFetch.mock.calls[0] as [string];
+    expect(url).toBe('https://thedunbar.app/api/friend-update/tok123456789012345678');
+  });
+
+  it('should report false when the token is not registered (404)', async () => {
+    mockBackendConfigured = true;
+    mockFetch.mockResolvedValue({ ok: false, status: 404 });
+
+    const ok = await verifyInfoRequestRegistered('deadtoken0000000000000');
+
+    expect(ok).toBe(false);
+  });
+
+  it('should report false on a thrown transport failure', async () => {
+    mockBackendConfigured = true;
+    mockFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+
+    const ok = await verifyInfoRequestRegistered('tok123456789012345678');
+
+    expect(ok).toBe(false);
+  });
+
+  it('should report true (nothing to verify) when the backend is dormant', async () => {
+    mockBackendConfigured = false;
+
+    const ok = await verifyInfoRequestRegistered('tok123456789012345678');
+
+    expect(ok).toBe(true);
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });

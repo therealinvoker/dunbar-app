@@ -53,8 +53,10 @@ jest.mock('@/lib/text-client', () => ({
 }));
 
 const mockMint = jest.fn();
+const mockVerify = jest.fn();
 jest.mock('@/lib/info-request-sync', () => ({
   mintInfoRequest: (...args: unknown[]) => mockMint(...args),
+  verifyInfoRequestRegistered: (...args: unknown[]) => mockVerify(...args),
 }));
 
 const mockSmsAvailable = jest.fn();
@@ -131,6 +133,11 @@ const metrics: Metrics = {
   insets: { top: 47, left: 0, right: 0, bottom: 34 },
 };
 
+// Trees created during a test, unmounted in afterEach so the compose-time mint
+// effect's debounce timer is cleared between tests (an un-cleared 400ms timer
+// would otherwise fire mid-later-test and contaminate mint call counts).
+let activeTrees: TestRenderer.ReactTestRenderer[] = [];
+
 function render(): TestRenderer.ReactTestRenderer {
   let tree!: TestRenderer.ReactTestRenderer;
   act(() => {
@@ -140,6 +147,7 @@ function render(): TestRenderer.ReactTestRenderer {
       </SafeAreaProvider>,
     );
   });
+  activeTrees.push(tree);
   return tree;
 }
 
@@ -155,6 +163,32 @@ const sendButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
 // The editable preview is a multiline TextInput labelled "Message preview".
 const messagePreview = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
   tree.root.find((n) => n.props.accessibilityLabel === 'Message preview');
+
+// The primary CTA pressable — reads "Send" normally and "Try again" after a
+// blocked send — so a retry test can press it regardless of the current label.
+const primaryCta = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.onPress === 'function' &&
+      n.findAll((c) => c.children.includes('Send') || c.children.includes('Try again')).length > 0,
+  )[0];
+
+// The friend-update token embedded in the previewed message body, so a test can
+// assert the SAME token is what gets minted/registered (no drift with the link
+// the user copies).
+const previewTokenOf = (tree: TestRenderer.ReactTestRenderer): string | null => {
+  const value = messagePreview(tree).props.value as string;
+  const match = value.match(/friend-update\/([A-Za-z0-9_-]+)/);
+  return match ? match[1] : null;
+};
+
+// Let the compose-time mint effect's debounce (PREVIEW_MINT_DEBOUNCE_MS = 400)
+// elapse and its async mint settle, using real timers.
+const settleComposeMint = async (): Promise<void> => {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  });
+};
 
 // The "Send by" segments carry an `accessibilityLabel` of `Send by <Label>`
 // (which disambiguates them from the identically-worded "Email" field chip), so
@@ -177,7 +211,11 @@ beforeEach(() => {
   mockPeople = [mockPerson];
   mockCreateInfoRequest.mockReset().mockResolvedValue(undefined);
   mockMarkInfoRequestSent.mockReset().mockResolvedValue(undefined);
-  mockMint.mockReset().mockResolvedValue(undefined);
+  // Default to a landed mint so the existing send paths proceed exactly as before;
+  // the fail-loud suite overrides this to exercise a blocked send. `verify` is the
+  // send-path fallback check and defaults to registered.
+  mockMint.mockReset().mockResolvedValue('ok');
+  mockVerify.mockReset().mockResolvedValue(true);
   mockSmsAvailable.mockReset().mockResolvedValue(true);
   mockSendSMS.mockReset().mockResolvedValue({ result: 'sent' });
   mockComposeEmail.mockReset().mockResolvedValue({ outcome: 'sent', client: 'apple' });
@@ -192,6 +230,13 @@ beforeEach(() => {
   // the global-default suite overrides it per test.
   mockGetDefaultTextChannelSync.mockReset().mockReturnValue(undefined);
   mockTextPicker.props = null;
+});
+
+afterEach(() => {
+  act(() => {
+    activeTrees.forEach((t) => t.unmount());
+  });
+  activeTrees = [];
 });
 
 describe('RequestInfo mint-on-preview', () => {
@@ -277,6 +322,189 @@ describe('RequestInfo mint-on-preview', () => {
     expect(mockCreateInfoRequest).not.toHaveBeenCalled();
     expect(mockMint).not.toHaveBeenCalled();
     expect(mockMarkInfoRequestSent).not.toHaveBeenCalled();
+  });
+});
+
+describe('RequestInfo send fail-loud (never send a dead link)', () => {
+  it('should NOT hit the network to mint just from rendering the preview (non-blocking compose)', () => {
+    // Minting happens only at send; opening the composer must never block on the
+    // backend. The preview still shows the real link built from the stable token.
+    const tree = render();
+
+    const preview = messagePreview(tree);
+    expect(preview.props.value).toContain('/friend-update/');
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(mockVerify).not.toHaveBeenCalled();
+  });
+
+  it('should BLOCK the send and surface an error when the link cannot be registered', async () => {
+    // Mint fails (e.g. a TLS-proxy rejection) AND the fallback GET can't confirm
+    // it either → the link would 404 for the friend, so the send is refused.
+    mockMint.mockResolvedValue('failed');
+    mockVerify.mockResolvedValue(false);
+    const tree = render();
+
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+
+    // The link was NEVER handed off, and nothing was flipped to sent.
+    expect(mockSendSMS).not.toHaveBeenCalled();
+    expect(mockMarkInfoRequestSent).not.toHaveBeenCalled();
+    // A clear, actionable error is shown and the CTA becomes a retry.
+    expect(treeHasText(tree, "Couldn't create the private link")).toBe(true);
+    expect(treeHasText(tree, 'Try again')).toBe(true);
+    // The mint WAS attempted (local row created), and the verify fallback ran.
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockVerify).toHaveBeenCalledTimes(1);
+  });
+
+  it('should PROCEED when mint reports failed but the fallback GET confirms the token is live', async () => {
+    // A prior mint may have actually landed even though its response was lost;
+    // the public GET is the source of truth, so a confirmed-live token still sends.
+    mockMint.mockResolvedValue('failed');
+    mockVerify.mockResolvedValue(true);
+    mockSendSMS.mockResolvedValue({ result: 'sent' });
+    const tree = render();
+
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+
+    expect(mockSendSMS).toHaveBeenCalledTimes(1);
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledTimes(1);
+    expect(treeHasText(tree, "Couldn't create the private link")).toBe(false);
+  });
+
+  it('should retry with the SAME token and send once registration recovers', async () => {
+    // First attempt is blocked; the user taps "Try again" after the network
+    // recovers. The retry must reuse the SAME token (no orphaned/duplicate rows)
+    // and finally send.
+    mockMint.mockResolvedValue('failed');
+    mockVerify.mockResolvedValue(false);
+    mockSendSMS.mockResolvedValue({ result: 'sent' });
+    const tree = render();
+
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+    expect(mockSendSMS).not.toHaveBeenCalled();
+    const firstToken = mockCreateInfoRequest.mock.calls[0][0].token;
+
+    // Network recovers: the next mint lands.
+    mockMint.mockResolvedValue('ok');
+    await act(async () => {
+      await primaryCta(tree).props.onPress();
+    });
+
+    // The link is now sent, reusing the SAME token — the local row was created
+    // exactly once (no duplicate mint row on retry).
+    expect(mockSendSMS).toHaveBeenCalledTimes(1);
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledWith(firstToken);
+    expect(treeHasText(tree, "Couldn't create the private link")).toBe(false);
+  });
+});
+
+describe('RequestInfo compose-time mint (register the previewed link at creation)', () => {
+  it('should mint the previewed link at compose time WITHOUT pressing Send', async () => {
+    const tree = render();
+    const token = previewTokenOf(tree);
+    expect(token).toBeTruthy();
+
+    await settleComposeMint();
+
+    // The link the user can copy is registered — same token as the preview body,
+    // with a local tracking row — and NOTHING was sent.
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockMint.mock.calls[0][0].token).toBe(token);
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    expect(mockCreateInfoRequest.mock.calls[0][0].token).toBe(token);
+    expect(mockCreateInfoRequest.mock.calls[0][0].sent).toBe(false);
+    expect(mockSendSMS).not.toHaveBeenCalled();
+    expect(mockMarkInfoRequestSent).not.toHaveBeenCalled();
+    // The subtle "ready" hint is shown once registered.
+    expect(treeHasText(tree, 'Private link ready')).toBe(true);
+  });
+
+  it('should NOT mint synchronously on render (debounced), then mint exactly once after it settles', async () => {
+    const tree = render();
+
+    // Nothing fires on mount / per render — the mint is debounced.
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(mockCreateInfoRequest).not.toHaveBeenCalled();
+    // While pending, the composer shows the non-blocking "preparing" hint.
+    expect(treeHasText(tree, 'Preparing your private link')).toBe(true);
+
+    await settleComposeMint();
+
+    // Exactly one mint for the stable preview token — not one per render.
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('should reuse the compose-minted token on Send without a second mint or row', async () => {
+    const tree = render();
+    const token = previewTokenOf(tree);
+
+    await settleComposeMint();
+    expect(mockMint).toHaveBeenCalledTimes(1);
+
+    mockSendSMS.mockResolvedValue({ result: 'sent' });
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+
+    // The send reuses the SAME compose-minted token: one row, one mint, one send.
+    expect(mockSendSMS).toHaveBeenCalledTimes(1);
+    expect(mockCreateInfoRequest).toHaveBeenCalledTimes(1);
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockMarkInfoRequestSent).toHaveBeenCalledWith(token);
+  });
+
+  it('should keep the composer usable when the compose-time mint fails, and still block Send', async () => {
+    // Backend registration fails and the fallback GET can't confirm it either.
+    mockMint.mockResolvedValue('failed');
+    mockVerify.mockResolvedValue(false);
+    const tree = render();
+
+    await settleComposeMint();
+
+    // Composer is NOT frozen — the editable preview (with the link) is still there.
+    expect(messagePreview(tree).props.value).toContain('/friend-update/');
+    // A subtle, non-blocking not-ready hint is surfaced.
+    expect(treeHasText(tree, 'ready yet')).toBe(true);
+
+    // The confirmed Send is still fail-loud blocked (the hard guarantee).
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+    expect(mockSendSMS).not.toHaveBeenCalled();
+    expect(treeHasText(tree, "Couldn't create the private link")).toBe(true);
+  });
+
+  it('should route the compose-time mint through the same mint API on the desktop shell', async () => {
+    // Desktop shell: the mint must go through `mintInfoRequest` (which routes via
+    // the relay bridge), never a direct webview fetch. Assert the compose mint
+    // fires here exactly as on native.
+    type ShellGlobal = { __DUNBAR_SQLJS_CLIENT__?: unknown };
+    const w = window as unknown as ShellGlobal;
+    const original = Platform.OS;
+    Platform.OS = 'web';
+    w.__DUNBAR_SQLJS_CLIENT__ = {};
+    try {
+      const tree = render();
+      const token = previewTokenOf(tree);
+
+      await settleComposeMint();
+
+      expect(mockMint).toHaveBeenCalledTimes(1);
+      expect(mockMint.mock.calls[0][0].token).toBe(token);
+    } finally {
+      Platform.OS = original;
+      delete w.__DUNBAR_SQLJS_CLIENT__;
+    }
   });
 });
 

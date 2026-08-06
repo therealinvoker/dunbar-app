@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as SMS from 'expo-sms';
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Grabber } from '@/components/Grabber';
@@ -41,7 +41,7 @@ import {
   parseLockParam,
   parsePresetFields,
 } from '@/lib/info-request';
-import { mintInfoRequest } from '@/lib/info-request-sync';
+import { mintInfoRequest, verifyInfoRequestRegistered } from '@/lib/info-request-sync';
 import {
   type DefaultTextChannel,
   getDefaultTextChannelSync,
@@ -78,6 +78,32 @@ type Phase = 'compose' | 'running' | 'done';
 
 /** Tally of what actually happened once the run finishes. */
 type RunResult = { sent: number; skipped: number; cancelled: boolean; textCopied: boolean };
+
+/**
+ * A per-person session token cache entry. `registered` is whether the backend
+ * accepted the mint (the send path refuses to hand off a link that isn't);
+ * `sent` guards against re-delivering an already-sent link on retry; and
+ * `mintedFieldsKey` records the field set last successfully registered, so a
+ * material field change re-issues the mint for the SAME token (the backend
+ * upserts by token) rather than shipping a stale form.
+ */
+type MintedEntry = {
+  token: string;
+  expiresAt: number;
+  registered: boolean;
+  sent: boolean;
+  mintedFieldsKey?: string;
+};
+
+/**
+ * Debounce for the single-contact COMPOSE-TIME mint: the previewed link is
+ * registered this long after the last field/name edit settles, so rapid edits
+ * coalesce into one mint instead of spamming the backend per keystroke.
+ */
+const PREVIEW_MINT_DEBOUNCE_MS = 400;
+
+/** UI state for the previewed link's registration, driving a subtle, non-blocking hint. */
+type PreviewLinkStatus = 'preparing' | 'ready' | 'unavailable';
 
 export default function RequestInfo() {
   const styles = useThemedStyles(makeStyles);
@@ -139,6 +165,16 @@ export default function RequestInfo() {
   );
 
   const [phase, setPhase] = useState<Phase>('compose');
+  // A user-facing error shown when a confirmed send had to be BLOCKED because the
+  // friend-update link could not be registered with the backend (so it would land
+  // on "Link not found"). Non-null returns the composer to its editable state with
+  // the Send button acting as retry. Cleared when a fresh send run starts.
+  const [sendError, setSendError] = useState<string | null>(null);
+  // Registration status of the single-contact PREVIEW link, so a subtle hint can
+  // tell the user their private link is being prepared (and the confirmed-send
+  // gate stays the hard guarantee). Starts optimistic-in-progress; the
+  // compose-time mint effect drives it to 'ready' / 'unavailable'.
+  const [previewLinkStatus, setPreviewLinkStatus] = useState<PreviewLinkStatus>('preparing');
   const [progress, setProgress] = useState(0);
   const [currentPerson, setCurrentPerson] = useState<Person | null>(null);
   const [result, setResult] = useState<RunResult | null>(null);
@@ -147,11 +183,18 @@ export default function RequestInfo() {
   const cancelRef = useRef(false);
   // Per-compose-session token cache, keyed by person id. The token is MINTED
   // (backend + local "Waiting on…" row) the first time a person's link is
-  // previewed, so a copied-but-never-sent link resolves immediately. Re-previews
-  // (or a later confirmed send) reuse the same token — we never mint a fresh
-  // token per keystroke/re-open, avoiding orphaned/duplicate rows. Abandoned
-  // previews are swept by the existing 60-day TTL + purge.
-  const mintedRef = useRef<Map<string, { token: string; expiresAt: number }>>(new Map());
+  // prepared, so re-previews (or a later confirmed send / retry) reuse the same
+  // token — we never mint a fresh token per keystroke/re-open, avoiding
+  // orphaned/duplicate rows. `registered` tracks whether the backend actually
+  // accepted the mint (a dead link is refused at send until this is true), and
+  // `sent` guards against re-sending an already-delivered link when the user
+  // retries a batch after a mid-run failure. Abandoned previews are swept by the
+  // existing 60-day TTL + purge.
+  const mintedRef = useRef<Map<string, MintedEntry>>(new Map());
+  // Serializes per-person mint calls so the COMPOSE-TIME background mint and a
+  // simultaneous confirmed Send can never race into two rows / two mints — the
+  // second caller observes the first's result (already registered → no-op).
+  const mintChainRef = useRef<Map<string, Promise<unknown>>>(new Map());
   // A single, stable friend-update token minted once at mount, so the editable
   // preview can show the REAL link BEFORE any DB/backend write. The single-contact
   // send loop's `ensureMinted` consumes this same token, so the previewed link is
@@ -314,10 +357,151 @@ export default function RequestInfo() {
     if (trimmed) setUserName(trimmed);
   };
 
+  // The requested fields in canonical order + a stable key, shared by the preview
+  // body, the compose-time mint, and the send path so all three register/show the
+  // SAME field set.
+  const orderedComposeFields = useMemo(
+    () => FIELD_OPTIONS.filter((f) => fields.includes(f)),
+    [fields],
+  );
+  const composeFieldsKey = orderedComposeFields.join(',');
+
+  // Register a friend-update token with the backend + local tracking row, keyed by
+  // person so the preview, a retry, and the confirmed send all share ONE token
+  // (no orphans, no drift with the shown link). Returns whether the link is
+  // `registered` — the SEND path refuses to hand off one that isn't. Idempotent:
+  // the local row is created ONCE; the backend mint (which upserts by token) is
+  // (re)issued only while unregistered OR when the requested fields materially
+  // changed, and NEVER mints a new token in single-contact mode (it reuses the
+  // stable `previewToken`). Routes through `relayFetch` (via `mintInfoRequest` /
+  // `verifyInfoRequestRegistered`), so on the desktop shell it uses the TLS-safe
+  // main-process bridge rather than the webview's own (proxy-blocked) fetch.
+  const doEnsureMinted = useCallback(
+    async (
+      person: Person,
+      channel: 'text' | 'email',
+      fieldsForMint: InfoField[],
+      ownerRef: string,
+    ): Promise<MintedEntry> => {
+      const fieldsKey = fieldsForMint.join(',');
+      let entry = mintedRef.current.get(person.id);
+      if (!entry) {
+        // Single-contact mode reuses the token the editable preview already shows
+        // (so the minted link matches what the user reads + copies); bulk/circle
+        // sends mint a fresh per-friend token.
+        const reusePreview = singleMode && person.id === singlePerson?.id;
+        const token = reusePreview ? previewToken.token : generateFriendUpdateToken();
+        const expiresAt = reusePreview ? previewToken.expiresAt : Date.now() + INFO_REQUEST_TTL_MS;
+        entry = { token, expiresAt, registered: false, sent: false, mintedFieldsKey: undefined };
+        mintedRef.current.set(person.id, entry);
+        await createInfoRequest({
+          personId: person.id,
+          token,
+          fields: fieldsForMint,
+          medium: channel,
+          expiresAt,
+          sent: false,
+        });
+      }
+      if (!entry.registered || entry.mintedFieldsKey !== fieldsKey) {
+        const mint = await mintInfoRequest({
+          token: entry.token,
+          ownerRef,
+          requesterName: userName,
+          firstName: firstNameOf(person.name),
+          knownName: person.name,
+          fields: fieldsForMint,
+          expiresAt: entry.expiresAt,
+        });
+        // `ok` landed; `dormant` means the backend is intentionally off (ships-
+        // safely mode) and must NOT block the send. Anything else: fall back to a
+        // public GET in case a prior attempt actually registered even though its
+        // response was lost, so a flaky response never blocks a live link.
+        const ok =
+          mint === 'ok' || mint === 'dormant' || (await verifyInfoRequestRegistered(entry.token));
+        entry.registered = ok;
+        if (ok) entry.mintedFieldsKey = fieldsKey;
+      }
+      return entry;
+    },
+    [singleMode, singlePerson, previewToken, userName],
+  );
+
+  // Serialize per-person mint calls behind a chain so a compose-time background
+  // mint and a simultaneous Send never both create the row / both POST. The chain
+  // never rejects, so one failed attempt can't wedge the next.
+  const ensureMinted = useCallback(
+    (
+      person: Person,
+      channel: 'text' | 'email',
+      fieldsForMint: InfoField[],
+      ownerRef: string,
+    ): Promise<MintedEntry> => {
+      const prev = mintChainRef.current.get(person.id) ?? Promise.resolve();
+      const next = prev
+        .catch(() => undefined)
+        .then(() => doEnsureMinted(person, channel, fieldsForMint, ownerRef));
+      mintChainRef.current.set(person.id, next);
+      return next;
+    },
+    [doEnsureMinted],
+  );
+
+  // COMPOSE-TIME (creation-time) mint for the single-contact preview: the moment
+  // the composer has a valid person + name + fields, register `previewToken` in
+  // the BACKGROUND so the link the user copies from the editable preview is live
+  // no matter how they deliver it (copy, manual send, or the in-app Send loop) —
+  // not only when they complete Send. Debounced so rapid field/name edits don't
+  // spam mints, and single-flighted + token-stable via `ensureMinted` (one token;
+  // the backend upserts by it). Never blocks the composer; a failure just leaves
+  // the send-path gate to catch it. Desktop routes through the relay bridge, same
+  // as the send path. Only relevant to single-contact mode (bulk mints per friend
+  // at send, and has no single shown link to keep live).
+  useEffect(() => {
+    if (!singleMode || phase !== 'compose' || !singlePerson) return;
+    if (!userName.trim() || orderedComposeFields.length === 0) return;
+    let cancelled = false;
+    const channel: 'text' | 'email' = medium === 'email' ? 'email' : 'text';
+    const timer = setTimeout(async () => {
+      // Set inside the debounced callback (not the effect body) so a rapid edit
+      // that reschedules doesn't churn state; the initial `useState('preparing')`
+      // covers the first render.
+      setPreviewLinkStatus('preparing');
+      const ownerRef = await getOrCreateAnonId().catch(() => '');
+      if (cancelled) return;
+      try {
+        const entry = await ensureMinted(singlePerson, channel, orderedComposeFields, ownerRef);
+        if (cancelled) return;
+        setPreviewLinkStatus(
+          entry.registered && entry.mintedFieldsKey === composeFieldsKey ? 'ready' : 'unavailable',
+        );
+      } catch {
+        if (!cancelled) setPreviewLinkStatus('unavailable');
+      }
+    }, PREVIEW_MINT_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // `singlePerson` identity can churn with the people list; the mint is
+    // idempotent + debounced, so a redundant run is a cheap no-op.
+  }, [
+    singleMode,
+    phase,
+    singlePerson,
+    userName,
+    orderedComposeFields,
+    composeFieldsKey,
+    medium,
+    previewToken.token,
+    ensureMinted,
+  ]);
+
   const start = async () => {
     if (!canStart) return;
     cancelRef.current = false;
     setResult(null);
+    setSendError(null);
     setPhase('running');
 
     // On the Electron desktop shell `expo-sms` is unavailable, so the text
@@ -330,8 +514,8 @@ export default function RequestInfo() {
     const smsAvailable = desktop ? false : await SMS.isAvailableAsync().catch(() => false);
     const ownerRef = await getOrCreateAnonId().catch(() => '');
 
-    // Order the requested fields consistently for the message body.
-    const orderedFields = FIELD_OPTIONS.filter((f) => fields.includes(f));
+    // Order the requested fields consistently for the message body + mint.
+    const orderedFields = orderedComposeFields;
 
     let sent = 0;
     let skipped = 0;
@@ -339,54 +523,28 @@ export default function RequestInfo() {
     // done screen can hint the user to paste it into Messages.
     let textCopied = false;
 
-    // Mint + locally track a person's token the FIRST time their link is
-    // prepared this session, then reuse it on every re-preview (and on the
-    // eventual confirmed send) so we never mint a fresh, orphaned token per
-    // re-open. The row is created NOT-sent: it's polled for answers like any
-    // pending request, but withheld from the "Waiting on…" badge until a real
-    // send flips it via `markInfoRequestSent`. Abandoned previews are swept by
-    // the existing 60-day TTL + purge. Best-effort mint never blocks the
-    // composer. The `info_requests.medium` column is 'text' | 'email' only, so
-    // persist the RESOLVED per-person channel — never the 'both' mode.
-    const ensureMinted = async (
-      person: Person,
-      channel: 'text' | 'email',
-    ): Promise<{ token: string; expiresAt: number }> => {
-      const existing = mintedRef.current.get(person.id);
-      if (existing) return existing;
-      // Single-contact mode reuses the token the editable preview already showed
-      // (so the minted link matches what the user reviewed); bulk/circle sends
-      // mint a fresh per-friend token.
-      const reusePreview = singleMode && person.id === singlePerson?.id;
-      const token = reusePreview ? previewToken.token : generateFriendUpdateToken();
-      const expiresAt = reusePreview ? previewToken.expiresAt : Date.now() + INFO_REQUEST_TTL_MS;
-      const entry = { token, expiresAt };
-      mintedRef.current.set(person.id, entry);
-      await createInfoRequest({
-        personId: person.id,
-        token,
-        fields: orderedFields,
-        medium: channel,
-        expiresAt,
-        sent: false,
-      });
-      await mintInfoRequest({
-        token,
-        ownerRef,
-        requesterName: userName,
-        firstName: firstNameOf(person.name),
-        knownName: person.name,
-        fields: orderedFields,
-        expiresAt,
-      });
-      return entry;
+    // Flip a person's tracking row to sent locally + in the session cache so a
+    // retry after a mid-batch failure never re-delivers an already-sent link.
+    const recordSent = async (person: Person, token: string): Promise<void> => {
+      await markInfoRequestSent(token);
+      const entry = mintedRef.current.get(person.id);
+      if (entry) entry.sent = true;
+      sent += 1;
     };
+
+    // Set once a confirmed send is BLOCKED because the link couldn't be
+    // registered — the loop stops and the composer resurfaces the error + retry.
+    let blocked = false;
 
     for (let i = 0; i < members.length; i += 1) {
       if (cancelRef.current) break;
       const person = members[i];
       setProgress(i + 1);
       setCurrentPerson(person);
+
+      // A retry after a mid-batch block reruns the loop from the top; anyone
+      // already delivered this session is skipped so their link is never re-sent.
+      if (mintedRef.current.get(person.id)?.sent) continue;
 
       let channel = resolveChannel(person, medium);
       // Single-contact Text fallback: Apple Messages accepts an email participant,
@@ -425,7 +583,14 @@ export default function RequestInfo() {
           skipped += 1;
           continue;
         }
-        const { token } = await ensureMinted(person, 'text');
+        const { token, registered } = await ensureMinted(person, 'text', orderedFields, ownerRef);
+        // FAIL-LOUD gate: never hand off a link the backend didn't register — it
+        // would land the friend on "Link not found". Stop the run and resurface
+        // the composer with a retry (the token is cached, so a retry reuses it).
+        if (!registered) {
+          blocked = true;
+          break;
+        }
         // Single-contact mode sends the EXACT text shown in the editable preview
         // (the user's edits win). Bulk/circle runs compose per-friend so each
         // gets their own first name + private link.
@@ -448,10 +613,7 @@ export default function RequestInfo() {
           // `'opened'` convention — it counts as sent; a failed launch leaves the
           // minted row un-sent.
           const launched = await openText('whatsapp', person.phone, body);
-          if (launched) {
-            sent += 1;
-            await markInfoRequestSent(token);
-          }
+          if (launched) await recordSent(person, token);
         } else if (desktop) {
           // Desktop Messages: TRY a TRUE background send first (macOS Messages via
           // AppleScript — no compose window, no paste). The Preview step the user
@@ -461,8 +623,7 @@ export default function RequestInfo() {
           // send counts as sent WITHOUT copying to the clipboard.
           const bgSend = await sendDesktopMessage(textHandle, body);
           if (bgSend.ok) {
-            sent += 1;
-            await markInfoRequestSent(token);
+            await recordSent(person, token);
           } else {
             // Background send unavailable / denied / failed → FALL BACK to today's
             // behavior: copy the body (macOS Messages ignores sms: body params) and
@@ -472,25 +633,27 @@ export default function RequestInfo() {
             const opened = await openDesktopTextComposer(textHandle, body);
             if (opened) {
               textCopied = true;
-              sent += 1;
-              await markInfoRequestSent(token);
+              await recordSent(person, token);
             }
           }
         } else {
           const { result: smsResult } = await SMS.sendSMSAsync([textHandle], body).catch(() => ({
             result: 'error' as const,
           }));
-          if (smsResultCountsAsSent(smsResult)) {
-            sent += 1;
-            await markInfoRequestSent(token);
-          }
+          if (smsResultCountsAsSent(smsResult)) await recordSent(person, token);
         }
       } else {
         if (!person.email) {
           skipped += 1;
           continue;
         }
-        const { token } = await ensureMinted(person, 'email');
+        const { token, registered } = await ensureMinted(person, 'email', orderedFields, ownerRef);
+        // FAIL-LOUD gate (see the text branch): a link the backend didn't register
+        // would 404 for the friend, so block the send and offer a retry instead.
+        if (!registered) {
+          blocked = true;
+          break;
+        }
         const body = singleMode
           ? previewValue
           : personalize(
@@ -506,12 +669,24 @@ export default function RequestInfo() {
           body,
         });
         if (result && emailOutcomeCountsAsSent(result.outcome)) {
-          sent += 1;
-          await markInfoRequestSent(token);
+          await recordSent(person, token);
         } else if (!result || result.outcome === 'unavailable') {
           skipped += 1;
         }
       }
+    }
+
+    // A blocked send returns to the composer (not the done screen) with a clear,
+    // actionable error; the Send button then retries with the SAME cached token.
+    // Any friends already delivered before the block keep their sent state, so the
+    // retry resumes rather than re-sending them.
+    if (blocked) {
+      setSendError(
+        "Couldn't create the private link — it wouldn't have worked for your friend. " +
+          'Check your connection and tap Send to try again.',
+      );
+      setPhase('compose');
+      return;
     }
 
     setResult({ sent, skipped, cancelled: cancelRef.current, textCopied });
@@ -695,6 +870,31 @@ export default function RequestInfo() {
                   accessibilityLabel="Message preview"
                   style={[styles.input, styles.messageInput]}
                 />
+                {/* Subtle, non-blocking status for the previewed link: it's minted
+                    in the background at compose time, so the link the user copies
+                    from this body is already live. The confirmed-send gate remains
+                    the hard guarantee if this hasn't landed yet. */}
+                {orderedComposeFields.length > 0 && hasName ? (
+                  <Muted
+                    accessibilityLabel={`Private link ${previewLinkStatus}`}
+                    style={[
+                      styles.hint,
+                      styles.linkStatus,
+                      previewLinkStatus === 'unavailable' && styles.linkStatusWarn,
+                    ]}>
+                    {previewLinkStatus === 'preparing'
+                      ? 'Preparing your private link…'
+                      : previewLinkStatus === 'ready'
+                        ? 'Private link ready — safe to copy and share.'
+                        : 'Your private link isn’t ready yet — it’ll be created when you send.'}
+                  </Muted>
+                ) : null}
+              </View>
+            ) : null}
+
+            {sendError ? (
+              <View style={styles.errorCard} accessibilityRole="alert">
+                <Body style={styles.errorText}>{sendError}</Body>
               </View>
             ) : null}
 
@@ -703,7 +903,7 @@ export default function RequestInfo() {
               disabled={!canStart}
               accessibilityRole="button"
               style={[styles.startBtn, !canStart && styles.startBtnDisabled]}>
-              <Body style={styles.startBtnText}>Send</Body>
+              <Body style={styles.startBtnText}>{sendError ? 'Try again' : 'Send'}</Body>
             </Pressable>
             {fields.length === 0 ? (
               <Muted style={styles.hint}>Pick at least one thing to ask for.</Muted>
@@ -896,6 +1096,25 @@ const makeStyles = (c: Palette) =>
     summaryText: {
       fontSize: 13.5,
       lineHeight: 20,
+    },
+    errorCard: {
+      marginTop: Spacing.lg,
+      padding: 14,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.danger,
+      backgroundColor: c.surface,
+    },
+    errorText: {
+      fontSize: 13.5,
+      lineHeight: 20,
+      color: c.danger,
+    },
+    linkStatus: {
+      marginTop: 8,
+    },
+    linkStatusWarn: {
+      color: c.danger,
     },
     startBtn: {
       alignItems: 'center',

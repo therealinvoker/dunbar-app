@@ -2,12 +2,23 @@
  * Networked half of the "information assistant" flow: minting a request on the
  * backend when it's sent, and polling for + applying the friend's answer later.
  *
- * Every call here is BEST-EFFORT and silently no-ops when the backend isn't
- * configured (`MINT_API_SECRET` empty), so the feature ships safely before the
- * server is live: the user can still compose + send the friend-update link and
- * the request is tracked locally; only the round-trip is dormant. Nothing here
- * ever throws to its caller — the send flow must never be blocked by the
- * network, and the foreground pull swallows errors like `syncNewContacts`.
+ * TRANSPORT: every call routes through {@link relayFetch}, which prefers the
+ * desktop main-process bridge (`window.__dunbarRelayFetch`) when running inside
+ * the Electron shell and otherwise falls back to a direct {@link fetchWithTimeout}
+ * on native / standalone web. This is REQUIRED, not cosmetic: inside the desktop
+ * <webview> a corporate TLS-inspection proxy makes Chromium reject the re-signed
+ * `thedunbar.app` cert, so EVERY direct HTTPS call fails at the TLS layer — which
+ * is exactly how a minted-but-never-registered token became a dead link. The main
+ * process uses the system trust store, so the bridge succeeds where the webview
+ * can't (same fix already shipped for shared circles + geocoding).
+ *
+ * BEST-EFFORT vs FAIL-LOUD: the background poll + purge stay best-effort and
+ * silently no-op when the backend isn't configured (`MINT_API_SECRET` empty) or a
+ * transport error occurs — they must never surface an error. But {@link
+ * mintInfoRequest} now REPORTS its outcome (`ok` / `dormant` / `failed`) and
+ * {@link verifyInfoRequestRegistered} can confirm a token actually resolves, so
+ * the user-initiated SEND path can gate on a registered token and refuse to hand
+ * off a dead link.
  */
 
 import {
@@ -22,7 +33,7 @@ import {
   MINT_API_SECRET,
   isFriendUpdateBackendConfigured,
 } from '@/lib/config';
-import { fetchWithTimeout } from '@/lib/fetch-timeout';
+import { relayFetch } from '@/lib/shared-circles/relay-fetch';
 
 /** Settings key holding the epoch-ms of the last successful pull (throttle cursor). */
 export const INFO_REQUESTS_LAST_PULL_KEY = 'info_requests_last_pull';
@@ -68,27 +79,69 @@ export type MintInfoRequestParams = {
 };
 
 /**
- * Register a freshly-minted request with the backend so the friend-update form
- * knows which fields to ask for. No-ops silently when the backend is dormant,
- * and swallows any error — the caller MUST NOT block the composer on this.
+ * The outcome of a mint attempt, so the SEND path can gate on a registered token:
+ *   - `ok`      — the backend accepted the mint (the link now resolves);
+ *   - `dormant` — the backend is not configured (`MINT_API_SECRET` empty), so the
+ *                 feature is intentionally off; there is nothing to register with
+ *                 and the caller must NOT block on it (ships-safely mode);
+ *   - `failed`  — the backend is configured but the mint did not land (non-2xx or
+ *                 a transport/TLS failure). The caller MUST treat the link as not
+ *                 yet safe to send.
  */
-export async function mintInfoRequest(params: MintInfoRequestParams): Promise<void> {
-  if (!isFriendUpdateBackendConfigured()) return;
+export type MintResult = 'ok' | 'dormant' | 'failed';
+
+/**
+ * Register a freshly-minted request with the backend so the friend-update form
+ * knows which fields to ask for, returning a {@link MintResult} so the SEND path
+ * can refuse to hand off a dead link. Never throws (a transport/TLS failure maps
+ * to `'failed'`), so a caller that wants the old best-effort behavior can simply
+ * ignore the return value. No-ops (`'dormant'`) when the backend is dormant.
+ *
+ * Routes through {@link relayFetch} so on the desktop shell it uses the
+ * main-process bridge (system trust store) rather than the webview's own fetch,
+ * which a TLS-inspection proxy would otherwise reject — see the module header.
+ */
+export async function mintInfoRequest(params: MintInfoRequestParams): Promise<MintResult> {
+  if (!isFriendUpdateBackendConfigured()) return 'dormant';
   try {
-    await fetchWithTimeout(`${FRIEND_UPDATE_BASE_URL}/api/friend-update/mint`, {
+    const res = await relayFetch(`${FRIEND_UPDATE_BASE_URL}/api/friend-update/mint`, {
       method: 'POST',
       headers: secretHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(params),
     });
+    return res.ok ? 'ok' : 'failed';
   } catch {
-    // Best-effort: a failed mint must never stop the user from sending.
+    // A thrown fetch is a transport-level failure (offline / DNS / timeout / a
+    // TLS-proxy cert rejection). Report it so the SEND path can block + retry
+    // rather than silently sending a link that was never registered.
+    return 'failed';
+  }
+}
+
+/**
+ * Confirm a token is actually registered by doing the SAME public GET the
+ * friend's browser will (`GET /api/friend-update/:token`) — a 2xx means the link
+ * resolves. Used by the SEND path as a fallback when a mint attempt didn't report
+ * `'ok'` (a prior attempt may have landed even though the response was lost), so a
+ * genuinely-registered token isn't blocked on a flaky response. `true` when the
+ * backend is dormant (nothing to verify against). Never throws.
+ */
+export async function verifyInfoRequestRegistered(token: string): Promise<boolean> {
+  if (!isFriendUpdateBackendConfigured()) return true;
+  try {
+    // No secret header: mirror the friend's real (public) request exactly, so a
+    // 2xx here is a true liveness signal for the link we're about to send.
+    const res = await relayFetch(`${FRIEND_UPDATE_BASE_URL}/api/friend-update/${token}`);
+    return res.ok;
+  } catch {
+    return false;
   }
 }
 
 /** Delete the server-side copy of an answered request once the app has applied it. */
 async function purgeInfoRequest(token: string): Promise<void> {
   try {
-    await fetchWithTimeout(`${FRIEND_UPDATE_BASE_URL}/api/friend-update/${token}/purge`, {
+    await relayFetch(`${FRIEND_UPDATE_BASE_URL}/api/friend-update/${token}/purge`, {
       method: 'POST',
       headers: secretHeaders(),
     });
@@ -122,7 +175,7 @@ export async function pullInfoRequestAnswers(): Promise<void> {
     const pending = await listInfoRequests({ status: 'pending' });
     for (const req of pending) {
       try {
-        const res = await fetchWithTimeout(
+        const res = await relayFetch(
           `${FRIEND_UPDATE_BASE_URL}/api/friend-update/${req.token}/answer`,
           { headers: secretHeaders() },
         );
