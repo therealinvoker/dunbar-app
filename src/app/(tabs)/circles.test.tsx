@@ -1791,9 +1791,19 @@ describe('Circles native swipe paradigm (Platform guard)', () => {
   });
 });
 
-// The within-circle sort control (A–Z / Last contacted) + the overdue-rhythm
-// card tint are shared cross-platform; here we lock in the NATIVE behavior.
-const sortChips = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+// The within-circle sort control (a "Sort" dropdown of A–Z / Last contacted /
+// Has photo) + the overdue-rhythm card tint are shared cross-platform; here we
+// lock in the NATIVE behavior. The trigger's label starts "Sort friends by …";
+// the dropdown option rows start "Sort by …".
+const sortTrigger = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel.startsWith('Sort friends by') &&
+      typeof n.props.onPress === 'function',
+  )[0];
+
+const sortOptions = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll(
     (n) =>
       typeof n.props.accessibilityLabel === 'string' &&
@@ -1814,26 +1824,42 @@ describe('Circles within-circle sort control (native)', () => {
     (setSetting as jest.Mock).mockClear();
   });
 
-  it('should render A–Z (active, ascending) and Last contacted chips by default', () => {
+  it('should show the active sort (A–Z, ascending) on the trigger by default', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
-    const chips = sortChips(tree);
-    const az = chips.find((c) => /A–Z/.test(c.props.accessibilityLabel));
-    const recent = chips.find((c) => c.props.accessibilityLabel === 'Sort by Last contacted');
+    const trigger = sortTrigger(tree);
 
-    expect(az?.props.accessibilityLabel).toBe('Sort by A–Z, ascending (tap to reverse)');
-    expect(recent).toBeDefined();
+    expect(trigger?.props.accessibilityLabel).toBe(
+      'Sort friends by A–Z, ascending. Tap to change',
+    );
   });
 
-  it('should persist the chosen sort when a field chip is tapped', () => {
+  it('should open a dropdown of all options (A–Z active) when the trigger is tapped', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
-    const recent = sortChips(tree).find(
-      (c) => c.props.accessibilityLabel === 'Sort by Last contacted',
-    );
+    act(() => {
+      sortTrigger(tree)!.props.onPress();
+    });
 
+    const labels = sortOptions(tree).map((o) => o.props.accessibilityLabel);
+
+    expect(labels).toContain('Sort by A–Z, ascending (selected, tap to reverse)');
+    expect(labels).toContain('Sort by Last contacted');
+    expect(labels).toContain('Sort by Has photo');
+  });
+
+  it('should persist the chosen sort when an option is picked (Last contacted → desc)', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    act(() => {
+      sortTrigger(tree)!.props.onPress();
+    });
+    const recent = sortOptions(tree).find(
+      (o) => o.props.accessibilityLabel === 'Sort by Last contacted',
+    );
     act(() => {
       recent!.props.onPress();
     });
@@ -1841,6 +1867,23 @@ describe('Circles within-circle sort control (native)', () => {
     // Switching field lands on that field's default direction (recent → desc)
     // and is written through the same settings mechanism as the theme prefs.
     expect(setSetting).toHaveBeenCalledWith('circle_member_sort', 'recent:desc');
+  });
+
+  it('should persist a Has photo sort (photo → asc) when that option is picked', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    act(() => {
+      sortTrigger(tree)!.props.onPress();
+    });
+    const photo = sortOptions(tree).find(
+      (o) => o.props.accessibilityLabel === 'Sort by Has photo',
+    );
+    act(() => {
+      photo!.props.onPress();
+    });
+
+    expect(setSetting).toHaveBeenCalledWith('circle_member_sort', 'photo:asc');
   });
 });
 

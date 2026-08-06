@@ -51,15 +51,16 @@ export type CirclesBoardProps = {
   /** Name formatter (respects the user's given/family name-order preference). */
   displayName: (name: string) => string;
   /**
-   * The active within-circle member sort (A–Z or Last contacted). The people in
-   * `byCircle` are ALREADY ordered by this (the shared `Circles` screen sorts
-   * once for both surfaces); the board only needs it to render the sort control
-   * and reflect the current field + direction.
+   * The active within-circle member sort (A–Z, Last contacted, or Has photo).
+   * The people in `byCircle` are ALREADY ordered by this (the shared `Circles`
+   * screen sorts once for both surfaces); the board only needs it to render the
+   * sort control and reflect the current field + direction.
    */
   sort: CircleSort;
   /**
-   * Tap a sort field: re-tapping the active field flips its direction, tapping
-   * the other switches to it. The screen recomputes + persists the choice.
+   * Pick a sort field (from the dropdown): re-picking the active field flips its
+   * direction, picking another switches to it. The screen recomputes + persists
+   * the choice.
    */
   onSelectSortField: (field: CircleSortField) => void;
   /**

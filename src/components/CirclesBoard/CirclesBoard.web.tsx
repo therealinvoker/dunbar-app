@@ -44,7 +44,12 @@ import {
   YOU_DOCK_INIT_STORAGE_KEY,
   YOU_DOCK_MIGRATION_V2_STORAGE_KEY,
 } from '@/lib/circle-column-groups';
-import { sortDirectionArrow } from '@/lib/circle-member-sort';
+import {
+  CIRCLE_SORT_OPTIONS,
+  type CircleSortField,
+  circleSortLabel,
+  sortDirectionArrow,
+} from '@/lib/circle-member-sort';
 import { INTAKE_CIRCLE_KEY, overdueCardTint, sameCircleOrder } from '@/lib/circles';
 import { desktopRailInset } from '@/lib/desktop-shell';
 import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
@@ -1363,11 +1368,12 @@ export function CirclesBoard({
         </div>
       </div>
 
-      {/* Board control row: the within-circle sort chips (A–Z / Last contacted; the
-          actual sort happened upstream, shared with the native pager — these just
-          reflect + toggle it) and the "+ Friend" / "+ Circle" add chips pushed to
-          the right. Search (both PEOPLE and MESSAGES) now lives entirely in the
-          global top-right header box, so the board no longer owns a search field. */}
+      {/* Board control row: the within-circle sort DROPDOWN (A–Z / Last contacted /
+          Has photo; the actual sort happened upstream, shared with the native
+          pager — this just reflects + changes it) and the "+ Friend" / "+ Circle"
+          add chips pushed to the right. Search (both PEOPLE and MESSAGES) now
+          lives entirely in the global top-right header box, so the board no longer
+          owns a search field. */}
       <div
         style={{
           display: 'flex',
@@ -1379,20 +1385,7 @@ export function CirclesBoard({
           flexWrap: 'wrap',
         }}>
         <span style={{ fontSize: 12.5, fontWeight: 600, color: c.muted }}>Sort</span>
-        <BoardSortChip
-          label="A–Z"
-          active={sort.field === 'name'}
-          direction={sort.direction}
-          colors={c}
-          onClick={() => onSelectSortField('name')}
-        />
-        <BoardSortChip
-          label="Last contacted"
-          active={sort.field === 'recent'}
-          direction={sort.direction}
-          colors={c}
-          onClick={() => onSelectSortField('recent')}
-        />
+        <BoardSortMenu sort={sort} colors={c} onSelectSortField={onSelectSortField} />
         <div style={{ flex: 1 }} />
         {/* Global add actions, styled as chips to match the Sort chips. Board-wide
             (not scoped to a column): "+ Friend" opens the `/new-contact` Dialog
@@ -2388,47 +2381,150 @@ function gripStyle(c: CirclesBoardProps['colors']): CSSProperties {
 }
 
 /**
- * One chip in the board's within-circle sort control. The ACTIVE chip fills
- * with the accent wash, bolds, and appends a direction arrow (↑ asc / ↓ desc);
- * clicking it flips the direction, clicking the other switches fields.
+ * The board's within-circle sort control: a single pill TRIGGER showing the
+ * active option + its direction arrow (↑ asc / ↓ desc) and a ▾ chevron, which
+ * opens a dropdown menu of the sort options (A–Z / Last contacted / Has photo)
+ * rather than cycling one field per click. The active row is accent-tinted with a
+ * check + arrow; clicking it REVERSES the direction (menu stays open so the flip
+ * is visible), clicking another switches fields (and closes). Dismisses on an
+ * outside click or Escape. The pop-out is `position: fixed` (anchored to the
+ * trigger's rect) so the control row's wrapping never clips it.
  */
-function BoardSortChip({
-  label,
-  active,
-  direction,
+function BoardSortMenu({
+  sort,
   colors: c,
-  onClick,
+  onSelectSortField,
 }: {
-  label: string;
-  active: boolean;
-  direction: CirclesBoardProps['sort']['direction'];
+  sort: CirclesBoardProps['sort'];
   colors: CirclesBoardProps['colors'];
-  onClick: () => void;
+  onSelectSortField: (field: CircleSortField) => void;
 }) {
-  return (
-    <button
-      type="button"
-      className="dbc-hdrbtn"
-      aria-pressed={active}
-      aria-label={
-        active
-          ? `Sort by ${label}, ${direction === 'asc' ? 'ascending' : 'descending'} (click to reverse)`
-          : `Sort by ${label}`
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
+  const open = anchor != null;
+
+  const close = useCallback(() => setAnchor(null), []);
+
+  useEffect(() => {
+    if (!open) return;
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close();
       }
-      onClick={onClick}
-      style={{
-        border: `1px solid ${active ? c.accent : c.borderStrong}`,
-        background: active ? c.accentWash : c.surface,
-        padding: '5px 12px',
-        borderRadius: 999,
-        fontSize: 12.5,
-        fontWeight: active ? 700 : 600,
-        color: active ? c.accent : c.muted,
-        cursor: 'pointer',
-        whiteSpace: 'nowrap',
-      }}>
-      {active ? `${label} ${sortDirectionArrow(direction)}` : label}
-    </button>
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open, close]);
+
+  const openMenu = () => {
+    const rect = buttonRef.current?.getBoundingClientRect?.();
+    setAnchor(rect ? { x: rect.left, y: rect.bottom } : { x: 0, y: 0 });
+  };
+
+  const pick = (field: CircleSortField) => {
+    const switching = field !== sort.field;
+    onSelectSortField(field);
+    // Keep the menu open when just reversing the active field's direction so the
+    // arrow flip is visible; close when switching to a different field.
+    if (switching) setAnchor(null);
+  };
+
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 0;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 0;
+  const activeLabel = circleSortLabel(sort.field);
+
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="dbc-hdrbtn"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Sort friends by ${activeLabel}, ${
+          sort.direction === 'asc' ? 'ascending' : 'descending'
+        }. Change sort`}
+        onMouseDown={preventPointerFocus}
+        onClick={() => (open ? close() : openMenu())}
+        style={{
+          border: `1px solid ${c.accent}`,
+          background: c.accentWash,
+          padding: '5px 12px',
+          borderRadius: 999,
+          fontSize: 12.5,
+          fontWeight: 700,
+          color: c.accent,
+          cursor: 'pointer',
+          whiteSpace: 'nowrap',
+        }}>
+        {`${activeLabel} ${sortDirectionArrow(sort.direction)} ▾`}
+      </button>
+      {anchor ? (
+        <>
+          {/* Outside-click backdrop dismisses the menu. */}
+          <div onClick={close} style={{ position: 'fixed', inset: 0, zIndex: 999 }} />
+          <div
+            role="menu"
+            aria-label="Sort friends by"
+            style={{
+              position: 'fixed',
+              top: vh ? Math.min(anchor.y + 4, vh - 8) : anchor.y + 4,
+              left: vw ? Math.min(anchor.x, vw - 8) : anchor.x,
+              minWidth: 180,
+              zIndex: 1000,
+              background: c.surface,
+              border: `1px solid ${c.borderStrong}`,
+              borderRadius: 12,
+              boxShadow: '0 10px 28px rgba(0,0,0,0.28)',
+              padding: 6,
+              color: c.ink,
+              outline: 'none',
+            }}>
+            {CIRCLE_SORT_OPTIONS.map((option) => {
+              const active = option.field === sort.field;
+              return (
+                <button
+                  key={option.field}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={active}
+                  aria-label={
+                    active
+                      ? `Sort by ${option.label}, ${
+                          sort.direction === 'asc' ? 'ascending' : 'descending'
+                        } (selected, click to reverse)`
+                      : `Sort by ${option.label}`
+                  }
+                  onMouseDown={preventPointerFocus}
+                  onClick={() => pick(option.field)}
+                  className="dbc-menuitem"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    width: '100%',
+                    textAlign: 'left',
+                    padding: '8px 10px',
+                    fontSize: 13.5,
+                    border: 'none',
+                    borderRadius: 8,
+                    background: active ? c.accentWash : 'transparent',
+                    cursor: 'pointer',
+                    fontWeight: active ? 700 : 600,
+                    color: active ? c.accent : c.ink,
+                  }}>
+                  <span>{option.label}</span>
+                  {active ? <span aria-hidden="true">{`${sortDirectionArrow(sort.direction)} ✓`}</span> : null}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      ) : null}
+    </>
   );
 }
 

@@ -6,8 +6,9 @@
  * The Circles view historically shows each circle's members A–Z by display
  * name, so the DEFAULT here is name-ascending, which reproduces today's order
  * exactly (least-surprising). Beyond that the user can flip A–Z to descending,
- * or sort by "Last contacted" (most-recent reach-out first by default, with its
- * own asc/desc toggle).
+ * sort by "Last contacted" (most-recent reach-out first by default, with its
+ * own asc/desc toggle), or sort by "Has photo" (people with an avatar photo
+ * grouped ahead of those still on initials, A–Z within each group).
  *
  * "Last contacted" reuses the person's existing last-interaction anchor
  * (`lastContactAt` + `hasRealContact`) — the SAME field the rhythm / overdue
@@ -21,7 +22,7 @@
  */
 
 /** Which key the members are ordered by. */
-export type CircleSortField = 'name' | 'recent';
+export type CircleSortField = 'name' | 'recent' | 'photo';
 
 /** Ascending / descending within the chosen field. */
 export type SortDirection = 'asc' | 'desc';
@@ -36,6 +37,23 @@ export type CircleSort = { field: CircleSortField; direction: SortDirection };
  */
 export const DEFAULT_CIRCLE_SORT: CircleSort = { field: 'name', direction: 'asc' };
 
+/**
+ * The selectable sort options in dropdown order, each paired with its
+ * user-facing label. Single-sourced so the native bottom-sheet menu, the
+ * desktop-web dropdown, and their tests all read the same labels (and stay in
+ * sync when a field is added).
+ */
+export const CIRCLE_SORT_OPTIONS: readonly { field: CircleSortField; label: string }[] = [
+  { field: 'name', label: 'A–Z' },
+  { field: 'recent', label: 'Last contacted' },
+  { field: 'photo', label: 'Has photo' },
+];
+
+/** The user-facing label for a sort field (falls back to the default's label). */
+export function circleSortLabel(field: CircleSortField): string {
+  return CIRCLE_SORT_OPTIONS.find((option) => option.field === field)?.label ?? 'A–Z';
+}
+
 /** The minimal person shape the member sort reads. */
 export type SortablePerson = {
   id: string;
@@ -44,6 +62,12 @@ export type SortablePerson = {
   lastContactAt: number;
   /** true when `lastContactAt` is a REAL contact, not a placeholder add stamp. */
   hasRealContact: boolean;
+  /**
+   * The person's avatar photo source, or absent/empty when they have none. This
+   * is the SAME `photoUri` the friend cards hand to the avatar to decide photo
+   * vs initials, so "Has photo" groups exactly the people shown with a picture.
+   */
+  photoUri?: string;
 };
 
 /**
@@ -53,6 +77,8 @@ export type SortablePerson = {
  * active field is what toggles the direction — see `cycleCircleSort`).
  */
 export function defaultDirectionFor(field: CircleSortField): SortDirection {
+  // Recency reads best most-recent-first (desc); names (A→Z) and "Has photo"
+  // (people WITH a photo first) both read best ascending.
   return field === 'recent' ? 'desc' : 'asc';
 }
 
@@ -73,6 +99,11 @@ export function cycleCircleSort(current: CircleSort, field: CircleSortField): Ci
   return { field, direction: defaultDirectionFor(field) };
 }
 
+/** True when the person has a non-empty avatar photo source. */
+function hasPhoto(person: SortablePerson): boolean {
+  return typeof person.photoUri === 'string' && person.photoUri.length > 0;
+}
+
 /** A stable, case-insensitive name-then-id comparator (always ascending). */
 function compareByName<T extends SortablePerson>(a: T, b: T, getName: (p: T) => string): number {
   const byName = getName(a).localeCompare(getName(b), undefined, { sensitivity: 'base' });
@@ -89,6 +120,9 @@ function compareByName<T extends SortablePerson>(a: T, b: T, getName: (p: T) => 
  *  - `recent` — by `lastContactAt`; `desc` = most-recent first, `asc` = oldest
  *    first. People with no real last-contact anchor (`hasRealContact` false)
  *    always sort to the END (both directions), ordered A–Z among themselves.
+ *  - `photo` — grouped by whether they have an avatar `photoUri`; `asc` =
+ *    has-photo-first, `desc` = no-photo-first. Within each group the order is
+ *    always A–Z (direction flips the GROUP order, not the within-group order).
  */
 export function sortCircleMembers<T extends SortablePerson>(
   members: readonly T[],
@@ -99,6 +133,20 @@ export function sortCircleMembers<T extends SortablePerson>(
   if (sort.field === 'name') {
     const dir = sort.direction === 'asc' ? 1 : -1;
     arr.sort((a, b) => dir * compareByName(a, b, getName));
+    return arr;
+  }
+  if (sort.field === 'photo') {
+    // Group people WITH a photo apart from those still on initials, then keep a
+    // stable A–Z order inside each group. `asc` leads with the has-photo group;
+    // `desc` leads with the no-photo group. Within a group the order never
+    // reverses, so flipping direction just swaps the two blocks.
+    const photoFirst = sort.direction === 'asc';
+    arr.sort((a, b) => {
+      const aHas = hasPhoto(a);
+      const bHas = hasPhoto(b);
+      if (aHas !== bHas) return aHas === photoFirst ? -1 : 1;
+      return compareByName(a, b, getName);
+    });
     return arr;
   }
   // Recency: split real-anchor people from placeholder-only ones (which never
@@ -136,7 +184,7 @@ export function serializeCircleSort(sort: CircleSort): string {
 export function parseCircleSort(raw: string | undefined | null): CircleSort {
   if (!raw) return DEFAULT_CIRCLE_SORT;
   const [field, direction] = raw.split(':');
-  const okField = field === 'name' || field === 'recent';
+  const okField = field === 'name' || field === 'recent' || field === 'photo';
   const okDir = direction === 'asc' || direction === 'desc';
   if (!okField || !okDir) return DEFAULT_CIRCLE_SORT;
   return { field, direction };

@@ -1137,59 +1137,95 @@ describe('CirclesBoard (web)', () => {
     expect(messageAll).toHaveLength(0);
   });
 
-  it('should render the A–Z / Last contacted sort control with the active field arrowed', () => {
-    // Default sort is name-ascending → the "A–Z" chip is active and arrowed (↑),
-    // "Last contacted" is inactive (no arrow).
+  // The sort trigger button: has aria-haspopup="menu" and its label starts with
+  // "Sort friends by" (distinct from the per-column kebab menus).
+  const sortTrigger = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.find(
+      (n) =>
+        n.props?.['aria-haspopup'] === 'menu' &&
+        typeof n.props?.['aria-label'] === 'string' &&
+        n.props['aria-label'].startsWith('Sort friends by'),
+    );
+
+  const openSortMenu = (tree: TestRenderer.ReactTestRenderer): void => {
+    act(() => {
+      sortTrigger(tree).props.onClick();
+    });
+  };
+
+  const sortMenuItem = (
+    tree: TestRenderer.ReactTestRenderer,
+    prefix: string,
+  ): ReactTestInstance =>
+    tree.root.find(
+      (n) =>
+        n.props?.role === 'menuitemradio' &&
+        typeof n.props?.['aria-label'] === 'string' &&
+        n.props['aria-label'].startsWith(prefix),
+    );
+
+  it('should show the active option + arrow on the sort trigger (collapsed by default)', () => {
+    // Default sort is name-ascending → the trigger reads "A–Z ↑ ▾" and the menu
+    // is closed until clicked.
     const tree = renderWeb(makeProps());
 
-    const azChip = tree.root.find(
-      (n) =>
-        typeof n.props?.['aria-label'] === 'string' && /^Sort by A–Z/.test(n.props['aria-label']),
-    );
-    const recentChip = tree.root.find(
-      (n) => n.props?.['aria-label'] === 'Sort by Last contacted',
-    );
+    const trigger = sortTrigger(tree);
 
-    expect(azChip.props['aria-pressed']).toBe(true);
-    expect(azChip.props.children).toBe('A–Z ↑');
-    expect(recentChip.props['aria-pressed']).toBe(false);
-    expect(recentChip.props.children).toBe('Last contacted');
+    expect(trigger.props['aria-expanded']).toBe(false);
+    expect(trigger.props.children).toBe('A–Z ↑ ▾');
+    // No menu rows are rendered while collapsed.
+    expect(tree.root.findAll((n) => n.props?.role === 'menuitemradio')).toHaveLength(0);
   });
 
-  it('should show the descending arrow when the active sort is descending', () => {
+  it('should show the descending arrow on the trigger when the active sort is descending', () => {
     const tree = renderWeb(makeProps({ sort: { field: 'name', direction: 'desc' } }));
 
-    const azChip = tree.root.find(
-      (n) =>
-        typeof n.props?.['aria-label'] === 'string' && /^Sort by A–Z/.test(n.props['aria-label']),
-    );
-
-    expect(azChip.props.children).toBe('A–Z ↓');
+    expect(sortTrigger(tree).props.children).toBe('A–Z ↓ ▾');
   });
 
-  it('should call onSelectSortField with the tapped field (switch other, reverse active)', () => {
+  it('should open a dropdown listing every option with the active one checked', () => {
+    const tree = renderWeb(makeProps());
+    openSortMenu(tree);
+
+    const az = sortMenuItem(tree, 'Sort by A–Z');
+    const recent = sortMenuItem(tree, 'Sort by Last contacted');
+    const photo = sortMenuItem(tree, 'Sort by Has photo');
+
+    expect(az.props['aria-checked']).toBe(true);
+    expect(recent.props['aria-checked']).toBe(false);
+    expect(photo.props['aria-checked']).toBe(false);
+  });
+
+  it('should call onSelectSortField with the picked field for each option', () => {
     const onSelectSortField = jest.fn();
     const tree = renderWeb(makeProps({ onSelectSortField }));
 
-    const azChip = tree.root.find(
-      (n) =>
-        typeof n.props?.['aria-label'] === 'string' && /^Sort by A–Z/.test(n.props['aria-label']),
-    );
-    const recentChip = tree.root.find(
-      (n) => n.props?.['aria-label'] === 'Sort by Last contacted',
-    );
+    // Pick "Last contacted": switching fields closes the menu, so reopen for each.
+    openSortMenu(tree);
+    act(() => sortMenuItem(tree, 'Sort by Last contacted').props.onClick());
+    openSortMenu(tree);
+    act(() => sortMenuItem(tree, 'Sort by Has photo').props.onClick());
+    openSortMenu(tree);
+    act(() => sortMenuItem(tree, 'Sort by A–Z').props.onClick());
 
-    act(() => {
-      recentChip.props.onClick();
-    });
-    act(() => {
-      azChip.props.onClick();
-    });
-
-    // The board just reports the tapped FIELD; the screen decides switch-vs-flip
+    // The board just reports the picked FIELD; the screen decides switch-vs-flip
     // + persistence (unit-tested in circle-member-sort).
     expect(onSelectSortField).toHaveBeenNthCalledWith(1, 'recent');
-    expect(onSelectSortField).toHaveBeenNthCalledWith(2, 'name');
+    expect(onSelectSortField).toHaveBeenNthCalledWith(2, 'photo');
+    expect(onSelectSortField).toHaveBeenNthCalledWith(3, 'name');
+  });
+
+  it('should keep the menu open when re-picking the active option (direction flip)', () => {
+    const onSelectSortField = jest.fn();
+    const tree = renderWeb(makeProps({ onSelectSortField }));
+
+    openSortMenu(tree);
+    act(() => sortMenuItem(tree, 'Sort by A–Z').props.onClick());
+
+    // Re-picking the active field reverses direction and leaves the menu open.
+    expect(onSelectSortField).toHaveBeenCalledWith('name');
+    expect(sortTrigger(tree).props['aria-expanded']).toBe(true);
+    expect(tree.root.findAll((n) => n.props?.role === 'menuitemradio').length).toBeGreaterThan(0);
   });
 
   it('should fill an overdue person\u2019s card with a SOLID circle-color tint (not a wash)', () => {

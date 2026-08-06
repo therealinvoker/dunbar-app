@@ -1,5 +1,7 @@
 /// <reference types="jest" />
 import {
+  CIRCLE_SORT_OPTIONS,
+  circleSortLabel,
   cycleCircleSort,
   DEFAULT_CIRCLE_SORT,
   defaultDirectionFor,
@@ -35,12 +37,24 @@ describe('circle-member-sort', () => {
       expect(isDefault).toBe(true);
     });
 
-    it('should pick a sensible default direction per field (name asc, recent desc)', () => {
+    it('should pick a sensible default direction per field (name/photo asc, recent desc)', () => {
       const nameDir = defaultDirectionFor('name');
       const recentDir = defaultDirectionFor('recent');
+      const photoDir = defaultDirectionFor('photo');
 
       expect(nameDir).toBe('asc');
       expect(recentDir).toBe('desc');
+      expect(photoDir).toBe('asc');
+    });
+
+    it('should expose the dropdown options + labels in order', () => {
+      const fields = CIRCLE_SORT_OPTIONS.map((option) => option.field);
+      const labels = CIRCLE_SORT_OPTIONS.map((option) => option.label);
+
+      expect(fields).toEqual(['name', 'recent', 'photo']);
+      expect(labels).toEqual(['A\u2013Z', 'Last contacted', 'Has photo']);
+      expect(circleSortLabel('photo')).toBe('Has photo');
+      expect(circleSortLabel('name')).toBe('A\u2013Z');
     });
 
     it('should toggle direction when re-tapping the active field, else switch at the field default', () => {
@@ -140,6 +154,59 @@ describe('circle-member-sort', () => {
       const sorted = sortCircleMembers(people, { field: 'recent', direction: 'desc' }, getName);
 
       expect(names(sorted)).toEqual(['Anna', 'Cara', 'Mo', 'Zed']);
+    });
+  });
+
+  describe('sort by photo', () => {
+    it('should group people WITH a photo first (asc), A\u2013Z within each group', () => {
+      const people = [
+        person('1', 'Zoe', { photoUri: 'file://zoe.jpg' }),
+        person('2', 'Bob'),
+        person('3', 'Ada', { photoUri: 'data:image/png;base64,xxx' }),
+        person('4', 'Cy'),
+      ];
+
+      const sorted = sortCircleMembers(people, { field: 'photo', direction: 'asc' }, getName);
+
+      // Ada + Zoe have photos (A\u2013Z), then Bob + Cy on initials (A\u2013Z).
+      expect(names(sorted)).toEqual(['Ada', 'Zoe', 'Bob', 'Cy']);
+    });
+
+    it('should lead with the NO-photo group when descending, still A\u2013Z within groups', () => {
+      const people = [
+        person('1', 'Zoe', { photoUri: 'file://zoe.jpg' }),
+        person('2', 'Bob'),
+        person('3', 'Ada', { photoUri: 'data:image/png;base64,xxx' }),
+        person('4', 'Cy'),
+      ];
+
+      const sorted = sortCircleMembers(people, { field: 'photo', direction: 'desc' }, getName);
+
+      // No-photo group first (Bob, Cy A\u2013Z), then the photo group (Ada, Zoe A\u2013Z).
+      expect(names(sorted)).toEqual(['Bob', 'Cy', 'Ada', 'Zoe']);
+    });
+
+    it('should treat an empty-string photoUri as NO photo', () => {
+      const people = [
+        person('1', 'Ada', { photoUri: '' }),
+        person('2', 'Bob', { photoUri: 'file://bob.jpg' }),
+      ];
+
+      const sorted = sortCircleMembers(people, { field: 'photo', direction: 'asc' }, getName);
+
+      expect(names(sorted)).toEqual(['Bob', 'Ada']);
+    });
+
+    it('should round-trip a photo sort through serialize/parse', () => {
+      const serialized = serializeCircleSort({ field: 'photo', direction: 'asc' });
+      const parsed = parseCircleSort(serialized);
+      const parsedDesc = parseCircleSort('photo:desc');
+      const parsedUnknownField = parseCircleSort('nickname:asc');
+
+      expect(serialized).toBe('photo:asc');
+      expect(parsed).toEqual({ field: 'photo', direction: 'asc' });
+      expect(parsedDesc).toEqual({ field: 'photo', direction: 'desc' });
+      expect(parsedUnknownField).toEqual(DEFAULT_CIRCLE_SORT);
     });
   });
 });

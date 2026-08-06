@@ -37,6 +37,7 @@ import { AlphabetIndexBar } from '@/components/AlphabetIndexBar';
 import { Avatar } from '@/components/Avatar';
 import { BellIcon } from '@/components/BellIcon';
 import { CirclesBoard } from '@/components/CirclesBoard';
+import { CircleSortMenu } from '@/components/CircleSortMenu';
 import { CirclesTour } from '@/components/CirclesTour';
 import { ContactSelectionBar } from '@/components/ContactSelectionBar';
 import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
@@ -97,12 +98,12 @@ import {
 import {
   type CircleSort,
   type CircleSortField,
+  circleSortLabel,
   cycleCircleSort,
   isDefaultCircleSort,
   parseCircleSort,
   serializeCircleSort,
   sortCircleMembers,
-  type SortDirection,
   sortDirectionArrow,
 } from '@/lib/circle-member-sort';
 import { readActiveCircle, writeActiveCircle } from '@/lib/active-circle-memory';
@@ -435,6 +436,18 @@ export default function Circles() {
       return next;
     });
   }, []);
+  // The native "Sort" control opens a bottom-sheet menu instead of cycling on
+  // each tap. Picking the ACTIVE field reverses its direction (menu stays open so
+  // the arrow flip is visible); picking another switches fields and closes.
+  const [sortMenuVisible, setSortMenuVisible] = useState(false);
+  const handleSortSelect = useCallback(
+    (field: CircleSortField) => {
+      const switching = field !== circleSort.field;
+      selectSortField(field);
+      if (switching) setSortMenuVisible(false);
+    },
+    [circleSort.field, selectSortField],
+  );
   // The A-Z speed-scroller (sticky letter sections + index bar) only makes sense
   // for the default name-ascending order; any other sort renders every circle as
   // a flat, freshly-ordered list instead.
@@ -1863,11 +1876,12 @@ export default function Circles() {
           row's marginBottom). */}
       {isIntakeActive ? <View style={styles.intakeHeaderGap} /> : null}
 
-      {/* Row 2 — the within-circle sort control ("Sort" · A–Z · Last contacted)
-          on the LEFT and the "Message all" action pushed to the RIGHT (via the
-          row's `space-between`). Applies to the cards in every circle list;
-          hidden on the intake inbox. Tapping the active sort field flips its
-          direction (arrow shows which way); tapping the other switches to it.
+      {/* Row 2 — the within-circle sort control ("Sort" + a dropdown trigger
+          showing the active option/arrow) on the LEFT and the "Message all"
+          action pushed to the RIGHT (via the row's `space-between`). Applies to
+          the cards in every circle list; hidden on the intake inbox. Tapping the
+          trigger opens the CircleSortMenu bottom sheet (A–Z / Last contacted /
+          Has photo); re-picking the active option reverses its direction.
           "Message all" only shows when the active circle has members. People
           search now lives in the global top-right search icon → `/search`
           overlay; "+ Friend" moved up to Row 1, so it no longer sits here. */}
@@ -1875,22 +1889,19 @@ export default function Circles() {
         <View style={styles.sortRow}>
           <View style={styles.sortRowLeft}>
             <Muted style={styles.sortLabel}>Sort</Muted>
-            <SortChip
-              label="A–Z"
-              active={circleSort.field === 'name'}
-              direction={circleSort.direction}
-              activeColor={activeColor}
-              styles={styles}
-              onPress={() => selectSortField('name')}
-            />
-            <SortChip
-              label="Last contacted"
-              active={circleSort.field === 'recent'}
-              direction={circleSort.direction}
-              activeColor={activeColor}
-              styles={styles}
-              onPress={() => selectSortField('recent')}
-            />
+            <Pressable
+              onPress={() => setSortMenuVisible(true)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: sortMenuVisible }}
+              accessibilityLabel={`Sort friends by ${circleSortLabel(circleSort.field)}, ${
+                circleSort.direction === 'asc' ? 'ascending' : 'descending'
+              }. Tap to change`}
+              style={[styles.sortChip, styles.sortChipActive, { borderColor: activeColor }]}>
+              <Text style={[styles.sortChipText, styles.sortChipTextActive, { color: activeColor }]}>
+                {`${circleSortLabel(circleSort.field)} ${sortDirectionArrow(circleSort.direction)} ▾`}
+              </Text>
+            </Pressable>
           </View>
           {(counts[activeKey] ?? 0) > 0 ? (
             <Pressable
@@ -1906,6 +1917,12 @@ export default function Circles() {
           ) : null}
         </View>
       ) : null}
+      <CircleSortMenu
+        visible={sortMenuVisible}
+        sort={circleSort}
+        onSelect={handleSortSelect}
+        onClose={() => setSortMenuVisible(false)}
+      />
 
       <View style={styles.pagerContainer}>
         <View style={styles.watermark} pointerEvents="none">
@@ -2214,48 +2231,7 @@ export default function Circles() {
 const getPersonName = (p: Person) => p.name;
 
 /**
- * One chip in the native within-circle sort control. Shows a directional arrow
- * (↑ asc / ↓ desc) only while ACTIVE, tinted the active circle's color, so the
- * current field and direction read at a glance. Tapping the active chip flips
- * the direction; tapping the other switches fields (handled by the parent).
- */
-function SortChip({
-  label,
-  active,
-  direction,
-  activeColor,
-  styles,
-  onPress,
-}: {
-  label: string;
-  active: boolean;
-  direction: SortDirection;
-  activeColor: string;
-  styles: ReturnType<typeof makeStyles>;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      hitSlop={8}
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      accessibilityLabel={
-        active
-          ? `Sort by ${label}, ${direction === 'asc' ? 'ascending' : 'descending'} (tap to reverse)`
-          : `Sort by ${label}`
-      }
-      style={[styles.sortChip, active ? [styles.sortChipActive, { borderColor: activeColor }] : null]}>
-      <Text
-        style={[styles.sortChipText, active ? [styles.sortChipTextActive, { color: activeColor }] : null]}>
-        {active ? `${label} ${sortDirectionArrow(direction)}` : label}
-      </Text>
-    </Pressable>
-  );
-}
-
-/**
- * The "+ Friend" / "+ Circle" add actions, styled as chips to match `SortChip`
+ * The "+ Friend" / "+ Circle" add actions, styled as chips to match the sort
  * (same pill shape, border, and surface) so the Circles control row reads as one
  * consistent strip. The label is accent-colored to signal an additive action.
  * These used to sit beside the (now-removed) in-board search / in the header; the
@@ -3148,7 +3124,7 @@ const makeStyles = (c: Palette) =>
       backgroundColor: c.surface,
     },
     // Active chip: tinted fill + the active circle color as the border (applied
-    // inline in `SortChip`) so the current sort field stands out.
+    // inline on the sort-dropdown trigger) so the current sort field stands out.
     sortChipActive: {
       backgroundColor: c.surfaceAlt,
     },
@@ -3160,8 +3136,8 @@ const makeStyles = (c: Palette) =>
     sortChipTextActive: {
       fontWeight: '700',
     },
-    // Add chips ("+ Friend" / "+ Circle"): same pill shape as a SortChip, but the
-    // label takes the warm accent to read as an additive action.
+    // Add chips ("+ Friend" / "+ Circle"): same pill shape as the sort chip, but
+    // the label takes the warm accent to read as an additive action.
     addChip: {
       backgroundColor: c.surface,
     },
