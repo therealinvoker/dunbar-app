@@ -23,6 +23,7 @@ import { type Palette, Radius, Spacing } from '@/constants/theme';
 import {
   mergeAllDuplicateCandidates,
   mergeAllSuggestedCandidates,
+  mergePeopleBatch,
   mergePeopleWithUndo,
   normalizeAllPhones,
   undoMerge,
@@ -47,8 +48,17 @@ const UNDO_SNACKBAR_MS = 4000;
  * an Undo toast instead.
  *  - `all`       — bulk-merge every confident cluster.
  *  - `suggested` — bulk-merge every suggested cluster (the guarded action).
+ *  - `batch`     — merge the clusters the user checkbox-selected across the list.
  */
-type Dialog = { kind: 'all' } | { kind: 'suggested' };
+type Dialog = { kind: 'all' } | { kind: 'suggested' } | { kind: 'batch' };
+
+/**
+ * Selecting this many (or more) clusters for a batch merge asks for a confirm
+ * first — the batch has no per-item Undo, so a big irreversible merge is guarded
+ * the way the "Merge all" bulk actions are, while a small selection merges
+ * immediately.
+ */
+const BATCH_CONFIRM_THRESHOLD = 5;
 
 /**
  * The snackbar's content: a message plus, for reversible per-cluster merges, an
@@ -111,6 +121,25 @@ export default function Duplicates() {
     });
   }, []);
 
+  // Cluster keys the user has checkbox-selected for a batch merge. Cluster-level
+  // (not per-record): a checked cluster merges its whole set of records into one
+  // survivor when "Merge selected" runs. Nothing is selected initially.
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  // True while a batch merge's writes are in flight, so the toolbar disables and
+  // shows progress instead of firing a second overlapping batch.
+  const [batchRunning, setBatchRunning] = useState(false);
+
+  const toggleSelect = useCallback((key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const clearSelection = useCallback(() => setSelectedKeys(new Set()), []);
+
   // Free-text filter over the surfaced clusters. Trimmed + lower-cased once so
   // the memoized filter compares consistently and an all-whitespace query reads
   // as "no filter" (the original, show-everything behavior).
@@ -170,6 +199,44 @@ export default function Duplicates() {
       );
     return { visibleHigh: high.filter(clusterMatches), visibleLow: low.filter(clusterMatches) };
   }, [deferredClusters, removedKeys, q, displayName]);
+
+  // The clusters a batch action can act on right now (both tiers, honoring the
+  // search filter). Their keys drive "Select all"; a lookup by key resolves each
+  // selection to its people ids when the merge runs.
+  const selectableClusters = useMemo(
+    () => [...visibleHigh, ...visibleLow],
+    [visibleHigh, visibleLow],
+  );
+  const clusterByKey = useMemo(
+    () => new Map(selectableClusters.map((cl) => [cl.key, cl])),
+    [selectableClusters],
+  );
+
+  // Drop any selected key whose cluster has genuinely left the list (merged away
+  // or optimistically hidden), so the count and "Merge selected" never reference
+  // a cluster that's no longer on screen. Pruned against the rendered set, not
+  // the raw one, to stay in lockstep with what the user sees.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- keep the selection in lockstep with the rendered clusters
+    setSelectedKeys((prev) => {
+      if (prev.size === 0) return prev;
+      const present = new Set(selectableClusters.map((cl) => cl.key));
+      let changed = false;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (present.has(k)) next.add(k);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [selectableClusters]);
+
+  const selectedCount = selectedKeys.size;
+  const allSelected = selectableClusters.length > 0 && selectedCount === selectableClusters.length;
+
+  const selectAll = useCallback(() => {
+    setSelectedKeys(new Set(selectableClusters.map((cl) => cl.key)));
+  }, [selectableClusters]);
 
   // Only surface the friendly empty state once the computation has genuinely
   // finished with zero results. While computing (initial load or a post-merge
@@ -296,12 +363,70 @@ export default function Duplicates() {
     [runClusterMerge],
   );
 
-  // Only the two BULK actions still confirm through the modal.
+  // Merge every checkbox-selected cluster in ONE batched pass: all the writes
+  // happen first and the store is bumped exactly once at the end (see
+  // `mergePeopleBatch`), so the whole selection costs a single duplicate rescan
+  // instead of one per cluster — the antidote to per-merge slowness. Hides the
+  // selected cards up front, disables the toolbar while running, clears the
+  // selection, and reports a summary (partial failures are folded into the
+  // count). No per-item Undo — large batches confirm first (see `onMergeSelected`).
+  const runBatchMerge = useCallback(async () => {
+    const keys = [...selectedKeys];
+    const groups = keys
+      .map((k) => clusterByKey.get(k))
+      .filter((cl): cl is DuplicateCluster => !!cl && cl.people.length >= 2)
+      .map((cl) => cl.people.map((p) => p.id));
+    if (groups.length === 0) return;
+
+    dismissToast();
+    setBatchRunning(true);
+    // Optimistically hide every selected card at once for a perceived-instant
+    // merge; the single post-batch recompute reconciles the list.
+    setRemovedKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of keys) next.add(k);
+      return next;
+    });
+    clearSelection();
+
+    let result = { mergedGroups: 0, mergedRecords: 0, failedGroups: 0 };
+    try {
+      result = await mergePeopleBatch(groups);
+    } finally {
+      setBatchRunning(false);
+    }
+
+    if (result.mergedGroups > 0) {
+      const g = result.mergedGroups;
+      const failedNote = result.failedGroups > 0 ? ` (${result.failedGroups} skipped)` : '';
+      showToast(`Merged ${g} ${g === 1 ? 'group' : 'groups'}${failedNote}`);
+    } else {
+      // Nothing merged — un-hide the cards we optimistically removed.
+      setRemovedKeys((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set(prev);
+        for (const k of keys) next.delete(k);
+        return next;
+      });
+    }
+  }, [selectedKeys, clusterByKey, dismissToast, showToast, clearSelection]);
+
+  // Small selections merge immediately; a large (irreversible) batch confirms
+  // first, mirroring the guarded "Merge all" bulk actions.
+  const onMergeSelected = useCallback(() => {
+    if (selectedCount === 0 || batchRunning) return;
+    if (selectedCount >= BATCH_CONFIRM_THRESHOLD) setDialog({ kind: 'batch' });
+    else void runBatchMerge();
+  }, [selectedCount, batchRunning, runBatchMerge]);
+
+  // Only the two BULK actions and the guarded batch confirm through the modal.
   const confirmDialog = async () => {
     const d = dialog;
     setDialog(null);
     if (!d) return;
-    if (d.kind === 'all') {
+    if (d.kind === 'batch') {
+      await runBatchMerge();
+    } else if (d.kind === 'all') {
       const merged = await mergeAllDuplicateCandidates();
       if (merged > 0) showToast(`Merged ${merged} ${merged === 1 ? 'group' : 'groups'}`);
     } else {
@@ -334,7 +459,23 @@ export default function Duplicates() {
               `undone. We recommend reviewing each instead.`,
             confirmLabel: 'Merge all anyway',
           }
-        : null;
+        : dialog?.kind === 'batch'
+          ? {
+              title: `Merge ${selectedCount} selected ${selectedCount === 1 ? 'group' : 'groups'}?`,
+              message:
+                `We'll merge each selected group into a single contact — keeping the strongest record ` +
+                `in each and folding in every phone, email, photo, history and count. This can't be ` +
+                `undone.`,
+              confirmLabel: `Merge ${selectedCount}`,
+            }
+          : null;
+
+  // The batch toolbar is pinned to the bottom whenever there's a mergeable
+  // cluster to act on. It stays put as the list scrolls (it's a sibling of the
+  // ScrollView, not inside it) and is the entry point for "Select all", so it's
+  // shown even before anything is selected — in that neutral state "Merge
+  // selected" is simply disabled.
+  const toolbarVisible = !isComputing && !isEmpty && selectableClusters.length > 0;
 
   const content = (
     <View style={styles.root}>
@@ -454,6 +595,8 @@ export default function Duplicates() {
                       layout={LinearTransition.duration(200)}>
                       <ClusterCard
                         cluster={cluster}
+                        selected={selectedKeys.has(cluster.key)}
+                        onToggleSelect={toggleSelect}
                         onMerge={openClusterMerge}
                         onOpenPerson={openPerson}
                       />
@@ -497,6 +640,8 @@ export default function Duplicates() {
                       layout={LinearTransition.duration(200)}>
                       <SuggestedClusterCard
                         cluster={cluster}
+                        selected={selectedKeys.has(cluster.key)}
+                        onToggleSelect={toggleSelect}
                         onMerge={openSelectedMerge}
                         onOpenPerson={openPerson}
                       />
@@ -507,7 +652,59 @@ export default function Duplicates() {
             ) : null}
           </>
         )}
+        {/* Clearance so the pinned toolbar never covers the last card. */}
+        {toolbarVisible ? <View style={styles.toolbarSpacer} /> : null}
       </Screen>
+
+      {/* Sticky batch toolbar: pinned to the bottom of the sheet (a sibling of the
+          ScrollView, so it never scrolls away). Neutral when nothing is selected
+          — "Merge selected" disables and "Deselect all" greys out. */}
+      {toolbarVisible ? (
+        <View style={styles.toolbar}>
+          <View style={styles.toolbarSelects}>
+            <Pressable
+              onPress={selectAll}
+              disabled={allSelected}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="Select all"
+              accessibilityState={{ disabled: allSelected }}>
+              <Body style={[styles.toolbarLink, allSelected && styles.toolbarLinkDisabled]}>
+                Select all
+              </Body>
+            </Pressable>
+            <Body style={styles.toolbarDivider}>·</Body>
+            <Pressable
+              onPress={clearSelection}
+              disabled={selectedCount === 0}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="Deselect all"
+              accessibilityState={{ disabled: selectedCount === 0 }}>
+              <Body
+                style={[styles.toolbarLink, selectedCount === 0 && styles.toolbarLinkDisabled]}>
+                Deselect all
+              </Body>
+            </Pressable>
+          </View>
+          <Pressable
+            onPress={onMergeSelected}
+            disabled={selectedCount === 0 || batchRunning}
+            accessibilityRole="button"
+            accessibilityLabel={`Merge selected (${selectedCount})`}
+            accessibilityState={{ disabled: selectedCount === 0 || batchRunning, busy: batchRunning }}
+            style={[
+              styles.toolbarMergeBtn,
+              (selectedCount === 0 || batchRunning) && styles.toolbarMergeBtnDisabled,
+            ]}>
+            {batchRunning ? (
+              <ActivityIndicator color={c.white} size="small" />
+            ) : (
+              <Body style={styles.toolbarMergeBtnText}>Merge selected ({selectedCount})</Body>
+            )}
+          </Pressable>
+        </View>
+      ) : null}
 
       {/* Exactly one modal is ever mounted — see the `Dialog` union above. */}
       <ConfirmDialog
@@ -528,7 +725,9 @@ export default function Duplicates() {
         // swipe/close the sheet while the toast is up. Only the solid pill takes
         // taps (its message is `none`, so just the pill body + Undo are live),
         // which also stops taps on the toast leaking to the rows behind it.
-        <View style={styles.snackbarWrap} pointerEvents="box-none">
+        <View
+          style={[styles.snackbarWrap, toolbarVisible && styles.snackbarWrapAboveToolbar]}
+          pointerEvents="box-none">
           <View style={styles.snackbar} pointerEvents="auto">
             <Body style={styles.snackbarText} numberOfLines={2} pointerEvents="none">
               {toast.message}
@@ -556,20 +755,63 @@ export default function Duplicates() {
   return content;
 }
 
+/**
+ * The cluster-level selection checkbox shown in a card header. Tapping it toggles
+ * whether the whole cluster is included in a batch "Merge selected". Reuses the
+ * same checkbox visuals as the per-record rows so selection reads consistently.
+ */
+const ClusterSelectCheckbox = memo(function ClusterSelectCheckbox({
+  selected,
+  label,
+  onToggle,
+}: {
+  selected: boolean;
+  label: string;
+  onToggle: () => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <Pressable
+      onPress={onToggle}
+      hitSlop={8}
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked: selected }}
+      accessibilityLabel={`Select ${label} for merge`}>
+      <View style={[styles.checkbox, selected && styles.checkboxOn]}>
+        {selected ? <Body style={styles.checkboxMark}>✓</Body> : null}
+      </View>
+    </Pressable>
+  );
+});
+
 type ClusterProps = {
   cluster: DuplicateCluster;
+  /** whether this cluster is checkbox-selected for a batch merge */
+  selected: boolean;
+  onToggleSelect: (key: string) => void;
   onMerge: (cluster: DuplicateCluster) => void;
   onOpenPerson: (id: string) => void;
 };
 
-const ClusterCard = memo(function ClusterCard({ cluster, onMerge, onOpenPerson }: ClusterProps) {
+const ClusterCard = memo(function ClusterCard({
+  cluster,
+  selected,
+  onToggleSelect,
+  onMerge,
+  onOpenPerson,
+}: ClusterProps) {
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
   const isLow = cluster.confidence === 'low';
 
   return (
-    <Card style={[styles.cluster, isLow && styles.clusterLow]}>
+    <Card style={[styles.cluster, isLow && styles.clusterLow, selected && styles.clusterSelected]}>
       <View style={styles.clusterHeader}>
+        <ClusterSelectCheckbox
+          selected={selected}
+          label={displayName(cluster.name)}
+          onToggle={() => onToggleSelect(cluster.key)}
+        />
         <Title style={styles.clusterName} numberOfLines={1}>
           {displayName(cluster.name)}
         </Title>
@@ -709,6 +951,9 @@ const CandidateRow = memo(function CandidateRow({
 
 type SuggestedProps = {
   cluster: DuplicateCluster;
+  /** whether this cluster is checkbox-selected for a batch merge */
+  selected: boolean;
+  onToggleSelect: (key: string) => void;
   onMerge: (ids: string[], keptName: string, clusterKey: string) => void;
   onOpenPerson: (id: string) => void;
 };
@@ -721,24 +966,29 @@ type SuggestedProps = {
  */
 const SuggestedClusterCard = memo(function SuggestedClusterCard({
   cluster,
+  selected,
+  onToggleSelect,
   onMerge,
   onOpenPerson,
 }: SuggestedProps) {
   const styles = useThemedStyles(makeStyles);
   const displayName = useDisplayName();
-  const [selected, setSelected] = useState<Set<string>>(
+  // Per-record selection WITHIN this suggested cluster (untick anyone who isn't
+  // the same person). Distinct from the `selected` prop, which is this whole
+  // cluster's checkbox state for a cross-list batch merge.
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(
     () => new Set(cluster.people.map((p) => p.id)),
   );
 
   const toggle = (id: string) =>
-    setSelected((prev) => {
+    setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
 
-  const selectedPeople = cluster.people.filter((p) => selected.has(p.id));
+  const selectedPeople = cluster.people.filter((p) => selectedIds.has(p.id));
   const survivorId = pickSurvivorId(selectedPeople);
   const canMerge = selectedPeople.length >= 2;
 
@@ -753,8 +1003,13 @@ const SuggestedClusterCard = memo(function SuggestedClusterCard({
   };
 
   return (
-    <Card style={[styles.cluster, styles.clusterLow]}>
+    <Card style={[styles.cluster, styles.clusterLow, selected && styles.clusterSelected]}>
       <View style={styles.clusterHeader}>
+        <ClusterSelectCheckbox
+          selected={selected}
+          label={displayName(cluster.name)}
+          onToggle={() => onToggleSelect(cluster.key)}
+        />
         <Title style={styles.clusterName} numberOfLines={1}>
           {displayName(cluster.name)}
         </Title>
@@ -775,7 +1030,7 @@ const SuggestedClusterCard = memo(function SuggestedClusterCard({
             key={p.id}
             person={p}
             selectable
-            selected={selected.has(p.id)}
+            selected={selectedIds.has(p.id)}
             isKept={p.id === survivorId}
             onToggle={() => toggle(p.id)}
             onOpen={() => onOpenPerson(p.id)}
@@ -1053,6 +1308,11 @@ const makeStyles = (c: Palette) =>
       borderColor: c.border,
       borderStyle: 'dashed',
     },
+    clusterSelected: {
+      borderWidth: 1,
+      borderStyle: 'solid',
+      borderColor: c.accent,
+    },
     possibleBadge: {
       paddingHorizontal: 7,
       paddingVertical: 2,
@@ -1193,6 +1453,63 @@ const makeStyles = (c: Palette) =>
     mergeBtnTextDisabled: {
       color: c.muted,
     },
+    // Clearance at the end of the scroll content so the pinned toolbar can't sit
+    // over the last card.
+    toolbarSpacer: {
+      height: 76,
+    },
+    // Pinned batch toolbar: absolute at the bottom of the sheet (sibling of the
+    // ScrollView) so it never scrolls away.
+    toolbar: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+      paddingHorizontal: Spacing.lg,
+      paddingTop: 12,
+      paddingBottom: 28,
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+      backgroundColor: c.surface,
+    },
+    toolbarSelects: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    toolbarLink: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.accent,
+    },
+    toolbarLinkDisabled: {
+      color: c.faint,
+    },
+    toolbarDivider: {
+      fontSize: 13,
+      color: c.faint,
+    },
+    toolbarMergeBtn: {
+      minWidth: 168,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: 12,
+      paddingHorizontal: 16,
+      borderRadius: Radius.sm,
+      backgroundColor: c.accent,
+    },
+    toolbarMergeBtnDisabled: {
+      backgroundColor: c.borderStrong,
+    },
+    toolbarMergeBtnText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: c.white,
+    },
     // Transparent, `box-none` positioning layer: it defines where the toast
     // sits but never captures touches, so the page stays interactive around it.
     snackbarWrap: {
@@ -1202,6 +1519,11 @@ const makeStyles = (c: Palette) =>
       bottom: 40,
       flexDirection: 'row',
       alignItems: 'center',
+    },
+    // When the batch toolbar is pinned at the bottom, lift the toast above it so
+    // the two never overlap.
+    snackbarWrapAboveToolbar: {
+      bottom: 96,
     },
     // The visible pill itself. Solid (`pointerEvents="auto"`) so taps land on it
     // rather than leaking to the cluster rows behind it.

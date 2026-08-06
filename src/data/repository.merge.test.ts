@@ -25,7 +25,15 @@ import { type SqlJsStatic } from 'sql.js';
 import { DDL } from './ddl';
 import * as schema from './schema';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
-import { addTags, getContactPoints, getTags, mergePeopleWithUndo, undoMerge } from './repository';
+import {
+  addTags,
+  getContactPoints,
+  getTags,
+  mergePeopleBatch,
+  mergePeopleWithUndo,
+  undoMerge,
+} from './repository';
+import { getVersion } from '@/data/store';
 
 // Live bindings so the mocked module hands out whichever database the current test built.
 let mockClient: SqlJsClient | null = null;
@@ -329,5 +337,107 @@ describe('undoMerge — restores each contact and its original handles', () => {
     expect(p1Emails).toEqual(['joel.hansen@mytwu.ca']);
     expect(p2Emails).toEqual(['joel@joelhansen.com', 'joelshansen@gmail.com']);
     expect(restoredExtra.some((r) => r.id === 'cp_p2_extra' && r.personId === 'p2')).toBe(true);
+  });
+});
+
+describe('mergePeopleBatch — merges many clusters in one batched pass', () => {
+  it('should merge every selected group and report an accurate tally', async () => {
+    // Three disjoint duplicate clusters, two records each.
+    seedPerson('a1', { name: 'Ann Lee', email: 'a1@x.com' });
+    seedPerson('a2', { name: 'Ann Lee', email: 'a2@x.com' });
+    seedPerson('b1', { name: 'Ben Ng', email: 'b1@x.com' });
+    seedPerson('b2', { name: 'Ben Ng', email: 'b2@x.com' });
+    seedPerson('c1', { name: 'Cy Roe', email: 'c1@x.com' });
+    seedPerson('c2', { name: 'Cy Roe', email: 'c2@x.com' });
+
+    const result = await mergePeopleBatch([
+      ['a1', 'a2'],
+      ['b1', 'b2'],
+      ['c1', 'c2'],
+    ]);
+
+    expect(result).toEqual({ mergedGroups: 3, mergedRecords: 3, failedGroups: 0 });
+    expect(personCount()).toBe(3);
+  });
+
+  it('should bump the reactive store exactly ONCE for the whole batch', async () => {
+    seedPerson('a1', { name: 'Ann Lee', email: 'a1@x.com' });
+    seedPerson('a2', { name: 'Ann Lee', email: 'a2@x.com' });
+    seedPerson('b1', { name: 'Ben Ng', email: 'b1@x.com' });
+    seedPerson('b2', { name: 'Ben Ng', email: 'b2@x.com' });
+    seedPerson('c1', { name: 'Cy Roe', email: 'c1@x.com' });
+    seedPerson('c2', { name: 'Cy Roe', email: 'c2@x.com' });
+
+    const before = getVersion();
+
+    await mergePeopleBatch([
+      ['a1', 'a2'],
+      ['b1', 'b2'],
+      ['c1', 'c2'],
+    ]);
+
+    // One bump for three merged clusters — the perf fix. Merging the same three
+    // one-by-one would bump three times (see the contrast test below).
+    expect(getVersion() - before).toBe(1);
+  });
+
+  it('should bump ONCE per merge when merged individually (the slow path being replaced)', async () => {
+    seedPerson('a1', { name: 'Ann Lee', email: 'a1@x.com' });
+    seedPerson('a2', { name: 'Ann Lee', email: 'a2@x.com' });
+    seedPerson('b1', { name: 'Ben Ng', email: 'b1@x.com' });
+    seedPerson('b2', { name: 'Ben Ng', email: 'b2@x.com' });
+    seedPerson('c1', { name: 'Cy Roe', email: 'c1@x.com' });
+    seedPerson('c2', { name: 'Cy Roe', email: 'c2@x.com' });
+
+    const before = getVersion();
+
+    await mergePeopleWithUndo(['a1', 'a2']);
+    await mergePeopleWithUndo(['b1', 'b2']);
+    await mergePeopleWithUndo(['c1', 'c2']);
+
+    // Three separate merges → three bumps → three full duplicate rescans.
+    expect(getVersion() - before).toBe(3);
+  });
+
+  it('should keep survivor union correctness across a batched merge', async () => {
+    seedPerson('a1', { name: 'Ann Lee', email: 'ann.lee@x.com' });
+    seedPerson('a2', { name: 'Ann Lee', email: 'annlee@work.com' });
+
+    const result = await mergePeopleBatch([['a1', 'a2']]);
+
+    // Equal-rank rows tie-break on the smallest id, so 'a1' survives.
+    const survivorEmails = await emailsOf('a1');
+
+    expect(result.mergedGroups).toBe(1);
+    expect(personCount()).toBe(1);
+    expect(survivorEmails).toEqual(['ann.lee@x.com', 'annlee@work.com']);
+  });
+
+  it('should handle partial failure gracefully — bad groups are skipped, good ones still merge', async () => {
+    seedPerson('a1', { name: 'Ann Lee', email: 'a1@x.com' });
+    seedPerson('a2', { name: 'Ann Lee', email: 'a2@x.com' });
+
+    // One valid group plus a group of ids that no longer exist (a concurrent
+    // delete/merge). The whole batch must not throw; the good group still merges.
+    const result = await mergePeopleBatch([
+      ['a1', 'a2'],
+      ['ghost1', 'ghost2'],
+    ]);
+
+    expect(result.mergedGroups).toBe(1);
+    expect(result.failedGroups).toBe(1);
+    expect(personCount()).toBe(1);
+  });
+
+  it('should de-duplicate ids and skip groups with fewer than two unique people', async () => {
+    seedPerson('a1', { name: 'Ann Lee', email: 'a1@x.com' });
+
+    const before = getVersion();
+    const result = await mergePeopleBatch([['a1', 'a1']]);
+
+    // A single unique id is not a merge: nothing merged, nothing bumped.
+    expect(result).toEqual({ mergedGroups: 0, mergedRecords: 0, failedGroups: 0 });
+    expect(getVersion() - before).toBe(0);
+    expect(personCount()).toBe(1);
   });
 });

@@ -6704,6 +6704,50 @@ export async function undoMerge(undo: MergeUndo): Promise<void> {
 }
 
 /**
+ * The tally a batched merge reports back: how many clusters (groups) actually
+ * merged, how many individual records were absorbed across them, and how many
+ * groups were skipped because they threw or no longer had ≥2 live rows (a
+ * concurrent merge / delete). Lets a caller show an accurate summary and detect
+ * partial failure without inspecting each group.
+ */
+export type BatchMergeResult = {
+  mergedGroups: number;
+  mergedRecords: number;
+  failedGroups: number;
+};
+
+/** How many clusters a batched merge processes between UI-thread yields. */
+const BATCH_MERGE_CHUNK = 15;
+
+/**
+ * Merge a list of already-de-duplicated id groups WITHOUT touching reactive
+ * stores — the shared core of every batch path. Each group runs in its own
+ * transaction (`mergePeopleTx`); a group that throws or has <2 live rows is
+ * counted as failed and skipped so one bad group can't abort the rest. Callers
+ * decide when (and whether) to `bumpVersion()`.
+ */
+function mergeGroupsSync(groups: readonly string[][]): BatchMergeResult {
+  let mergedGroups = 0;
+  let mergedRecords = 0;
+  let failedGroups = 0;
+  for (const ids of groups) {
+    try {
+      const result = mergePeopleTx(ids);
+      if (result) {
+        mergedGroups += 1;
+        mergedRecords += ids.length - 1;
+      } else {
+        failedGroups += 1;
+      }
+    } catch {
+      // Skip a group that failed to merge so the remaining ones still run.
+      failedGroups += 1;
+    }
+  }
+  return { mergedGroups, mergedRecords, failedGroups };
+}
+
+/**
  * Bulk-merge every candidate cluster of a single confidence tier in one go.
  *
  * We snapshot the candidate clusters up front and merge that snapshot; clusters
@@ -6716,21 +6760,66 @@ async function mergeAllOfConfidence(confidence: DuplicateConfidence): Promise<nu
   if (!db || !expoDb) return 0;
 
   const clusters = (await findDuplicateCandidates()).filter((c) => c.confidence === confidence);
-  let merged = 0;
+  const groups = clusters.map((c) => c.people.map((p) => p.id));
   // Coalesce every cluster's per-row change events into a single bump at the end
   // so a big bulk merge re-renders subscribers once, not once per touched row.
+  let mergedGroups = 0;
   runBatched(() => {
-    for (const cluster of clusters) {
-      try {
-        const result = mergePeopleTx(cluster.people.map((p) => p.id));
-        if (result) merged += 1;
-      } catch {
-        // Skip a cluster that failed to merge so the remaining ones still run.
-      }
-    }
-    if (merged > 0) bumpVersion();
+    mergedGroups = mergeGroupsSync(groups).mergedGroups;
+    if (mergedGroups > 0) bumpVersion();
   });
-  return merged;
+  return mergedGroups;
+}
+
+/**
+ * Merge an arbitrary set of clusters (each an id group) in ONE batched pass.
+ *
+ * This is the antidote to per-merge slowness: merging clusters one-by-one runs a
+ * full `findDuplicateCandidates` rescan of the WHOLE contact list after every
+ * single merge (each `mergePeopleWithUndo` bumps the store, invalidating the
+ * per-version dedupe memo). Batching does all the writes first and bumps the
+ * store EXACTLY ONCE at the very end, so N clusters cost ONE whole-table rescan
+ * instead of N.
+ *
+ * Work is chunked with a `setTimeout(0)` yield between chunks so a large batch
+ * never freezes the UI thread; crucially we do NOT bump between chunks (each
+ * merge's per-row change events coalesce into the single trailing bump), so the
+ * yields buy responsiveness without paying for extra rescans. Groups are
+ * de-duplicated and any with <2 ids are dropped up front. A group that throws is
+ * counted in `failedGroups` and skipped (partial failure is graceful). Reports
+ * progress via `onProgress(done, total)` after each chunk. No-op without a DB.
+ */
+export async function mergePeopleBatch(
+  idGroups: readonly string[][],
+  onProgress?: (done: number, total: number) => void,
+): Promise<BatchMergeResult> {
+  const empty: BatchMergeResult = { mergedGroups: 0, mergedRecords: 0, failedGroups: 0 };
+  if (!db || !expoDb) return empty;
+
+  const groups = idGroups.map((g) => [...new Set(g)]).filter((g) => g.length >= 2);
+  if (groups.length === 0) return empty;
+
+  let mergedGroups = 0;
+  let mergedRecords = 0;
+  let failedGroups = 0;
+
+  for (let i = 0; i < groups.length; i += BATCH_MERGE_CHUNK) {
+    const slice = groups.slice(i, i + BATCH_MERGE_CHUNK);
+    const chunk = mergeGroupsSync(slice);
+    mergedGroups += chunk.mergedGroups;
+    mergedRecords += chunk.mergedRecords;
+    failedGroups += chunk.failedGroups;
+    onProgress?.(Math.min(i + BATCH_MERGE_CHUNK, groups.length), groups.length);
+    // Yield so a long batch never freezes the UI thread. We deliberately do NOT
+    // bump the store here — the single trailing bump below (plus the native
+    // change listener's own debounce) collapses the whole batch into ONE rescan.
+    if (i + BATCH_MERGE_CHUNK < groups.length) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  if (mergedGroups > 0) bumpVersion();
+  return { mergedGroups, mergedRecords, failedGroups };
 }
 
 /**
@@ -8156,7 +8245,7 @@ export async function setSetting(key: string, value: string): Promise<void> {
   if (existing?.value !== value) {
     // A genuinely-changing PER-DEVICE key (a launch count, a throttle cursor) has to be written, but it
     // still isn't a user edit a sync must carry — so keep it out of the change-detection gate. See
-    // `DEVICE_LOCAL_SETTING_KEYS` in `store.ts` for the admission bar and why this can't live in the
+    // `data/device-local-settings.ts` for the admission bar and why this can't live in the
     // change listener (the native update hook reports a table, never a key).
     const write = () =>
       db!
