@@ -47,7 +47,12 @@ import { createSqlJsClient, type SqlJsClient } from '@/data/sqljs-driver';
 import { getUserDataVersion } from '@/data/store';
 import { applyIncomingSharedContributions } from './db-handoff';
 import type { DbSnapshot } from './db-merge';
-import { resetUnchangedMemoForTests, runPairedCallHome, seedMergedDigestForFreshPair } from './paired-callhome';
+import {
+  readUnchangedMemoForTests,
+  resetUnchangedMemoForTests,
+  runPairedCallHome,
+  seedMergedDigestForFreshPair,
+} from './paired-callhome';
 import { readPairedDesktop, writePairedDesktop } from './paired-desktop';
 import { applyMergedSnapshot } from './sync-devices';
 
@@ -150,11 +155,29 @@ function parseWriteTable(sql: string): string | null {
  * synchronous suppression scope has closed, so `deferred` queues them for {@link flushDeferredChanges}
  * to release once the pass has returned. Both modes must produce an armed gate.
  */
-let deliveryMode: 'inline' | 'deferred' = 'inline';
+let deliveryMode: 'inline' | 'deferred' | 'leaky' = 'inline';
 let deferredChanges: string[] = [];
 
 function useDeferredChangeDelivery(): void {
   deliveryMode = 'deferred';
+}
+
+/**
+ * A platform where suppression FAILS to cover the apply: every row is announced twice, so the scope's
+ * credit absorbs one copy and the other advances `userDataVersion` anyway.
+ *
+ * This is the device's actual symptom rather than a hypothetical — the phone sat at `version now 48409,
+ * last merged at 24205` for days, a gap of exactly one apply's worth of rows, because the watermark was
+ * recorded pre-apply and the apply's movement was never covered. Whatever the underlying reason on iOS,
+ * the gate has to converge anyway, and this mode is how that is proven offline.
+ */
+function useLeakyChangeDelivery(): void {
+  deliveryMode = 'leaky';
+}
+
+/** Run out the store's settle grace so the deferred watermark reseat completes. */
+async function settleWatermark(): Promise<void> {
+  await jest.advanceTimersByTimeAsync(5000);
 }
 
 /** Release every queued change event, the way iOS drains its update-hook backlog a tick later. */
@@ -175,9 +198,10 @@ function makeHookedClient(real: SqlJsClient): SqlJsClient {
     const table = parseWriteTable(sql);
     if (!table) return;
     const changed = real.getFirstSync<{ n?: number }>('SELECT changes() AS n')?.n ?? 0;
-    for (let i = 0; i < changed; i += 1) {
-      if (deliveryMode === 'deferred') deferredChanges.push(table);
-      else changeHolder.fire?.({ tableName: table });
+    const copies = deliveryMode === 'leaky' ? 2 : 1;
+    for (let i = 0; i < changed * copies; i += 1) {
+      if (deliveryMode === 'inline') changeHolder.fire?.({ tableName: table });
+      else deferredChanges.push(table);
     }
   };
   const hooked = {
@@ -497,6 +521,60 @@ describe('paired call-home digest probe — real store + real apply (production 
 
     expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
     expect(second).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(transfers.count).toBe(2);
+  });
+
+  it('reseats the merged watermark to the SETTLED version when the apply leaks past suppression', async () => {
+    // THE GAP THE DEVICE IS STUCK IN. `rememberMergedPayload` pairs the digest with the PRE-apply
+    // version, which is only the right watermark if the apply moved the counter by exactly zero. When
+    // anything leaks, the watermark sits one apply behind forever — `version now 48409, last merged at
+    // 24205` — and nothing self-heals it, so every foreground re-pulls ~17MB. Suppression is now the
+    // fast path, not the only path: once the events settle the watermark is re-paired with whatever the
+    // counter actually reached, and the NEXT pass arms.
+    useLeakyChangeDelivery();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    await runPairedCallHome(makeDeps(computeSync));
+    flushDeferredChanges(); // the apply's events land, and half of them leak past the credit
+    const leaked = getUserDataVersion();
+    await settleWatermark();
+
+    // The watermark now names the version the gate will actually read next pass — the precondition.
+    expect(leaked).toBeGreaterThan(0);
+    expect(readUnchangedMemoForTests()).toEqual({ digest: 'D', version: getUserDataVersion() });
+
+    const second = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(1);
+  });
+
+  it('does NOT reseat the watermark when a real edit moved the counter past the apply', async () => {
+    // The bound that keeps the reseat honest. An edit made outside any suppression scope is not in the
+    // pass's row budget, so the watermark is left behind and the next pass does the full pull that
+    // carries the edit up. Reseating here would silently strand it on the phone.
+    useLeakyChangeDelivery();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    await runPairedCallHome(makeDeps(computeSync));
+    (dbHolder.client as SqlJsClient).runSync(
+      'INSERT INTO people (id, name, initials, circle, cadence, last_contact_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ['p7', 'p7', 'P7', 'inner', 'monthly', 0, 0],
+    );
+    flushDeferredChanges();
+    await settleWatermark();
+
+    const { version } = readUnchangedMemoForTests();
+    expect(version).toBeLessThan(getUserDataVersion());
+
+    await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
     expect(transfers.count).toBe(2);
   });
 

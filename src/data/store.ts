@@ -176,6 +176,13 @@ let deviceLocalSettingWriteDepth = 0;
 let suppressionCredit = 0;
 
 /**
+ * Cumulative rows written inside outermost suppression scopes. Unlike {@link suppressionCredit} this is
+ * never spent or expired — it is the audit trail the call-home reads to bound how much of a pass's
+ * counter movement the pass itself could have caused (see {@link getSuppressedRowTotal}).
+ */
+let suppressedRowTotal = 0;
+
+/**
  * Every non-bookkeeping change event ever seen, suppressed or not. Distinct from
  * {@link userDataVersion}, which is the subset that counted as a user edit. Used to tell whether a
  * scope's events were delivered inline (so no credit is owed) and to detect that a burst has drained.
@@ -264,6 +271,7 @@ function withSuppressionScope<T>(open: () => void, close: () => void, fn: () => 
     close();
     const changesAfter = outermost ? readTotalRowChanges() : null;
     if (changesBefore !== null && changesAfter !== null) {
+      suppressedRowTotal += changesAfter - changesBefore;
       // Rows this scope wrote, minus the ones whose events already arrived inline while it was open.
       // Inline delivery makes this zero, so nothing about that path changes.
       const outstanding = changesAfter - changesBefore - (userDataEventCount - eventsBefore);
@@ -278,6 +286,41 @@ function withSuppressionScope<T>(open: () => void, close: () => void, fn: () => 
 /** Cumulative non-bookkeeping change events seen. Exposed for the async-delivery regression tests. */
 export function getUserDataEventCount(): number {
   return userDataEventCount;
+}
+
+/**
+ * Every row ever written inside an outermost suppression scope, as measured by `total_changes()`.
+ *
+ * The paired call-home uses the DELTA of this across a sync pass as the upper bound on how much of any
+ * {@link userDataVersion} movement that pass could legitimately have caused itself — see
+ * `reseatMergedWatermark` in `paired-callhome.ts`. Measured synchronously across a scope body that
+ * cannot yield, so it counts the sync's own rows and nothing else, no matter when the events land.
+ */
+export function getSuppressedRowTotal(): number {
+  return suppressedRowTotal;
+}
+
+/**
+ * Resolve once the change-event stream has been quiet for {@link SUPPRESSION_CREDIT_GRACE_MS}.
+ *
+ * Activity-debounced, not a sleep: the deadline is pushed out by every arriving event, so a burst of
+ * 24k spread over many ticks keeps this pending and it settles only when delivery has genuinely
+ * finished. Callers use it to read a version that is settled rather than mid-burst. Never rejects, and
+ * resolves immediately-ish on a platform that delivers nothing at all (web), where there is no burst to
+ * wait for.
+ */
+export function whenChangeEventsSettle(): Promise<void> {
+  return new Promise((resolve) => {
+    const check = (): void => {
+      const mark = userDataEventCount;
+      const timer = setTimeout(() => {
+        if (userDataEventCount === mark) resolve();
+        else check();
+      }, SUPPRESSION_CREDIT_GRACE_MS);
+      if (typeof timer === 'object' && typeof timer.unref === 'function') timer.unref();
+    };
+    check();
+  });
 }
 
 /** Rows written under suppression still awaiting their change event. Exposed for tests + diagnostics. */

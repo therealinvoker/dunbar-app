@@ -50,6 +50,12 @@ jest.mock('@/data/store', () => {
     }),
     getVersion: jest.fn(() => state.version),
     getUserDataVersion: jest.fn(() => state.userDataVersion),
+    // The watermark reseat's inputs. These tests drive `userDataVersion` by hand rather than through a
+    // change listener, so there are no suppression scopes and no events to settle: zero rows written
+    // means the reseat can never attribute movement to the pass, which is exactly right here — a
+    // hand-moved counter IS a stand-in for a local edit in these cases.
+    getSuppressedRowTotal: jest.fn(() => 0),
+    whenChangeEventsSettle: jest.fn(() => Promise.resolve()),
   };
 });
 const mockStore = (jest.requireMock('@/data/store') as { __state: { version: number; userDataVersion: number } })

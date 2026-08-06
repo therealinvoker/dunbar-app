@@ -53,7 +53,12 @@ export type SyncDebugFacts = {
   /** Jobs that moved the counter, in order. */
   movers: readonly { name: string; delta: number }[];
   /** The comparison the probe decision made, or null when no pass has reached it yet. */
-  probe: { versionBefore: number; lastMergedVersion: number | null; offered: boolean } | null;
+  probe: {
+    versionBefore: number;
+    lastMergedVersion: number | null;
+    offered: boolean;
+    suppressedRows?: number;
+  } | null;
 };
 
 /**
@@ -90,6 +95,10 @@ export function formatSyncDebug(facts: SyncDebugFacts): string {
     probe ? `gate=${probe.offered ? GATE_ARMED : GATE_WITHHELD}` : null,
     probe ? `v=${probe.versionBefore}` : null,
     probe ? `merged=${probe.lastMergedVersion ?? 'none'}` : null,
+    // Rows the store has counted inside suppression scopes. `rows=0` after a pass that applied a ~24k-row
+    // snapshot means SQLite's `total_changes()` isn't reaching the store, which would disable both the
+    // async-delivery credit and the watermark reseat at once — a different fix from either of them.
+    probe ? field('rows', probe.suppressedRows ?? null) : null,
     ...facts.movers.map((m) => {
       const name = sanitize(m.name);
       return name === '' ? null : `job=${name}:${m.delta}`;

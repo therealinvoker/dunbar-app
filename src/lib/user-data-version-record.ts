@@ -24,6 +24,16 @@ export type ProbeDecision = {
   lastMergedVersion: number | null;
   /** Whether the digest was offered, i.e. whether a cheap probe was sent at all. */
   offered: boolean;
+  /**
+   * Rows counted so far inside suppression scopes (`getSuppressedRowTotal()`).
+   *
+   * The single fact that says whether the store's row accounting is alive on this device. It is read
+   * from SQLite's `total_changes()`, and both the async-delivery credit AND the watermark reseat are
+   * built on it — so if this stays at 0 across a pass that applied a ~24k-row snapshot, neither
+   * mechanism can work and the cause is the measurement itself, not the logic on top of it. Nothing
+   * else we can observe from the desktop distinguishes those two.
+   */
+  suppressedRows?: number;
 };
 
 /** Everything the sync-debug header can report. */

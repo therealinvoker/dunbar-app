@@ -21,10 +21,12 @@
  */
 
 import {
+  getSuppressedRowTotal,
   getSuppressionCredit,
   getUserDataVersion,
   runWhileApplyingSyncSnapshot,
   runWhileWritingDeviceLocalSetting,
+  whenChangeEventsSettle,
 } from './store';
 
 // Hoisted above the imports by babel-jest, so the real store loads through these and registers its
@@ -220,6 +222,52 @@ describe('store — sync snapshot apply under SYNCHRONOUS change-event delivery'
 
     const after = getUserDataVersion();
     expect(after).toBe(before + 1);
+  });
+});
+
+/**
+ * The two facts the paired call-home's watermark reseat is built on. It pairs the just-merged digest
+ * with the version the counter SETTLES at rather than the pre-apply one, bounded by the rows the pass's
+ * own suppression scopes wrote — so it needs to know when the burst is over and how much of it was the
+ * sync's own doing.
+ */
+describe('store — settle + attribution signals for the merged watermark', () => {
+  it('should count only the rows written inside suppression scopes', () => {
+    const before = getSuppressedRowTotal();
+
+    runWhileApplyingSyncSnapshot(() => writeDeferred('people', 12));
+    writeInline('people', 5); // a plain write outside any scope is NOT the sync's own doing
+
+    const after = getSuppressedRowTotal();
+    expect(after - before).toBe(12);
+  });
+
+  it('should count a nested scope once, not once per level', () => {
+    const before = getSuppressedRowTotal();
+
+    runWhileApplyingSyncSnapshot(() => runWhileApplyingSyncSnapshot(() => writeDeferred('people', 7)));
+
+    const after = getSuppressedRowTotal();
+    expect(after - before).toBe(7);
+  });
+
+  it('should not settle while events are still arriving, and settle once they stop', async () => {
+    const deliver = runWhileApplyingSyncSnapshot(() => writeDeferred('people', 3));
+    let settled = false;
+    void whenChangeEventsSettle().then(() => {
+      settled = true;
+    });
+
+    // A burst that keeps arriving pushes the deadline out rather than settling mid-stream.
+    await jest.advanceTimersByTimeAsync(1500);
+    deliver();
+    await jest.advanceTimersByTimeAsync(1500);
+
+    expect(settled).toBe(false);
+
+    await jest.advanceTimersByTimeAsync(5000);
+
+    expect(settled).toBe(true);
   });
 });
 

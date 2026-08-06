@@ -23,7 +23,12 @@ import {
   requestPeerConverge,
   startFullDbServer,
 } from './db-handoff';
-import { getUserDataVersion, INITIAL_USER_DATA_VERSION } from '@/data/store';
+import {
+  getSuppressedRowTotal,
+  getUserDataVersion,
+  INITIAL_USER_DATA_VERSION,
+  whenChangeEventsSettle,
+} from '@/data/store';
 import { recordProbeDecision } from '@/lib/user-data-version-record';
 import { beginSyncStatus, endSyncStatus } from '@/hooks/use-sync-status';
 import { showInfoPill } from '@/hooks/use-success-toast';
@@ -170,6 +175,44 @@ function rememberMergedPayload(digest: string | undefined, version: number): voi
 }
 
 /**
+ * Re-pair the just-merged digest with the version the counter ACTUALLY settles at, once this pass's
+ * change events have finished arriving.
+ *
+ * {@link rememberMergedPayload} is handed `versionBefore` — the counter as it stood before the pull —
+ * which is only the right watermark if the pass's own apply moved the counter by exactly zero. That is
+ * what the suppression scopes in `store.ts` are for, but the whole class of bug this guards against is
+ * one of them failing to cover a write: the device has spent days at `version now 48409, last merged at
+ * 24205`, a gap of exactly one apply's worth of rows, re-pulling ~17MB every foreground because the
+ * watermark sat permanently one apply behind and nothing ever closed it. Suppression working is now the
+ * FAST path, not the only path: whatever the counter ends up at, the digest still describes the DB state
+ * the pass converged on, so pairing it with the settled value is correct and the gate self-heals within
+ * one pass instead of never.
+ *
+ * The bound is what keeps this from swallowing a real edit. `getSuppressedRowTotal()` counts only rows
+ * written inside a suppression scope, measured across a synchronous body that cannot yield — so if the
+ * counter rose by more than this pass's own scopes could account for, something outside the sync wrote
+ * and the memo is left alone, forcing the next pass to do the full pull that carries that edit up.
+ * Errors therefore land on "pull again" (wasteful, correct), never on "skip a pass that had an edit".
+ */
+async function reseatMergedWatermark(
+  digest: string,
+  versionBefore: number,
+  suppressedRowsBefore: number,
+): Promise<void> {
+  await whenChangeEventsSettle();
+  // The memo moved on (a later pass, or an unreachable blip) — that pass owns the watermark now.
+  if (lastMergedDigest !== digest || lastMergedVersion === null) return;
+  const settled = getUserDataVersion();
+  // Nothing leaked: suppression held and the watermark this pass recorded is already the settled one.
+  if (settled <= lastMergedVersion) return;
+  const budget = getSuppressedRowTotal() - suppressedRowsBefore;
+  // More movement than this pass's own scopes wrote — something outside the sync edited. Leave the
+  // watermark behind so the next pass does the full pull that carries that edit up to the desktop.
+  if (settled - versionBefore > budget) return;
+  lastMergedVersion = settled;
+}
+
+/**
  * Seed the unchanged-payload memo + persisted digest from a FRESH PAIR's first successful merge+apply
  * (the QR/review flow in `import.tsx`). A brand-new pairing otherwise leaves
  * `paired_desktop.last_merged_digest` NULL, so the FIRST automatic call-home can't probe (its gate
@@ -189,6 +232,16 @@ function rememberMergedPayload(digest: string | undefined, version: number): voi
  */
 export function seedMergedDigestForFreshPair(digest: string): void {
   rememberMergedPayload(digest, getUserDataVersion());
+}
+
+/**
+ * The digest + user-data watermark the gate will compare against on the next pass. Exposed so a test can
+ * assert the watermark directly — `lastMergedVersion === getUserDataVersion()` is the whole precondition
+ * for arming, and asserting it explicitly names the failure instead of leaving it to be inferred from a
+ * later pass doing a full pull.
+ */
+export function readUnchangedMemoForTests(): { digest: string | null; version: number | null } {
+  return { digest: lastMergedDigest, version: lastMergedVersion };
 }
 
 /** Exposed for tests so a suite can start from a known-cold memo (as if freshly relaunched). */
@@ -447,6 +500,9 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
     // write). A local edit makes the union genuinely different even against an identical remote, so in
     // that case we withhold the digest and force the full pass.
     const versionBefore = readVersion();
+    // Baseline for the attribution bound in {@link reseatMergedWatermark}: rows this pass writes inside
+    // a suppression scope are the only movement it is allowed to forgive itself for.
+    const suppressedRowsBefore = getSuppressedRowTotal();
     const knownDigest =
       lastMergedDigest !== null && lastMergedVersion === versionBefore ? lastMergedDigest : undefined;
     // Record the comparison that just decided whether a probe goes out at all, so the sync-debug header
@@ -457,6 +513,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       versionBefore,
       lastMergedVersion,
       offered: knownDigest !== undefined,
+      suppressedRows: suppressedRowsBefore,
     });
 
     let synced: CachedDeviceSync;
@@ -552,7 +609,9 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       // whole snapshot. (Only a genuine LOCAL user edit, made outside the apply scope, moves the counter
       // and correctly forces a full pull.) Pairing with `versionBefore` stays correct even though iOS
       // delivers the apply's change events a tick later: the scope credits the rows it wrote and those
-      // late events spend the credit rather than advancing the counter past this value.
+      // late events spend the credit rather than advancing the counter past this value. If any of that
+      // still leaks, `reseatMergedWatermark` below closes the gap once the events settle rather than
+      // leaving the watermark permanently one apply behind.
       rememberMergedPayload(synced.digest, versionBefore);
       await closeLoop(
         {
@@ -566,6 +625,11 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
         },
         { host: resolved.host, port: resolved.port, token: paired.token },
       );
+      // Deliberately NOT awaited: settling means waiting out a quiet period on the change-event stream,
+      // and blocking the pass on that would hold the "Syncing…" chip and the wake lock open for seconds
+      // after the work is done. It only ever moves an in-memory watermark, and re-checks that the memo
+      // is still the one it started with, so it is safe to finish after the pass returns.
+      void reseatMergedWatermark(synced.digest, versionBefore, suppressedRowsBefore);
     } else if (decision === 'prompt-conflicts' || decision === 'prompt-enrichment') {
       // Hand the human-decision cases to the EXISTING review surface (import.tsx re-pulls + shows the
       // CircleConflictResolver / summary, then applies + converges on confirm).
