@@ -241,6 +241,31 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
         !mergedSettingKeys.has(k),
     );
 
+  // Exactly what the transaction below is about to write, tallied from the arrays it writes it FROM. The
+  // suppression scope needs this number to bound how much counter movement the sync is allowed to
+  // forgive itself for (`reseatMergedWatermark`), and it cannot get it from SQLite: a device applying a
+  // snapshot this size reported a whole-session `total_changes()` contribution of 1, which starved that
+  // bound to ~0 and pinned its digest watermark at 0 permanently. Counted here because this is the only
+  // place that knows it — an upsert writes one row, a delete one row, an orphan repoint one row.
+  const declaredRows =
+    merged.people.length +
+    merged.suppressed.length +
+    merged.touchpoints.length +
+    merged.circles.length +
+    merged.settings.length +
+    mergedContactPoints.length +
+    mergedRelationships.length +
+    mergedPersonTags.length +
+    mergedSharedCircles.length +
+    mergedSharedCircleMembers.length +
+    peopleToDelete.length +
+    tpToDelete.length +
+    cpToDelete.length +
+    relToDelete.length +
+    tagToDelete.length +
+    orphanIds.length +
+    staleSharedSettingKeys.length;
+
   // This apply UPSERTS every user-data row to make the local DB equal the pulled union — even when the
   // merge already matches — so on a converged idle sync it still writes thousands of rows, each firing
   // the native change listener. Those writes are the sync's OWN rewrite, not a user edit, so they must
@@ -338,7 +363,7 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
         database.delete(schema.settings).where(eq(schema.settings.key, key)).run();
       }
     });
-  });
+  }, declaredRows);
 
   // ORPHAN-PRUNE HEAL — runs AFTER the transaction above committed the auto-joined `shared_circles`
   // registry, so a circle just adopted from the peer already has a registry row and is NEVER pruned

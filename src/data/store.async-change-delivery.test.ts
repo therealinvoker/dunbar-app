@@ -251,6 +251,43 @@ describe('store — settle + attribution signals for the merged watermark', () =
     expect(after - before).toBe(7);
   });
 
+  it('should count the rows the caller DECLARED when total_changes() never moves', () => {
+    // THE STARVED BUDGET, at the level it happens. A device that had just applied ~24k rows reported a
+    // whole-session suppressed-row total of 1, so `reseatMergedWatermark`'s budget was ~0, every reseat
+    // bailed, and the digest watermark stayed pinned at 0 while the counter climbed — the treadmill.
+    // Offline this was invisible: the harness (and sql.js) count honestly.
+    //
+    // A safety bound that can silently read zero is not a bound, so the count now comes from the caller,
+    // which knows it exactly, and SQLite may only raise that floor.
+    const frozen = dbHandle.totalChanges; // the platform counter simply does not move
+    const before = getSuppressedRowTotal();
+
+    const deliver = runWhileApplyingSyncSnapshot(() => {
+      for (let i = 0; i < 24_000; i += 1) void i; // the write happens; the counter does not notice
+      return () => {
+        for (let i = 0; i < 24_000; i += 1) emitChange('people');
+      };
+    }, 24_000);
+
+    expect(dbHandle.totalChanges).toBe(frozen);
+    expect(getSuppressedRowTotal() - before).toBe(24_000);
+
+    // And the credit is granted from the same number, so the counter still holds when the burst lands.
+    const versionBefore = getUserDataVersion();
+    deliver();
+    expect(getUserDataVersion()).toBe(versionBefore);
+  });
+
+  it('should take the LARGER of the declared and measured counts', () => {
+    // The declaration is a floor, not a replacement: a trigger or cascade the caller did not tally still
+    // shows up in `total_changes()`, and under-counting would let real movement look like the sync's own.
+    const before = getSuppressedRowTotal();
+
+    runWhileApplyingSyncSnapshot(() => writeDeferred('people', 30), 4);
+
+    expect(getSuppressedRowTotal() - before).toBe(30);
+  });
+
   it('should not settle while events are still arriving, and settle once they stop', async () => {
     const deliver = runWhileApplyingSyncSnapshot(() => writeDeferred('people', 3));
     let settled = false;

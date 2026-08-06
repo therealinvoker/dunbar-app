@@ -1043,11 +1043,16 @@ export function applyIncomingSharedContributions(rows: PushAckContributionRow[])
   if (rows.length === 0) return;
   const handle = expoDb as { runSync?: (sql: string, params?: unknown[]) => unknown } | null;
   if (!handle || typeof handle.runSync !== 'function') return;
-  runWhileApplyingSyncSnapshot(() => {
-    for (const row of rows) {
-      upsertContributionRowLww(handle as { runSync: (sql: string, params?: unknown[]) => unknown }, row);
-    }
-  });
+  runWhileApplyingSyncSnapshot(
+    () => {
+      for (const row of rows) {
+        upsertContributionRowLww(handle as { runSync: (sql: string, params?: unknown[]) => unknown }, row);
+      }
+    },
+    // One row per contribution, declared so the scope's accounting doesn't depend on `total_changes()`
+    // being usable on this platform (see `withSuppressionScope` in `data/store.ts`).
+    rows.length,
+  );
   // The native change listener (enableChangeListener: true) fires per-row on a real device, but bump
   // explicitly too (mirrors paired-desktop.ts) so the "shared circles" screens refresh even in a host
   // without that listener wired (e.g. the desktop's own sql.js-backed app view, if it ever pushes).

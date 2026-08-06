@@ -177,6 +177,22 @@ function useLeakyChangeDelivery(): void {
   deliveryMode = 'leaky';
 }
 
+/**
+ * Whether `total_changes()` reports honestly. sql.js does, which is exactly why every case above passed
+ * offline while the device stayed broken.
+ *
+ * The device's own header said `suppressed rows counted so far: 1` for a whole session that had just
+ * applied ~24k rows — so the platform counter contributed ~nothing across the largest write the app makes,
+ * `reseatMergedWatermark`'s budget was ~0, and the watermark stayed pinned at 0 with no way back. This
+ * mode pins the counter so that platform is reproducible here, and the store's row accounting has to come
+ * from what the caller DECLARES instead.
+ */
+let blindRowCounter = false;
+
+function useBlindRowCounter(): void {
+  blindRowCounter = true;
+}
+
 /** Run out the store's settle grace so the deferred watermark reseat completes. */
 async function settleWatermark(): Promise<void> {
   await jest.advanceTimersByTimeAsync(5000);
@@ -242,7 +258,11 @@ function makeHookedClient(real: SqlJsClient): SqlJsClient {
       fire(sql);
     },
     getAllSync: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => real.getAllSync<T>(sql, params),
-    getFirstSync: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => real.getFirstSync<T>(sql, params),
+    getFirstSync: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => {
+      // The one platform difference that hid this bug offline for weeks — see `blindRowCounter`.
+      if (blindRowCounter && /total_changes\(\)/i.test(sql)) return { n: 1 } as unknown as T;
+      return real.getFirstSync<T>(sql, params);
+    },
     runSync(sql: string, params?: unknown[]) {
       const result = real.runSync(sql, params);
       fire(sql);
@@ -296,6 +316,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   deliveryMode = 'inline';
   deferredChanges = [];
+  blindRowCounter = false;
   const real = createSqlJsClient(SQL, null);
   real.execSync(DDL); // schema via the raw client so table creation fires no change events
   migrateToFullSchema(real);
@@ -1020,5 +1041,180 @@ describe('paired call-home digest probe — real store + real apply (production 
 
     expect(stampAfterGoodPass).toBe(5000);
     expect(stampAfterBlip).toBe(stampAfterGoodPass);
+  });
+
+  it('advances the watermark after a full apply even where total_changes() never moves', async () => {
+    // THE STARVED BUDGET. `reseatMergedWatermark` may only forgive movement its own scopes can account
+    // for, and it asked SQLite for that number. On the device SQLite answered 1 — for the whole session,
+    // across an apply of ~24k rows — so the budget was ~0, every reseat bailed, and the watermark stayed
+    // at 0 while the counter climbed: `withheld (version now 6, last merged at 0)` on every pass, each
+    // one re-pulling ~17MB. Offline this never reproduced, because sql.js counts honestly.
+    //
+    // The scope now takes the count from the CALLER, which knows it exactly (the merged snapshot's array
+    // lengths), and only lets the platform counter raise that floor. So the budget is the same number on
+    // both platforms and a blind counter degrades to "what was declared" instead of to zero.
+    useBlindRowCounter();
+    useLeakyChangeDelivery();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    await runPairedCallHome(makeDeps(computeSync));
+    flushDeferredChanges();
+    const leaked = getUserDataVersion();
+    await settleWatermark();
+
+    expect(leaked).toBeGreaterThan(0);
+    expect(readUnchangedMemoForTests()).toEqual({ digest: 'D', version: leaked });
+
+    const second = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(1);
+  });
+
+  it('still withholds after a real edit when total_changes() is blind (the budget is not just widened)', async () => {
+    // The control for the fix above. With the platform counter useless, the temptation is to let the
+    // reseat always advance — which would swallow exactly the edit the next pass exists to carry. The
+    // declared count is a REAL bound, so an edit made outside every scope is still not in it.
+    useBlindRowCounter();
+    useLeakyChangeDelivery();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    // No return leg AND no push: nothing this pass did was carried up, so neither reseat reason applies.
+    const deps = makeDeps(computeSync);
+    (deps as unknown as { pushDb: jest.Mock }).pushDb = jest.fn(async () => false);
+    (deps as unknown as { startServer: jest.Mock }).startServer = jest
+      .fn()
+      .mockResolvedValue({ host: '', port: 0, token: '', deepLink: null, stop: jest.fn() });
+    await runPairedCallHome(deps);
+
+    // An edit far larger than the apply's declared rows could account for.
+    for (let i = 0; i < 400; i += 1) {
+      (dbHolder.client as SqlJsClient).runSync(
+        'INSERT INTO people (id, name, initials, circle, cadence, last_contact_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [`edit${i}`, `edit${i}`, 'ED', 'inner', 'monthly', 0, 0],
+      );
+    }
+    flushDeferredChanges();
+    await settleWatermark();
+
+    const { version } = readUnchangedMemoForTests();
+    expect(version).toBeLessThan(getUserDataVersion());
+
+    await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
+    expect(transfers.count).toBe(2);
+  });
+
+  it('escapes the pinned watermark when a post-apply heal writes outside every suppression scope', async () => {
+    // THE TRAP STATE. `rememberMergedPayload` pairs the digest with `versionBefore`, so any write the pass
+    // makes AFTER that point leaves the watermark exactly one pass behind — and the next pass repeats the
+    // trick, so the gap never closes. The device sat at `withheld (version now 6, last merged at 0)` doing
+    // this on every foreground: withhold, pull ~17MB, apply, move the counter again, re-pair with the stale
+    // value. The row budget structurally cannot rescue it, because these writes are correctly OUTSIDE the
+    // sync's scopes (`pruneOrphanedSharedContributions` fires right after the apply's scope closes, and a
+    // cold start's `initDatabaseSync()` repairs are the same shape) and that bound must reject them.
+    //
+    // A SUCCESSFUL push is the missing proof: the desktop has hydrated our whole DB as of the version we
+    // read it at, so every local write up to that point is converged and none is owed a future pass.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    // A commit that applies the union and then heals, the way the real one does — the heal's rows are real
+    // user data, land outside the apply's scope, and are far more numerous than the apply declared.
+    const healingCommit = (merged: Parameters<typeof applyMergedSnapshot>[0]) => {
+      applyMergedSnapshot(merged);
+      for (let i = 0; i < 10; i += 1) {
+        (dbHolder.client as SqlJsClient).runSync(
+          'INSERT INTO people (id, name, initials, circle, cadence, last_contact_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [`heal${i}`, `heal${i}`, 'HE', 'inner', 'monthly', 0, 0],
+        );
+      }
+    };
+    const deps = makeDeps(computeSync);
+    (deps as unknown as { commit: unknown }).commit = healingCommit;
+
+    // PASS 1 — full pull, apply, heal, push. The heal moved the counter past `versionBefore`.
+    await runPairedCallHome(deps);
+    const afterHeal = getUserDataVersion();
+    expect(afterHeal).toBeGreaterThan(0);
+    await settleWatermark();
+
+    // The escape: the watermark names what the push delivered, not the pre-pass value.
+    expect(readUnchangedMemoForTests()).toEqual({ digest: 'D', version: afterHeal });
+
+    // PASS 2 — the assertion the treadmill denied: an idle pass that never fetches the body.
+    const second = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(1);
+  });
+
+  it('does not claim an edit made AFTER the push was carried up', async () => {
+    // The bound on the escape above, and why it re-pairs with the PUSHED version rather than the settled
+    // one. The push carries the DB as of the moment it read it, so an edit landing after that is still
+    // owed a pass. Reseating to whatever the counter reached by settle time would strand it.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    const deps = makeDeps(computeSync);
+    (deps as unknown as { pushDb: jest.Mock }).pushDb = jest.fn(async () => {
+      // The desktop has our bytes; the user then edits before the pass finishes settling. Enough rows to
+      // exceed the apply's declared budget, so this tests the push escape rather than the row bound.
+      for (let i = 0; i < 10; i += 1) {
+        (dbHolder.client as SqlJsClient).runSync(
+          'INSERT INTO people (id, name, initials, circle, cadence, last_contact_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [`late${i}`, `late${i}`, 'LA', 'inner', 'monthly', 0, 0],
+        );
+      }
+      return true;
+    });
+
+    await runPairedCallHome(deps);
+    await settleWatermark();
+
+    expect(readUnchangedMemoForTests().version).toBeLessThan(getUserDataVersion());
+
+    await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
+    expect(transfers.count).toBe(2);
+  });
+
+  it('finishes the pass when startServer() never resolves', async () => {
+    // The last unbounded await in the pass. `startServer()` binds a socket and advertises over mDNS; if
+    // that native call hangs, the pass never returns, `endPairedSync()` never runs, and EVERY later pass
+    // short-circuits on `already-running` for the rest of the session — one stuck call wedging sync until
+    // relaunch. The same wedge as the snapshot-body stall, just a rarer trigger. A deadline routes into
+    // the teardown that already handles a failed bind.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync } = servingDigestWithProbe('D');
+
+    const deps = makeDeps(computeSync);
+    // Push declined, so the pass takes the legacy pull fallback — the path that stands up the server.
+    (deps as unknown as { pushDb: jest.Mock }).pushDb = jest.fn(async () => false);
+    (deps as unknown as { startServer: jest.Mock }).startServer = jest.fn(() => new Promise(() => {}));
+    const releaseWake = (deps as unknown as { releaseWake: jest.Mock }).releaseWake;
+
+    const pass = runPairedCallHome(deps);
+    await jest.advanceTimersByTimeAsync(15_000);
+    const outcome = await pass;
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'auto-apply' });
+    // The wake lock is released rather than left pinning the screen awake forever.
+    expect(releaseWake).toHaveBeenCalled();
+
+    // And the session is not wedged: the very next pass runs instead of hitting `already-running`.
+    const next = await runPairedCallHome(makeDeps(computeSync));
+    expect(next.status).not.toBe('already-running');
   });
 });

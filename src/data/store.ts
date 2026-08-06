@@ -146,10 +146,14 @@ const SUPPRESSION_CREDIT_GRACE_MS = 2000;
  * Read SQLite's cumulative row-change counter, or null when unavailable.
  *
  * `total_changes()` counts exactly the rows an INSERT/UPDATE/DELETE modified — the same rows the update
- * hook fires for — which is why it is the right basis for the credit. Guarded on every access because
- * the web build's host client is a different object with no `getFirstSync`; there, this returns null,
- * no credit is ever granted, and behaviour is exactly what it is today (web has no change listener at
- * all, so there is nothing to suppress).
+ * hook fires for — which is why it is a good basis for the credit. Guarded on every access because
+ * the web build's host client is a different object with no `getFirstSync`; there, this returns null.
+ *
+ * NOT trusted on its own. A device that had just applied a ~24k-row snapshot reported
+ * `suppressed rows counted so far: 1` for the whole session, i.e. this measurement contributed ~nothing
+ * across the largest write the app ever makes. Whatever the platform reason, a safety bound that can
+ * silently read zero is not a safety bound, so callers now DECLARE the row count they are about to write
+ * and this only ever raises that floor (see {@link withSuppressionScope}).
  */
 function readTotalRowChanges(): number | null {
   const handle = expoDb as { getFirstSync?: (sql: string) => unknown } | null;
@@ -191,25 +195,41 @@ function scheduleCreditDrain(): void {
  * Shared by both scopes so the async-delivery correction is applied uniformly: whichever one is open,
  * the accounting is the same and neither can regress the other. `open`/`close` move that scope's own
  * depth counter, which still does the whole job on a platform that delivers events inline.
+ *
+ * `declaredRows` is what the CALLER knows it is about to write — `applyMergedSnapshot` has the merged
+ * arrays in hand, a device-local settings write is one row — and it is the primary source of the count.
+ * `total_changes()` can only RAISE it (a trigger, a cascade, a delete the caller didn't tally), never
+ * lower it, so an unavailable or non-advancing platform counter degrades to "exactly what the caller
+ * declared" instead of to zero. That is the difference between a bound and a starved bound: the device
+ * that motivated this had a whole session's suppressed-row total of 1 across a 24k-row apply, which made
+ * `reseatMergedWatermark`'s budget ~0 and pinned its watermark at 0 forever.
  */
-function withSuppressionScope<T>(open: () => void, close: () => void, fn: () => T): T {
-  // Only the OUTERMOST scope accounts. A nested scope's rows are inside its parent's `total_changes()`
-  // span too, so measuring at every level would credit the same row once per level and leave surplus
-  // credit behind to absorb genuine edits.
+function withSuppressionScope<T>(open: () => void, close: () => void, fn: () => T, declaredRows: number): T {
+  // Only the OUTERMOST scope accounts. A nested scope's rows are inside its parent's span too, so
+  // accounting at every level would credit the same row once per level and leave surplus credit behind
+  // to absorb genuine edits.
   const outermost = syncSnapshotApplyDepth + deviceLocalSettingWriteDepth === 0;
   const changesBefore = outermost ? readTotalRowChanges() : null;
   const eventsBefore = userDataEventCount;
+  let completed = false;
   open();
   try {
-    return fn();
+    const result = fn();
+    completed = true;
+    return result;
   } finally {
     close();
     const changesAfter = outermost ? readTotalRowChanges() : null;
-    if (changesBefore !== null && changesAfter !== null) {
-      suppressedRowTotal += changesAfter - changesBefore;
+    const measured = changesBefore !== null && changesAfter !== null ? changesAfter - changesBefore : 0;
+    // A body that THREW did not write what it promised, so its declaration is void — crediting it anyway
+    // would leave surplus credit behind to absorb the next genuine edit. Whatever it managed before
+    // failing is still in `total_changes()`, so the measured floor covers a partial write on its own.
+    const rows = outermost ? Math.max(measured, completed ? declaredRows : 0) : 0;
+    if (rows > 0) {
+      suppressedRowTotal += rows;
       // Rows this scope wrote, minus the ones whose events already arrived inline while it was open.
       // Inline delivery makes this zero, so nothing about that path changes.
-      const outstanding = changesAfter - changesBefore - (userDataEventCount - eventsBefore);
+      const outstanding = rows - (userDataEventCount - eventsBefore);
       if (outstanding > 0) {
         suppressionCredit += outstanding;
         scheduleCreditDrain();
@@ -418,8 +438,14 @@ export function runBatched<T>(fn: () => T): T {
  * UI notifications (`emitSoon`) are deliberately NOT suppressed, so the screen still refreshes after a
  * sync. Reentrant (nested scopes share the same suppression) and always closes the scope even if `fn`
  * throws. Returns whatever `fn` returns.
+ *
+ * `rows` is the number of rows `fn` is about to write, which the caller knows exactly (the merged
+ * snapshot's array lengths) and the platform's `total_changes()` demonstrably may not report. It is the
+ * floor for both the credit and the reseat budget — pass it whenever it is known, because a scope that
+ * declares nothing and lands on a platform where the counter doesn't move is accounted as zero rows and
+ * silently starves `reseatMergedWatermark` (see {@link getSuppressedRowTotal}).
  */
-export function runWhileApplyingSyncSnapshot<T>(fn: () => T): T {
+export function runWhileApplyingSyncSnapshot<T>(fn: () => T, rows = 0): T {
   return withSuppressionScope(
     () => {
       syncSnapshotApplyDepth += 1;
@@ -428,6 +454,7 @@ export function runWhileApplyingSyncSnapshot<T>(fn: () => T): T {
       syncSnapshotApplyDepth -= 1;
     },
     fn,
+    rows,
   );
 }
 
@@ -455,5 +482,8 @@ export function runWhileWritingDeviceLocalSetting<T>(fn: () => T): T {
       deviceLocalSettingWriteDepth -= 1;
     },
     fn,
+    // One settings row, by construction: this wraps a single `setSetting`/`deleteSetting`. Declared so
+    // the credit is granted even where `total_changes()` is unavailable (see `withSuppressionScope`).
+    1,
   );
 }

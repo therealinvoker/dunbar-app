@@ -188,16 +188,37 @@ function rememberMergedPayload(digest: string | undefined, version: number): voi
  * the pass converged on, so pairing it with the settled value is correct and the gate self-heals within
  * one pass instead of never.
  *
- * The bound is what keeps this from swallowing a real edit. `getSuppressedRowTotal()` counts only rows
- * written inside a suppression scope, measured across a synchronous body that cannot yield — so if the
- * counter rose by more than this pass's own scopes could account for, something outside the sync wrote
- * and the memo is left alone, forcing the next pass to do the full pull that carries that edit up.
- * Errors therefore land on "pull again" (wasteful, correct), never on "skip a pass that had an edit".
+ * TWO independent reasons the watermark may legitimately move, because there are two different ways the
+ * counter can end up ahead of `versionBefore` and only one of them is suppression leaking:
+ *
+ * 1. THE SYNC'S OWN ROWS LEAKED PAST SUPPRESSION. Bounded by `getSuppressedRowTotal()`, which counts only
+ *    rows written inside a suppression scope: if the counter rose by more than this pass's own scopes
+ *    wrote, something outside the sync wrote and this reason does not apply.
+ *
+ * 2. LOCAL WRITES WERE CARRIED UP BY THIS PASS'S PUSH. This is the case the row bound structurally cannot
+ *    cover, and the one that produced the treadmill on the device: a cold start's `initDatabaseSync()`
+ *    repairs (an import-touchpoint reconcile + backfill — ~6 rows) run outside every suppression scope,
+ *    correctly advance the counter, and are correctly pushed up by the pass they force. But the memo was
+ *    re-paired with `versionBefore`, the value from BEFORE those writes, so the very next pass compared
+ *    `version 6` against `last merged 0`, withheld the digest, and re-pulled ~17MB to carry up rows the
+ *    previous pass had already delivered — then re-paired with the stale value again, forever. The device
+ *    log shows exactly that: `withheld (version now 6, last merged at 0)` with a suppressed-row total of
+ *    1, a watermark pinned at 0 with no way back.
+ *
+ *    `carriedVersion` closes it: a SUCCESSFUL push means the desktop has hydrated our whole DB as of that
+ *    version, so every local write up to it is on the Mac and none of them needs a future pass. Pairing
+ *    the digest with it is not a relaxation of the safety property — it is the same property, stated
+ *    against what the desktop actually received rather than against what the sync itself wrote.
+ *
+ * Either way the watermark never goes past what is provably converged, so an edit made after the push
+ * (settled > carriedVersion, outside the row budget) still leaves it behind and still forces the next
+ * pull. Errors land on "pull again" (wasteful, correct), never on "skip a pass that had an edit".
  */
 async function reseatMergedWatermark(
   digest: string,
   versionBefore: number,
   suppressedRowsBefore: number,
+  carriedVersion: number | null,
 ): Promise<void> {
   await whenChangeEventsSettle();
   // The memo moved on (a later pass, or an unreachable blip) — that pass owns the watermark now.
@@ -206,10 +227,15 @@ async function reseatMergedWatermark(
   // Nothing leaked: suppression held and the watermark this pass recorded is already the settled one.
   if (settled <= lastMergedVersion) return;
   const budget = getSuppressedRowTotal() - suppressedRowsBefore;
-  // More movement than this pass's own scopes wrote — something outside the sync edited. Leave the
-  // watermark behind so the next pass does the full pull that carries that edit up to the desktop.
-  if (settled - versionBefore > budget) return;
-  lastMergedVersion = settled;
+  if (settled - versionBefore <= budget) {
+    lastMergedVersion = settled;
+    return;
+  }
+  // Reason 2. Advance only as far as the push demonstrably delivered — never to `settled`, which may
+  // include an edit made after the DB was read and therefore still owed a pass.
+  if (carriedVersion !== null && carriedVersion > lastMergedVersion) {
+    lastMergedVersion = Math.min(carriedVersion, settled);
+  }
 }
 
 /**
@@ -253,6 +279,40 @@ export function resetUnchangedMemoForTests(): void {
 
 /** How long the phone keeps serving its union after triggering the desktop converge (mirrors import.tsx). */
 const CONVERGE_SERVE_GRACE_MS = 60_000;
+
+/**
+ * Deadline for standing up the phone's LAN server on the legacy converge fallback.
+ *
+ * Generous — binding a socket and advertising over mDNS is normally sub-second, so anything near this is
+ * already a stuck native call rather than a slow one. Sized to be far longer than a healthy start and far
+ * shorter than the session it would otherwise wedge (see the call site).
+ */
+const START_SERVER_TIMEOUT_MS = 10_000;
+
+/**
+ * Resolve `p`, or null if it hasn't settled within `ms`.
+ *
+ * Deliberately resolves rather than rejects, so a timeout reads as "no handle" — the case the caller
+ * already handles correctly — instead of needing a distinct branch. The loser's rejection is swallowed
+ * so a late failure can't surface as an unhandled rejection after the pass has moved on, and the timer is
+ * unref'd so it can never hold a test's event loop open.
+ */
+function withDeadline<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise<T | null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    if (typeof timer === 'object' && typeof timer.unref === 'function') timer.unref();
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
 
 /**
  * The converge RETURN-LEG is the phone's one fragile hop: after the phone fetches + merges the desktop
@@ -391,12 +451,17 @@ export type CallHomeDeps = {
  * The whole thing is wrapped in a wake lock (from {@link acquireConvergeWakeDefault}) so an idle
  * auto-lock can't suspend us mid-transfer. Never throws — a converge hiccup must not undo the
  * already-committed local union.
+ *
+ * Returns the user-data version this pass demonstrably CARRIED UP to the desktop, or null when nothing
+ * was carried (push declined/failed, or only the legacy pull fallback was offered — which completes
+ * asynchronously on the desktop's schedule, so we can't claim it). {@link reseatMergedWatermark} needs
+ * this: it is the only value that makes re-baselining the watermark provably safe.
  */
 async function closeLoop(
   deps: Required<Pick<CallHomeDeps, 'startServer' | 'requestConverge'>> &
     Pick<CallHomeDeps, 'scheduleServerStop' | 'keepAwake' | 'releaseWake' | 'onConvergeServing' | 'pushDb'>,
   desktop: ReviewCoords,
-): Promise<void> {
+): Promise<number | null> {
   const keepAwake = deps.keepAwake ?? acquireConvergeWakeDefault;
   const releaseWake = deps.releaseWake ?? releaseConvergeWakeDefault;
   const notifyServing = deps.onConvergeServing ?? (() => showInfoPill(CONVERGE_KEEP_OPEN_NOTICE));
@@ -409,10 +474,14 @@ async function closeLoop(
   // STRATEGY 1 — durable outbound push. Finishes synchronously here (we await it), so a success means
   // the desktop already hydrated; nothing inbound is needed and we can release immediately.
   try {
+    // Sampled BEFORE the push reads the DB, so it can only UNDER-state what the pushed bytes contain.
+    // A write that lands mid-read may or may not make it into them; claiming the lower value costs at
+    // most one extra pull next pass, while claiming the higher one could strand that write.
+    const carrying = getUserDataVersion();
     const pushed = await pushDb(desktop, {});
     if (pushed) {
       releaseWake();
-      return;
+      return carrying;
     }
   } catch {
     // pushDb is contracted not to throw, but guard anyway so a surprise can't skip the wake release.
@@ -431,10 +500,19 @@ async function closeLoop(
     releaseWake();
   };
   try {
-    handle = await deps.startServer();
-    if (!handle.host) {
+    // Bounded: standing up the LAN server touches native networking (bind, mDNS advertise), and this was
+    // the last await in the pass with no deadline. An unbounded one is a wedge — the same failure mode as
+    // the snapshot-body stall, just rarer: the pass never returns, so `endPairedSync()` never runs and
+    // EVERY later pass short-circuits on `already-running` for the rest of the session. A timeout routes
+    // into the SAME `stop()` teardown as a bind failure, which is already the correct handling.
+    const starting = deps.startServer();
+    handle = await withDeadline(starting, START_SERVER_TIMEOUT_MS);
+    if (!handle || !handle.host) {
+      // On a TIMEOUT the start may still be in flight, and a server that comes up after we've given up
+      // would sit there serving the whole DB with nobody to stop it. Chase it down when it lands.
+      if (!handle) void starting.then((late) => late?.stop?.()).catch(() => {});
       stop();
-      return;
+      return null;
     }
     const ok = await deps.requestConverge(desktop, {
       host: handle.host,
@@ -455,6 +533,8 @@ async function closeLoop(
   } catch {
     stop();
   }
+  // The desktop pulls on its own schedule after the ack, so nothing is proven carried on this path.
+  return null;
 }
 
 /**
@@ -613,7 +693,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       // still leaks, `reseatMergedWatermark` below closes the gap once the events settle rather than
       // leaving the watermark permanently one apply behind.
       rememberMergedPayload(synced.digest, versionBefore);
-      await closeLoop(
+      const carriedVersion = await closeLoop(
         {
           startServer,
           requestConverge,
@@ -629,7 +709,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       // and blocking the pass on that would hold the "Syncing…" chip and the wake lock open for seconds
       // after the work is done. It only ever moves an in-memory watermark, and re-checks that the memo
       // is still the one it started with, so it is safe to finish after the pass returns.
-      void reseatMergedWatermark(synced.digest, versionBefore, suppressedRowsBefore);
+      void reseatMergedWatermark(synced.digest, versionBefore, suppressedRowsBefore, carriedVersion);
     } else if (decision === 'prompt-conflicts' || decision === 'prompt-enrichment') {
       // Hand the human-decision cases to the EXISTING review surface (import.tsx re-pulls + shows the
       // CircleConflictResolver / summary, then applies + converges on confirm).
