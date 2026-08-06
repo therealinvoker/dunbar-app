@@ -1,6 +1,6 @@
 /// <reference types="jest" />
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform, StyleSheet } from 'react-native';
+import { FlatList, Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -9,7 +9,8 @@ import { setCircleQuiet, setSetting } from '@/data/repository';
 import type { RelationshipRow } from '@/data/schema';
 import type { Person } from '@/data/types';
 import { ACTIVE_CIRCLE_STORAGE_KEY } from '@/lib/active-circle-memory';
-import { INTAKE_CIRCLE, overdueCardTint } from '@/lib/circles';
+import { INTAKE_CIRCLE, overdueCardTint, withAlpha } from '@/lib/circles';
+import { setUserDisplayName } from '@/hooks/use-user-display-name';
 
 import { SwipeGrabber } from '@/components/SwipeGrabber';
 import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
@@ -1962,5 +1963,172 @@ describe('Circles "Next, add your contacts." handoff (openAddContacts)', () => {
       params: { entry: 'settings' },
     });
     expect(requestOpenConnectSync).not.toHaveBeenCalled();
+  });
+});
+
+// The pinned "You" self card sits atop the NATIVE Inner circle only. It is a
+// fixed list header (never a member row), so it always renders FIRST — above the
+// sorted members — and never participates in the member sort, section indexing,
+// or counts. It shows only when a self profile/person is set up; here the
+// synthetic profile-backed self is driven via the real display-name store.
+const youCards = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel === 'Open your profile' &&
+      typeof n.props.onPress === 'function',
+  );
+
+// The per-page member lists. Each rendered circle with members mounts one
+// FlatList; only the Inner circle's list carries the pinned "You" header.
+const memberLists = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAllByType(FlatList);
+
+const innerMemberList = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
+  memberLists(tree).find(
+    (l) =>
+      Array.isArray(l.props.data) &&
+      (l.props.data as Person[]).some((p) => p?.circle === 'inner'),
+  );
+
+describe('Circles pinned "You" card (native Inner circle)', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+    // Reset the module-level self display name so the synthetic "You" card does
+    // not leak into other suites' trees.
+    setUserDisplayName('');
+    mockRouterPush.mockClear();
+  });
+
+  it('should render a pinned "You" card at the TOP of the Inner circle, above the sorted members', () => {
+    setUserDisplayName('Ryan Holmes');
+    mockPeople = [
+      makePerson('p1', 'Ada Lovelace', 'inner'),
+      makePerson('p2', 'Alan Turing', 'inner'),
+    ];
+
+    const tree = render();
+    const cards = youCards(tree);
+    const inner = innerMemberList(tree);
+
+    // Exactly one "You" card renders…
+    expect(cards).toHaveLength(1);
+    // …and it sits above the members as the Inner list's fixed header (never a
+    // member row in the list data).
+    expect(inner).toBeDefined();
+    expect(inner!.props.ListHeaderComponent).toBeTruthy();
+    expect((inner!.props.data as Person[]).some((p) => p.id === 'you')).toBe(false);
+    // Its meta label reads "You".
+    expect(textNodes(tree, 'You').length).toBeGreaterThan(0);
+  });
+
+  it('should NOT render the "You" card in any other circle', () => {
+    setUserDisplayName('Ryan Holmes');
+    mockPeople = [
+      makePerson('p1', 'Ada Lovelace', 'inner'),
+      makePerson('p2', 'Alan Turing', 'close'),
+      makePerson('p3', 'Grace Hopper', 'friends'),
+    ];
+
+    const tree = render();
+
+    // Only the Inner list carries the pinned header — every other circle's list
+    // has none, so exactly one "You" card exists across all pages.
+    expect(youCards(tree)).toHaveLength(1);
+    const listsWithHeader = memberLists(tree).filter((l) => l.props.ListHeaderComponent != null);
+    expect(listsWithHeader).toHaveLength(1);
+    expect((listsWithHeader[0].props.data as Person[]).some((p) => p.circle === 'inner')).toBe(true);
+  });
+
+  it('should NOT render the "You" card when no self profile/person is set up', () => {
+    // No display name and no designated self person ⇒ nothing to show.
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+
+    expect(youCards(tree)).toHaveLength(0);
+    expect(innerMemberList(tree)?.props.ListHeaderComponent).toBeFalsy();
+  });
+
+  it('should keep the "You" card pinned first regardless of the chosen member sort', () => {
+    setUserDisplayName('Ryan Holmes');
+    mockPeople = [
+      makePerson('p1', 'Ada Lovelace', 'inner'),
+      makePerson('p2', 'Zed Zephyr', 'inner'),
+      makePerson('p3', 'Grace Hopper', 'inner'),
+    ];
+
+    const tree = render();
+
+    // Default (A–Z) sort: the card is the header and never a member row.
+    expect(youCards(tree)).toHaveLength(1);
+    expect(innerMemberList(tree)!.props.ListHeaderComponent).toBeTruthy();
+    expect((innerMemberList(tree)!.props.data as Person[]).some((p) => p.id === 'you')).toBe(false);
+
+    // Switch to "Last contacted" — the member order changes, the pinned header
+    // does not.
+    act(() => {
+      sortTrigger(tree)!.props.onPress();
+    });
+    act(() => {
+      sortOptions(tree)
+        .find((o) => o.props.accessibilityLabel === 'Sort by Last contacted')!
+        .props.onPress();
+    });
+
+    expect(youCards(tree)).toHaveLength(1);
+    expect(innerMemberList(tree)!.props.ListHeaderComponent).toBeTruthy();
+    expect((innerMemberList(tree)!.props.data as Person[]).some((p) => p.id === 'you')).toBe(false);
+
+    // Switch to "Has photo" — still pinned as the header, still excluded from
+    // the sorted member data.
+    act(() => {
+      sortTrigger(tree)!.props.onPress();
+    });
+    act(() => {
+      sortOptions(tree)
+        .find((o) => o.props.accessibilityLabel === 'Sort by Has photo')!
+        .props.onPress();
+    });
+
+    expect(youCards(tree)).toHaveLength(1);
+    expect(innerMemberList(tree)!.props.ListHeaderComponent).toBeTruthy();
+    expect((innerMemberList(tree)!.props.data as Person[]).some((p) => p.id === 'you')).toBe(false);
+  });
+
+  it('should give the "You" card a themed light-red border (a withAlpha wash of the danger token)', () => {
+    setUserDisplayName('Ryan Holmes');
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    // Tests default to the Bright named theme in light mode, so the border is a
+    // soft, half-opacity red derived from that palette's `danger` token — not a
+    // hardcoded hex.
+    const expectedBorder = withAlpha(BrightColors.danger, 0.5);
+
+    const tree = render();
+    const borderedViews = tree.root.findAll((n) => {
+      const flat = StyleSheet.flatten(n.props?.style) as
+        | { borderColor?: string; borderWidth?: number }
+        | undefined;
+      return !!flat && flat.borderColor === expectedBorder && flat.borderWidth === 1.5;
+    });
+
+    expect(borderedViews.length).toBeGreaterThan(0);
+  });
+
+  it('should open the user\u2019s own profile when the "You" card is tapped', () => {
+    setUserDisplayName('Ryan Holmes');
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const [card] = youCards(tree);
+
+    act(() => {
+      card.props.onPress();
+    });
+
+    // The synthetic profile-backed self card routes to the Profile editor.
+    expect(mockRouterPush).toHaveBeenCalledWith('/profile');
   });
 });

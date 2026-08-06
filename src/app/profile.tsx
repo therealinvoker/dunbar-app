@@ -40,8 +40,11 @@ import {
 } from '@/hooks/use-user-profile';
 import { showInfoPill, showSuccessToast } from '@/hooks/use-success-toast';
 import { getOrCreateAnonId } from '@/lib/analytics';
-import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 import { persistContactPhoto } from '@/lib/avatar-storage';
+// The shared self-avatar resolution, extracted to a lib so the Circles "You"
+// card can reuse the EXACT same logic without pulling in this screen's native
+// import chain. Re-exported below so existing importers of `./profile` keep working.
+import { resolveProfileAvatarUri } from '@/lib/profile-avatar';
 import { formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
 import { firstNameOf, personalize } from '@/lib/broadcast';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
@@ -638,28 +641,7 @@ ${sel}::-webkit-scrollbar-corner { background: transparent; }
 `;
 }
 
-/**
- * Pick the uri for the Profile panel's top avatar.
- *
- * Prefers the user's OWN profile photo (`user_profile_image`, set by "Change
- * photo" / contact link) whenever it's loadable on THIS platform. When it isn't —
- * the reported bug: a contact linked on native persists a `contact-avatars/…`
- * on-disk ref that `resolveStoredPhotoUri` drops on desktop web — it falls back
- * to the designated self person's `photoUri`, the EXACT same field the "You"
- * circle renders (the sync-surviving inline `data:` thumbnail, which resolves on
- * web). Returns `undefined` only when neither source is loadable, so the shared
- * `Avatar` draws the initials monogram. Independent of the linked-contact state:
- * the photo shows from the persisted store whether or not the live OS contact is
- * currently findable.
- */
-export function resolveProfileAvatarUri(
-  profileImage?: string,
-  selfPhotoUri?: string,
-): string | undefined {
-  if (resolveStoredPhotoUri(profileImage)) return profileImage;
-  if (resolveStoredPhotoUri(selfPhotoUri)) return selfPhotoUri;
-  return undefined;
-}
+export { resolveProfileAvatarUri };
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({

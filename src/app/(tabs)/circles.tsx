@@ -116,7 +116,9 @@ import {
   isPooledCardId,
 } from '@/lib/shared-circles/pooled-display';
 import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
+import { DEFAULT_YOU_DOCK_KEY } from '@/lib/circle-column-groups';
 import { buildSelfProfilePerson, SELF_PROFILE_PERSON_ID } from '@/lib/self-profile-person';
+import { resolveProfileAvatarUri } from '@/lib/profile-avatar';
 import { isPersonOverdue } from '@/lib/rhythm';
 import {
   CONNECTORS,
@@ -332,6 +334,15 @@ export default function Circles() {
       email: userProfile.email,
     });
   }, [people, selfPersonId, userProfileName, userProfile.image, userProfile.phone, userProfile.email]);
+  // Photo for the pinned native "You" card. Reuses the EXACT resolution the
+  // Profile editor's top avatar uses (`resolveProfileAvatarUri` in
+  // `@/app/profile`): prefer the user's own `user_profile_image`, and only when
+  // it isn't loadable on this platform fall back to the designated self person's
+  // sync-surviving `photoUri` — so the card shows the right photo/initials.
+  const youAvatarUri = useMemo(
+    () => (selfPerson ? resolveProfileAvatarUri(userProfile.image, selfPerson.photoUri) : undefined),
+    [selfPerson, userProfile.image],
+  );
   // Per-circle effective reach-out interval (days), reactive to Settings changes.
   // Drives the header cadence label so it reflects the ACTUAL stored rhythm
   // (e.g. "Every 14 days") instead of a fixed per-circle word.
@@ -894,6 +905,28 @@ export default function Circles() {
       router.push(`/person/${p.id}`);
     },
     [router, pooledMetaByCardId],
+  );
+
+  // The pinned "You" card for the NATIVE Inner circle: a fixed self card that
+  // always sits FIRST (above the sorted members), rendered as the Inner list's
+  // `ListHeaderComponent` so it never participates in the member sort, section
+  // indexing, counts, or the over-threshold A-Z sectioned scroller. Null unless
+  // a self profile/person is set up. Memoised so the FlatList header identity is
+  // stable across re-renders. Inner is resolved by its stable registry key
+  // (`DEFAULT_YOU_DOCK_KEY`), matching the desktop "You" column dock — never a
+  // label. Tapping reuses `onOpen`, which routes the synthetic self card to the
+  // Profile editor and a designated self person to their `/person/[id]` detail.
+  const youCardHeader = useMemo(
+    () =>
+      selfPerson ? (
+        <YouCard
+          person={selfPerson}
+          photoUri={youAvatarUri}
+          circleKey={DEFAULT_YOU_DOCK_KEY}
+          onOpen={onOpen}
+        />
+      ) : null,
+    [selfPerson, youAvatarUri, onOpen],
   );
 
   // Open the single-recipient message composer. Used by the desktop-web board's
@@ -1967,6 +2000,10 @@ export default function Circles() {
               const isNetwork = key === TERMINAL_CIRCLE_KEY;
               const showFilteredNetwork = isNetwork && networkFilterActive;
               const filteredMembers = showFilteredNetwork ? (networkFiltered ?? []) : null;
+              // Pin the "You" card atop the INNER circle only (resolved by its
+              // stable key), as a fixed list header that sits above the sorted
+              // members and is excluded from sort/sections/counts.
+              const innerYouHeader = key === DEFAULT_YOU_DOCK_KEY ? youCardHeader : null;
               return (
                 <View key={key} style={[styles.page, { width: W }]}>
                   {isNetwork && counts[key] > 0 ? (
@@ -2019,12 +2056,27 @@ export default function Circles() {
                       />
                     )
                   ) : members.length === 0 ? (
-                    <View style={[styles.empty, { paddingHorizontal: edgeWidth }]}>
-                      <Muted style={styles.emptyText}>
-                        No one in {label.toLowerCase()} yet. Drag a card here from a
-                        neighbouring circle.
-                      </Muted>
-                    </View>
+                    // The pinned "You" card still shows on an otherwise-empty
+                    // Inner circle (it isn't a member, so it can't fill the ring
+                    // on its own) — render it above the empty placeholder.
+                    innerYouHeader ? (
+                      <View style={{ paddingHorizontal: edgeWidth }}>
+                        {innerYouHeader}
+                        <View style={styles.empty}>
+                          <Muted style={styles.emptyText}>
+                            No one in {label.toLowerCase()} yet. Drag a card here from a
+                            neighbouring circle.
+                          </Muted>
+                        </View>
+                      </View>
+                    ) : (
+                      <View style={[styles.empty, { paddingHorizontal: edgeWidth }]}>
+                        <Muted style={styles.emptyText}>
+                          No one in {label.toLowerCase()} yet. Drag a card here from a
+                          neighbouring circle.
+                        </Muted>
+                      </View>
+                    )
                   ) : sectioned ? (
                     <>
                       <FlatList
@@ -2045,6 +2097,7 @@ export default function Circles() {
                               : circleListKey(row.person.id, key, pendingMoves)
                         }
                         renderItem={sectionedRenderers[index]}
+                        ListHeaderComponent={innerYouHeader}
                         stickyHeaderIndices={sectioned.stickyHeaderIndices}
                         // O(1) layout from the model's prefix-sum offsets (headers
                         // are shorter than person rows), so the huge list can jump
@@ -2096,6 +2149,7 @@ export default function Circles() {
                         pendingDeletes.has(p.id) ? `del:${p.id}` : circleListKey(p.id, key, pendingMoves)
                       }
                       renderItem={circleRenderers[index]}
+                      ListHeaderComponent={innerYouHeader}
                       // Always on: the confirm strip is a fixed-height fade (no
                       // height collapse), so it matches ROW_HEIGHT. Dropping this
                       // while strips are up forced the huge Network list to measure
@@ -2942,6 +2996,66 @@ const PooledContactCard = memo(function PooledContactCard({
   );
 });
 
+/**
+ * The pinned "You" self card for the NATIVE Inner circle (see `youCardHeader`).
+ * A read-only card modelled on `PooledContactCard` — no swipe-to-move gesture,
+ * no long-press multi-select — because it is a FIXED list header, not a real
+ * ring member (its `person` is either the designated self person or the
+ * synthetic profile-backed self, id `SELF_PROFILE_PERSON_ID`). It matches its
+ * sibling cards exactly EXCEPT for a themed, soft-red border (`styles.youCard`,
+ * a `withAlpha` wash of the palette `danger` token that reads correctly in both
+ * light and dark themes). Tapping delegates to `onOpen`, which opens the Profile
+ * editor for the synthetic self and the real `/person/[id]` detail for a
+ * designated self person. `circleKey` sources the avatar tint from the Inner
+ * ring so the monogram matches the surrounding cards.
+ */
+const YouCard = memo(function YouCard({
+  person,
+  photoUri,
+  circleKey,
+  onOpen,
+}: {
+  person: Person;
+  photoUri?: string;
+  circleKey: CircleKey;
+  onOpen: (p: Person) => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const isDark = useIsDark();
+  const circleColors = useCircleColors();
+  const displayName = useDisplayName();
+
+  return (
+    <Animated.View style={styles.cardWrap} layout={LinearTransition.duration(200)}>
+      <View style={[styles.card, !isDark && styles.cardLight, styles.youCard]}>
+        <Pressable
+          style={styles.cardInner}
+          onPress={() => onOpen(person)}
+          accessibilityRole="button"
+          accessibilityLabel="Open your profile"
+          accessibilityHint="Opens your own profile">
+          <Avatar
+            id={person.id}
+            initials={person.initials}
+            photoUri={photoUri}
+            size={40}
+            tint={circleColors[circleKey]?.tint}
+            ink={circleColors[circleKey]?.color}
+          />
+          <View style={styles.cardText}>
+            <Title style={styles.cardName} numberOfLines={1}>
+              {displayName(person.name)}
+            </Title>
+            <Muted style={styles.cardMeta} numberOfLines={1}>
+              You
+            </Muted>
+          </View>
+        </Pressable>
+      </View>
+    </Animated.View>
+  );
+});
+
 const makeStyles = (c: Palette) =>
   StyleSheet.create({
     root: {
@@ -3285,6 +3399,16 @@ const makeStyles = (c: Palette) =>
     // contrast is already fine and shadows would just muddy it). Shares the
     // `lightCardLift` token so this card matches Today/Insights/Settings.
     cardLight: lightCardLift(c),
+    // The pinned "You" card's themed border: a soft, LIGHT red derived from the
+    // palette `danger` token via `withAlpha` (not a hardcoded hex) so it reads as
+    // a gentle accent — never an alarming solid red — and follows the active
+    // theme in BOTH light and dark modes. Only the border differs from a sibling
+    // card; the fill/layout are unchanged. Placed AFTER `cardLight` so it wins
+    // the border color/width the light-mode lift also sets.
+    youCard: {
+      borderColor: withAlpha(c.danger, 0.5),
+      borderWidth: 1.5,
+    },
     // Trailing decorative grabber inside the card — a touch shorter than the
     // default so it sits comfortably within the card's height, nudged off the
     // content with a small left margin.
