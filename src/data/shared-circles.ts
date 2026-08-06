@@ -12,6 +12,7 @@
 import { and, asc, eq, isNull, like } from 'drizzle-orm';
 
 import { db } from '@/data/db';
+import { runWhileApplyingSyncSnapshot } from '@/data/store';
 import * as schema from '@/data/schema';
 import type {
   SharedCircleContributionInsert,
@@ -295,13 +296,38 @@ export async function getOpCursor(sharedCircleId: string): Promise<number> {
   return row?.opCursor ?? 0;
 }
 
-/** Advance (or set) the last-applied relay op `seq` for a circle. */
+/**
+ * Advance (or set) the last-applied relay op `seq` for a circle.
+ *
+ * The op cursor is a PER-DEVICE relay-consumption watermark: it advances on the foreground relay poll's
+ * own schedule (`lib/shared-circles/sync.ts` {@link pullAndApply}, once per joined circle whenever the
+ * relay's high-water mark has moved — even when every pulled op was the device's own echo or was skipped),
+ * `mergeDatabases` resolves it LOCAL-WINS and resets it on a fresh adopt, so it never needs to cross to the
+ * paired desktop. But it lives as a COLUMN on the SYNCED `shared_circles` table, so a bare `update` fires
+ * the native change listener and advances the USER-DATA counter the paired call-home reads to decide
+ * whether it may offer its cheap `/sync-digest.json` probe. With the relay armed (`sharedCircleRelayEnabled`)
+ * and N joined circles, every ~3-minute poll bumped that counter by N with no user-data change behind it —
+ * the residual "phantom +N on an idle foreground" that re-withheld the digest and re-pulled the whole ~17MB
+ * snapshot every other pass.
+ *
+ * So the write is bracketed by the SAME `runWhileApplyingSyncSnapshot` scope the contribution return leg
+ * uses (`applyIncomingSharedContributions` in `db-handoff.ts`): a relay-convergence write, not a local
+ * user edit, so it must not dirty the device-sync gate. It stays a real write (the throttle/cursor still
+ * advances and the merge still local-wins it); only its effect on the user-data version is suppressed.
+ * Declared as one row so the async-delivery credit is granted even where SQLite's `total_changes()` is
+ * blind (see `store.ts`). A GENUINE shared-circle edit — a rename, a membership change — is written
+ * elsewhere, outside this scope, and still counts.
+ */
 export async function setOpCursor(sharedCircleId: string, seq: number): Promise<void> {
-  if (!db) return;
-  db.update(schema.sharedCircles)
-    .set({ opCursor: seq })
-    .where(eq(schema.sharedCircles.id, sharedCircleId))
-    .run();
+  const database = db;
+  if (!database) return;
+  runWhileApplyingSyncSnapshot(() => {
+    database
+      .update(schema.sharedCircles)
+      .set({ opCursor: seq })
+      .where(eq(schema.sharedCircles.id, sharedCircleId))
+      .run();
+  }, 1);
 }
 
 // --- Members ---------------------------------------------------------------

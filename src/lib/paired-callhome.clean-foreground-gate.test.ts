@@ -46,6 +46,7 @@ import { type SqlJsStatic } from 'sql.js';
 
 import { addColumnIfMissing, DDL } from '@/data/ddl';
 import * as schema from '@/data/schema';
+import { getOpCursor, setOpCursor } from '@/data/shared-circles';
 import { createSqlJsClient, type SqlJsClient } from '@/data/sqljs-driver';
 import { getUserDataVersion } from '@/data/store';
 import type { DbSnapshot } from './db-merge';
@@ -344,6 +345,19 @@ const contactPerson = (id: string, inContacts = 1) =>
 /** The clean-foreground contacts entry for a row that already exists and hasn't changed. */
 const entryFor = (id: string) => ({ id, name: id });
 
+/**
+ * Seed a relay-only `shared_circles` registry row directly, the way a join/create materializes one. A
+ * real write (the row is genuine, synced user data), done BEFORE the establishing pass so its counter
+ * movement is folded into the memo's baseline — leaving the op-cursor advance under test as the only
+ * movement a later idle foreground makes.
+ */
+function seedSharedCircle(id: string): void {
+  (dbHolder.client as SqlJsClient).runSync(
+    'INSERT INTO shared_circles (id, name, created_by, created_at, my_role, circle_key, op_cursor) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [id, id, 'ownerpub', 0, 'member', 'circlekey', 0],
+  );
+}
+
 describe('paired call-home clean-foreground gate — converged maintenance must not withhold the digest', () => {
   it('leaves the counter untouched when a converged foreground re-runs the contacts import', async () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -466,6 +480,84 @@ describe('paired call-home clean-foreground gate — converged maintenance must 
     const pass = await runPairedCallHome(makeDeps(computeSync));
 
     expect(versionAfterChange).toBeGreaterThan(versionBefore);
+    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
+    expect(pass).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(transfers.count).toBe(1);
+  });
+
+  it('leaves the counter untouched when the shared-circle relay poll advances its op cursor', async () => {
+    // THE RESIDUAL TREADMILL. With the relay armed (`sharedCircleRelayEnabled: true`), `pullSharedCircles`
+    // runs off the SAME foreground as the call-home and, for each joined circle whose relay high-water mark
+    // moved, `pullAndApply` calls `setOpCursor` — an UPDATE of the per-device `op_cursor` COLUMN on the
+    // SYNCED `shared_circles` table. It fires the native change hook with NO user-data change behind it
+    // (the merge resolves the cursor local-wins; it never crosses to the desktop), so before the fix each
+    // ~3-minute poll advanced the user-data counter by one PER circle. Two joined circles is the exact
+    // "phantom +2 on an idle foreground, attributed to no job" the device reported: the gate withheld the
+    // digest and re-pulled the whole ~17.7MB snapshot every other pass.
+    seedSharedCircle('sc-book-club');
+    seedSharedCircle('sc-family');
+    const { computeSync, transfers } = await pairedHavingMerged('D');
+
+    const versionBefore = getUserDataVersion();
+    // Exactly what the poll does when both circles' relay logs have advanced: bump each cursor. Fresh
+    // values, so no identical-value guard could absorb them even if one existed.
+    await setOpCursor('sc-book-club', 12);
+    await setOpCursor('sc-family', 34);
+    const versionAfterPoll = getUserDataVersion();
+
+    const pass = await runPairedCallHome(makeDeps(computeSync));
+
+    // The cursors really advanced (the throttle/consumption watermark still works)…
+    expect(await getOpCursor('sc-book-club')).toBe(12);
+    expect(await getOpCursor('sc-family')).toBe(34);
+    // …but they left the device-sync gate untouched, so the probe still fires and nothing is re-pulled.
+    expect(versionAfterPoll).toBe(versionBefore);
+    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(pass).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(0);
+  });
+
+  it('stays armed across TWO consecutive idle foregrounds while the relay poll keeps advancing the cursor', async () => {
+    // The load-bearing half: one armed pass was never the problem — the treadmill was that the NEXT idle
+    // foreground re-dirtied the gate. Two joined circles advance their cursors on each of two passes; both
+    // must remain digest-only no-ops.
+    seedSharedCircle('sc-book-club');
+    seedSharedCircle('sc-family');
+    const { computeSync, transfers } = await pairedHavingMerged('D');
+
+    await setOpCursor('sc-book-club', 5);
+    await setOpCursor('sc-family', 9);
+    const first = await runPairedCallHome(makeDeps(computeSync));
+    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(first).toEqual({ status: 'unchanged' });
+
+    await setOpCursor('sc-book-club', 11);
+    await setOpCursor('sc-family', 20);
+    const second = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(0);
+  });
+
+  it('CONTROL: still forces the pull when a shared circle is genuinely renamed', async () => {
+    // The carve-out is COLUMN-scoped, not table-scoped: `shared_circles` also carries the circle name and
+    // roster, which a peer legitimately reads. A genuine edit there (a rename) is written OUTSIDE the
+    // op-cursor scope and must still withhold the digest so the pass carries it to the desktop — suppressing
+    // the whole table to quiet the cursor would strand every real shared-circle change on this device.
+    seedSharedCircle('sc-book-club');
+    const { computeSync, transfers } = await pairedHavingMerged('D');
+
+    const versionBefore = getUserDataVersion();
+    (dbHolder.client as SqlJsClient).runSync('UPDATE shared_circles SET name = ? WHERE id = ?', [
+      'Weekend Book Club',
+      'sc-book-club',
+    ]);
+    const versionAfterRename = getUserDataVersion();
+
+    const pass = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(versionAfterRename).toBeGreaterThan(versionBefore);
     expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
     expect(pass).toEqual({ status: 'decided', decision: 'auto-apply' });
     expect(transfers.count).toBe(1);
