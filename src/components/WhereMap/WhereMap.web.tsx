@@ -8,7 +8,7 @@
  * already consumes: `WhereMap`, `isWhereMapAvailable`, `whereMapWrapStyle`, and
  * `LAST_KNOWN_MARKER_ID`, plus the identical `WhereMapProps` shape.
  *
- * Tile provider: CARTO's free, no-API-key GL basemaps — `positron` (light) and
+ * Tile provider: CARTO's free, no-API-key GL basemaps — `voyager` (light) and
  * `dark-matter` (dark) — selected by the app theme so the map obeys light/dark
  * exactly like the native AUTOMATIC color scheme.
  *   Privacy: Map tiles are fetched from CARTO (basemaps.cartocdn.com); the map
@@ -57,8 +57,14 @@ import { collapseCompactAttribution } from './mapAttribution';
 // both so they match the installed version.
 setWorkerUrl('/maplibre-gl-worker.mjs');
 
-/** CARTO no-key GL basemap styles, one per app appearance (see file header). */
-const STYLE_LIGHT = 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json';
+/**
+ * CARTO no-key GL basemap styles, one per app appearance (see file header).
+ * Light uses `voyager` (softly-tinted land + gently-colored roads) rather than
+ * the near-grayscale `positron` — a tasteful, less-muted middle ground that
+ * stays legible under the friend pins. Dark stays `dark-matter`. Both share the
+ * same CARTO GL style schema, so `setStyle` swaps between them cleanly.
+ */
+const STYLE_LIGHT = 'https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json';
 const STYLE_DARK = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
 
 /** Default zoom when a camera target omits one (mirrors the native fallback). */
