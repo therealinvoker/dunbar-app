@@ -143,14 +143,42 @@ function parseWriteTable(sql: string): string | null {
 }
 
 /**
- * Wrap a real sql.js client so every DML write fires the store's captured native change listener
- * SYNCHRONOUSLY — exactly how iOS delivers `onDatabaseChange` during a `*Sync` write. This is what lets
- * `applyMergedSnapshot`'s upserts drive the REAL store `userDataVersion` in the test.
+ * How the harness delivers the change events a write produces.
+ *
+ * `inline` fires them during the write, which is what the offline harness has always done — and is
+ * exactly the assumption a device disproved. On iOS the events arrive on a LATER tick, after the
+ * synchronous suppression scope has closed, so `deferred` queues them for {@link flushDeferredChanges}
+ * to release once the pass has returned. Both modes must produce an armed gate.
+ */
+let deliveryMode: 'inline' | 'deferred' = 'inline';
+let deferredChanges: string[] = [];
+
+function useDeferredChangeDelivery(): void {
+  deliveryMode = 'deferred';
+}
+
+/** Release every queued change event, the way iOS drains its update-hook backlog a tick later. */
+function flushDeferredChanges(): void {
+  const queued = deferredChanges;
+  deferredChanges = [];
+  for (const tableName of queued) changeHolder.fire?.({ tableName });
+}
+
+/**
+ * Wrap a real sql.js client so every DML write drives the store's captured native change listener, ONE
+ * EVENT PER ROW — matching SQLite's `sqlite3_update_hook`, which fires per row and not per statement.
+ * That per-row fidelity is what lets the store's row-count accounting be exercised honestly here rather
+ * than against a harness that under-reports a bulk upsert as a single event.
  */
 function makeHookedClient(real: SqlJsClient): SqlJsClient {
   const fire = (sql: string): void => {
     const table = parseWriteTable(sql);
-    if (table) changeHolder.fire?.({ tableName: table });
+    if (!table) return;
+    const changed = real.getFirstSync<{ n?: number }>('SELECT changes() AS n')?.n ?? 0;
+    for (let i = 0; i < changed; i += 1) {
+      if (deliveryMode === 'deferred') deferredChanges.push(table);
+      else changeHolder.fire?.({ tableName: table });
+    }
   };
   const hooked = {
     prepareSync(sql: string) {
@@ -226,6 +254,8 @@ beforeAll(async () => {
 beforeEach(() => {
   // Fake timers so the store's 140ms coalescing `emitSoon` timer can't leak past the test.
   jest.useFakeTimers();
+  deliveryMode = 'inline';
+  deferredChanges = [];
   const real = createSqlJsClient(SQL, null);
   real.execSync(DDL); // schema via the raw client so table creation fires no change events
   migrateToFullSchema(real);
@@ -415,6 +445,58 @@ describe('paired call-home digest probe — real store + real apply (production 
     const third = await runPairedCallHome(makeDeps(computeSync));
     expect(computeSync.mock.calls[2][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
     expect(third).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(transfers.count).toBe(2);
+  });
+
+  it('re-arms the probe when the apply delivers its change events ASYNCHRONOUSLY (the iOS path)', async () => {
+    // THE BUG THIS SUITE COULD NOT SEE. Every case above delivers change events inline, which is the
+    // half that always worked. A device reported `fg=6790; def=17412` on a plain foreground: 17,412 bumps
+    // landed after the apply's synchronous scope had closed, inline + deferred matching the row count the
+    // apply rewrites. So the sync's own apply dirtied its own gate, `knownDigest` was withheld forever,
+    // and every pass re-pulled ~17MB. Here the apply's events are released only AFTER the pass returns —
+    // the depth counter is long since back to zero — and the gate must still arm.
+    useDeferredChangeDelivery();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    const first = await runPairedCallHome(makeDeps(computeSync));
+    expect(first).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(transfers.count).toBe(1);
+
+    const versionAfterPass = getUserDataVersion();
+    flushDeferredChanges(); // iOS drains the update-hook backlog a tick later
+
+    expect(getUserDataVersion()).toBe(versionAfterPass);
+
+    const second = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(1);
+  });
+
+  it('still forces a full pull when a real user edit lands while the apply events are draining', async () => {
+    // The guard that matters most. Absorbing the apply's own churn must not also absorb a genuine edit
+    // made in the same window — that would let the phone skip the pass and strand the edit locally. The
+    // edit's row is not in the apply's row count, so its event finds no credit to spend.
+    useDeferredChangeDelivery();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    await runPairedCallHome(makeDeps(computeSync));
+    // The user adds a friend while the apply's events are still queued behind it.
+    (dbHolder.client as SqlJsClient).runSync(
+      'INSERT INTO people (id, name, initials, circle, cadence, last_contact_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ['p9', 'p9', 'P9', 'inner', 'monthly', 0, 0],
+    );
+    flushDeferredChanges();
+
+    const second = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'decided', decision: 'auto-apply' });
     expect(transfers.count).toBe(2);
   });
 

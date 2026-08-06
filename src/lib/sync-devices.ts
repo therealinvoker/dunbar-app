@@ -222,12 +222,14 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
 
   // This apply UPSERTS every user-data row to make the local DB equal the pulled union — even when the
   // merge already matches — so on a converged idle sync it still writes thousands of rows, each firing
-  // the native change listener SYNCHRONOUSLY. Those writes are the sync's OWN rewrite, not a user edit,
-  // so they must NOT advance the store's user-data version: bracketing the transaction with
+  // the native change listener. Those writes are the sync's OWN rewrite, not a user edit, so they must
+  // NOT advance the store's user-data version: bracketing the transaction with
   // `runWhileApplyingSyncSnapshot` keeps `getUserDataVersion()` stable across the apply, which is what
   // lets the paired call-home re-arm its digest probe on the very next pass instead of re-pulling the
   // whole ~17MB snapshot forever (see store.ts / paired-callhome.ts). Genuine user edits happen outside
-  // this scope and still count.
+  // this scope and still count. The scope covers this apply whether iOS delivers those thousands of
+  // events inline or a tick after the transaction returns — it credits the rows it wrote, so a late
+  // event spends a credit instead of counting as an edit (see `suppressionCredit` in store.ts).
   runWhileApplyingSyncSnapshot(() => {
     liveDb.withTransactionSync(() => {
       upsertAll(schema.people, 'id', merged.people, (p) =>

@@ -148,6 +148,143 @@ let syncSnapshotApplyDepth = 0;
  */
 let deviceLocalSettingWriteDepth = 0;
 
+/**
+ * Rows written inside a suppression scope whose change events have NOT arrived yet.
+ *
+ * THIS IS THE FIX for the assumption both scopes above were built on. They are SYNCHRONOUS depth
+ * counters, so they only suppress an event that fires inline with the write. On iOS that is false: a
+ * device reported `fg=6790; def=17412` for one plain foreground — 17,412 bumps landed AFTER the apply's
+ * scope had closed, and inline + deferred (24,202) matched the row count the snapshot apply rewrites. A
+ * depth counter structurally cannot cover an event delivered on a later tick, so every sync's own apply
+ * dirtied the gate, `knownDigest` was withheld forever, and the phone re-pulled ~17MB every pass.
+ *
+ * So instead of trying to be open at the right MOMENT, a scope now leaves behind a CREDIT: the number of
+ * rows it wrote whose events it did not already see. A later non-bookkeeping event spends a credit
+ * instead of advancing {@link userDataVersion}. That works identically whether events are delivered
+ * inline (credit is zero, the depth counter did the job, nothing changes) or a tick later (the credit
+ * absorbs exactly the apply's own churn).
+ *
+ * The row count comes from SQLite's own `total_changes()`, read across the scope's SYNCHRONOUS body — so
+ * it is exact and, because JS is single-threaded and the body cannot yield, no user edit can contaminate
+ * it. That is what keeps a genuine concurrent edit from being swallowed: an edit made outside the scope
+ * is not in the count, so its event finds no credit to spend and correctly advances the counter.
+ *
+ * Credit is also EXPIRED once events stop arriving (see {@link scheduleCreditDrain}), so a credit that
+ * is never claimed — a row whose event SQLite coalesced away, or a bookkeeping row that inflated
+ * `total_changes()` — cannot sit around waiting to swallow a real edit minutes later.
+ */
+let suppressionCredit = 0;
+
+/**
+ * Every non-bookkeeping change event ever seen, suppressed or not. Distinct from
+ * {@link userDataVersion}, which is the subset that counted as a user edit. Used to tell whether a
+ * scope's events were delivered inline (so no credit is owed) and to detect that a burst has drained.
+ */
+let userDataEventCount = 0;
+
+/** Pending credit-expiry turn, and the event count when it was scheduled (to detect "still arriving"). */
+let creditDrainTimer: ReturnType<typeof setTimeout> | null = null;
+let creditDrainEventMark = 0;
+
+/**
+ * How long the credit waits for its events before being written off as never coming.
+ *
+ * Not a sleep the drain waits out — the timer RE-ARMS on every event, so a burst of 24k spread across
+ * many ticks keeps it alive indefinitely and expiry only ever fires after the burst has genuinely gone
+ * quiet. The interval only sets how long "quiet" has to last, and it is the one number here that is a
+ * judgement call, so it is sized by which way each error goes: too short cuts a legitimate burst short
+ * and the gate withholds (a wasted pull — expensive, correct), too long leaves unclaimed credit around
+ * to absorb a real edit (a push delayed until the next local write — cheap, briefly wrong). Seconds is
+ * comfortably longer than the tick-scale gaps within one delivery burst and far shorter than the idle
+ * gap before a user's next edit.
+ */
+const SUPPRESSION_CREDIT_GRACE_MS = 2000;
+
+/**
+ * Read SQLite's cumulative row-change counter, or null when unavailable.
+ *
+ * `total_changes()` counts exactly the rows an INSERT/UPDATE/DELETE modified — the same rows the update
+ * hook fires for — which is why it is the right basis for the credit. Guarded on every access because
+ * the web build's host client is a different object with no `getFirstSync`; there, this returns null,
+ * no credit is ever granted, and behaviour is exactly what it is today (web has no change listener at
+ * all, so there is nothing to suppress).
+ */
+function readTotalRowChanges(): number | null {
+  const handle = expoDb as { getFirstSync?: (sql: string) => unknown } | null;
+  if (!handle || typeof handle.getFirstSync !== 'function') return null;
+  try {
+    const row = handle.getFirstSync('SELECT total_changes() AS n') as { n?: unknown } | null;
+    return typeof row?.n === 'number' ? row.n : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * (Re)arm the credit-expiry check. Activity-debounced rather than a countdown the caller waits out: the
+ * mark is refreshed by every event, so when the timer fires having seen more events it simply re-arms.
+ * Expiry therefore happens only after {@link SUPPRESSION_CREDIT_GRACE_MS} of genuine quiet, no matter how
+ * long the burst takes or how it is chunked across ticks.
+ */
+function scheduleCreditDrain(): void {
+  creditDrainEventMark = userDataEventCount;
+  if (creditDrainTimer) return;
+  creditDrainTimer = setTimeout(() => {
+    creditDrainTimer = null;
+    // Events still flowing — this turn tells us nothing, so wait for another quiet one.
+    if (userDataEventCount !== creditDrainEventMark) {
+      scheduleCreditDrain();
+      return;
+    }
+    suppressionCredit = 0;
+  }, SUPPRESSION_CREDIT_GRACE_MS);
+  if (typeof creditDrainTimer === 'object' && typeof creditDrainTimer.unref === 'function') {
+    creditDrainTimer.unref();
+  }
+}
+
+/**
+ * Run `fn` inside a suppression scope, then credit whatever it wrote but did not already see delivered.
+ *
+ * Shared by both scopes so the async-delivery correction is applied uniformly: whichever one is open,
+ * the accounting is the same and neither can regress the other. `open`/`close` move that scope's own
+ * depth counter, which still does the whole job on a platform that delivers events inline.
+ */
+function withSuppressionScope<T>(open: () => void, close: () => void, fn: () => T): T {
+  // Only the OUTERMOST scope accounts. A nested scope's rows are inside its parent's `total_changes()`
+  // span too, so measuring at every level would credit the same row once per level and leave surplus
+  // credit behind to absorb genuine edits.
+  const outermost = syncSnapshotApplyDepth + deviceLocalSettingWriteDepth === 0;
+  const changesBefore = outermost ? readTotalRowChanges() : null;
+  const eventsBefore = userDataEventCount;
+  open();
+  try {
+    return fn();
+  } finally {
+    close();
+    const changesAfter = outermost ? readTotalRowChanges() : null;
+    if (changesBefore !== null && changesAfter !== null) {
+      // Rows this scope wrote, minus the ones whose events already arrived inline while it was open.
+      // Inline delivery makes this zero, so nothing about that path changes.
+      const outstanding = changesAfter - changesBefore - (userDataEventCount - eventsBefore);
+      if (outstanding > 0) {
+        suppressionCredit += outstanding;
+        scheduleCreditDrain();
+      }
+    }
+  }
+}
+
+/** Cumulative non-bookkeeping change events seen. Exposed for the async-delivery regression tests. */
+export function getUserDataEventCount(): number {
+  return userDataEventCount;
+}
+
+/** Rows written under suppression still awaiting their change event. Exposed for tests + diagnostics. */
+export function getSuppressionCredit(): number {
+  return suppressionCredit;
+}
+
 // Notification batching. The DB is opened with `enableChangeListener: true`, so a
 // bulk write (e.g. a merge repointing k touchpoints) fires the native change
 // listener once PER ROW — each a separate `emit()` — on top of any explicit
@@ -207,12 +344,19 @@ if (expoDb) {
   // key-by-key inside the synced `settings` table (see {@link DEVICE_LOCAL_SETTING_KEYS}) — which the
   // WRITE has to declare via its own scope, because this event carries only a table name, never the key.
   addDatabaseChangeListener((event) => {
-    if (
-      !BOOKKEEPING_TABLES.has(event.tableName) &&
-      syncSnapshotApplyDepth === 0 &&
-      deviceLocalSettingWriteDepth === 0
-    ) {
-      userDataVersion += 1;
+    if (!BOOKKEEPING_TABLES.has(event.tableName)) {
+      userDataEventCount += 1;
+      if (syncSnapshotApplyDepth > 0 || deviceLocalSettingWriteDepth > 0) {
+        // Inline delivery: the open scope covers it, and the scope's own accounting sees this event so
+        // it will not also hand out a credit for the same row.
+      } else if (suppressionCredit > 0) {
+        // Deferred delivery: this is a scope's own write arriving a tick late. Spend its credit rather
+        // than mistaking the sync's rewrite for a local edit (see {@link suppressionCredit}).
+        suppressionCredit -= 1;
+        scheduleCreditDrain();
+      } else {
+        userDataVersion += 1;
+      }
     }
     emitSoon();
   });
@@ -279,23 +423,30 @@ export function runBatched<T>(fn: () => T): T {
 
 /**
  * Run `fn` — the device-sync's apply of a merged snapshot — with {@link userDataVersion} bumps
- * suppressed for the rows it writes. The native change listener fires synchronously per row
- * (expo-modules-core EventEmitter; iOS `update_hook` inline on the JS thread), so bracketing the apply's
- * synchronous transaction suppresses exactly its own churn while genuine user edits — made OUTSIDE this
- * scope — still advance the counter. Without this, the sync's own apply would look like a local edit and
+ * suppressed for the rows it writes. Without this, the sync's own apply would look like a local edit and
  * withhold the digest from the paired call-home probe on every pass (see {@link syncSnapshotApplyDepth}).
+ *
+ * Suppression is NOT just the depth counter. iOS delivers the change events a tick after this
+ * synchronous body returns, which the counter cannot cover, so the scope also credits the rows it wrote
+ * and the listener spends those credits when the events land — see {@link suppressionCredit} for the
+ * device measurement that disproved the inline-delivery assumption this used to rest on. Genuine user
+ * edits, made OUTSIDE this scope, are not in the row count and so still advance the counter under either
+ * delivery mode.
  *
  * UI notifications (`emitSoon`) are deliberately NOT suppressed, so the screen still refreshes after a
  * sync. Reentrant (nested scopes share the same suppression) and always closes the scope even if `fn`
  * throws. Returns whatever `fn` returns.
  */
 export function runWhileApplyingSyncSnapshot<T>(fn: () => T): T {
-  syncSnapshotApplyDepth += 1;
-  try {
-    return fn();
-  } finally {
-    syncSnapshotApplyDepth -= 1;
-  }
+  return withSuppressionScope(
+    () => {
+      syncSnapshotApplyDepth += 1;
+    },
+    () => {
+      syncSnapshotApplyDepth -= 1;
+    },
+    fn,
+  );
 }
 
 /**
@@ -303,9 +454,9 @@ export function runWhileApplyingSyncSnapshot<T>(fn: () => T): T {
  * {@link userDataVersion}. The key-level analogue of {@link runWhileApplyingSyncSnapshot}, and reentrant
  * for the same reason.
  *
- * Correct because the native update hook fires SYNCHRONOUSLY during the write (expo-modules-core
- * delivers events synchronously; on iOS the SQLite hook runs inline on the JS thread during `*Sync`
- * calls), so bracketing the statement is enough to catch its own event and nothing else. Applied inside
+ * Covers a deferred event the same way the apply scope does — the row it writes is credited and the
+ * listener spends that credit whenever the event lands (see {@link suppressionCredit}), so a
+ * device-local write cannot dirty the gate on a platform that delivers events off-tick. Applied inside
  * `setSetting`/`deleteSetting` rather than at each call site, so every writer of a device-local key is
  * correct automatically and the allowlist stays the single place this is decided.
  *
@@ -313,10 +464,13 @@ export function runWhileApplyingSyncSnapshot<T>(fn: () => T): T {
  * window); only the sync change-detection signal is held back.
  */
 export function runWhileWritingDeviceLocalSetting<T>(fn: () => T): T {
-  deviceLocalSettingWriteDepth += 1;
-  try {
-    return fn();
-  } finally {
-    deviceLocalSettingWriteDepth -= 1;
-  }
+  return withSuppressionScope(
+    () => {
+      deviceLocalSettingWriteDepth += 1;
+    },
+    () => {
+      deviceLocalSettingWriteDepth -= 1;
+    },
+    fn,
+  );
 }

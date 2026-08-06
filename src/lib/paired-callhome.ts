@@ -545,14 +545,14 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       commit(result.merged);
       // Pair the digest with the user-data version captured at the top of the pass. The commit's apply
       // (`applyMergedSnapshot`) rewrites thousands of user-data rows to equal the union, but it does so
-      // inside `runWhileApplyingSyncSnapshot`, which suppresses the change listener's user-data bumps for
-      // exactly those SYNCHRONOUSLY-delivered writes — so `getUserDataVersion()` is unchanged by the
-      // apply and `versionBefore` still names the live counter. That is what lets the NEXT idle pass find
+      // inside `runWhileApplyingSyncSnapshot`, which keeps the change listener from counting those rows
+      // as user edits — so `getUserDataVersion()` is unchanged by the apply and `versionBefore` still
+      // names the live counter. That is what lets the NEXT idle pass find
       // `lastMergedVersion === versionBefore` and issue the cheap digest probe instead of re-pulling the
       // whole snapshot. (Only a genuine LOCAL user edit, made outside the apply scope, moves the counter
-      // and correctly forces a full pull.) The earlier design recorded this same `versionBefore` but let
-      // the apply churn the counter — betting on an async self-heal that never fired because the apply
-      // delivers its events synchronously, so every pass re-pulled ~17MB; suppressing the churn is the fix.
+      // and correctly forces a full pull.) Pairing with `versionBefore` stays correct even though iOS
+      // delivers the apply's change events a tick later: the scope credits the rows it wrote and those
+      // late events spend the credit rather than advancing the counter past this value.
       rememberMergedPayload(synced.digest, versionBefore);
       await closeLoop(
         {
