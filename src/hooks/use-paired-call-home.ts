@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import { AppState, InteractionManager, Platform } from 'react-native';
 
 import { getVersion } from '@/data/store';
+import { noteSyncUnreachable, resetSyncUnreachable } from '@/hooks/use-sync-unreachable';
 import { runPairedCallHome, type ReviewCoords } from '@/lib/paired-callhome';
 
 /**
@@ -71,12 +72,25 @@ export function usePairedCallHome(ready: boolean): void {
       // Defer off the first paint so a foreground never blocks launch/UI; the orchestration guards
       // its own re-entry (the echo/loop flag), so overlapping foregrounds collapse to one pass.
       InteractionManager.runAfterInteractions(() => {
-        void runPairedCallHome({ navigateToReview }).then((outcome) => {
+        void runPairedCallHome({
+          navigateToReview,
+          // Report an unreachable pass through the ACTIONABLE notice instead of the module's default
+          // info pill. The pill was honest but a dead end — it named the failure and stopped there,
+          // leaving "the Mac moved, so retry or pair again" as something the user had to be told out
+          // of band. Handing the notice `callHome` is what lets its "Try again" re-run a real pass:
+          // this hook owns `navigateToReview`, so a retry raised from anywhere still routes a review
+          // prompt correctly. The notice keeps the pill's once-per-10-minutes throttle, so the app is
+          // no noisier than before (see `use-sync-unreachable`).
+          onUnreachable: () => noteSyncUnreachable(callHome),
+        }).then((outcome) => {
           // Arm the throttle clock ONLY when a pass actually reached the desktop (a settled/decided
           // pass). A `not-paired` / `unreachable` / `already-running` pass did no real sync, so it must
           // not suppress the next foreground's attempt — leaving the refs untouched keeps that foreground
           // "due" and lets it retry promptly.
           if (outcome.status === 'unchanged' || outcome.status === 'decided') {
+            // Reaching the Mac settles the problem the notice describes: take it down and clear its
+            // cooldown so a LATER failure is reported promptly rather than throttled.
+            resetSyncUnreachable();
             lastSyncAt.current = Date.now();
             // Captured AFTER the pass resolves (any auto-apply commit already bumped the version), so it
             // reflects the just-merged state — a later foreground only reads "pending local edits" once

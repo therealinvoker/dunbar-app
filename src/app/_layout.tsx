@@ -25,6 +25,7 @@ import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { ResortPrompt } from '@/components/ResortPrompt';
 import { SuccessToast } from '@/components/SuccessToast';
 import { SyncStatusIndicator } from '@/components/SyncStatusIndicator';
+import { SyncUnreachableNotice } from '@/components/SyncUnreachableNotice';
 import { UndoToast } from '@/components/UndoToast';
 import { ageOutNewPeople, ensureCirclesSorted } from '@/data/repository';
 import { initDatabaseSync } from '@/data/init';
@@ -361,6 +362,9 @@ export default function RootLayout() {
         {/* Non-blocking "Syncing…" chip shown while a paired device sync runs, so a
             momentarily heavy UI reads as "syncing" rather than an ignored tap. */}
         <SyncStatusIndicator />
+        {/* The actionable counterpart: when a paired sync can't reach the Mac, this offers the two
+            ways out (retry, or pair again) instead of leaving the user with a notice and no next step. */}
+        <SyncUnreachableNotice />
         <SuccessToast />
         <UndoToast />
         {/* Web re-sort confirmation ("Re-sort your circles?"). Root-mounted so an

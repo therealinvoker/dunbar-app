@@ -18,6 +18,16 @@ jest.mock('@/lib/paired-callhome', () => ({
 const mockGetVersion = jest.fn(() => 0);
 jest.mock('@/data/store', () => ({ getVersion: () => mockGetVersion() }));
 
+// The unreachable notice is a module-level store the root-mounted card subscribes to; mock it so this
+// test asserts the WIRING (what the hook reports, and what it hands the notice to retry with) without
+// pulling a React store into a trigger-contract test.
+const mockNoteSyncUnreachable = jest.fn();
+const mockResetSyncUnreachable = jest.fn();
+jest.mock('@/hooks/use-sync-unreachable', () => ({
+  noteSyncUnreachable: (...args: unknown[]) => mockNoteSyncUnreachable(...args),
+  resetSyncUnreachable: () => mockResetSyncUnreachable(),
+}));
+
 // Drive `useRouter()`'s reference from the test so we can simulate expo-router handing back a NEW object
 // on navigation (the regression's root cause). `mock`-prefixed names are allowed in a jest.mock factory.
 const mockPush = jest.fn();
@@ -54,6 +64,8 @@ describe('usePairedCallHome', () => {
     mockGetVersion.mockReturnValue(0);
     mockPush.mockClear();
     mockRemove.mockClear();
+    mockNoteSyncUnreachable.mockClear();
+    mockResetSyncUnreachable.mockClear();
     mockRouter = { push: mockPush };
     appStateListener = null;
 
@@ -268,6 +280,73 @@ describe('usePairedCallHome', () => {
       const callCount = mockRunPairedCallHome.mock.calls.length;
 
       expect(callCount).toBe(2);
+    });
+  });
+
+  describe('unreachable notice', () => {
+    // An unreachable pass is reported through the ACTIONABLE notice rather than the orchestration's
+    // default info pill, so the user gets a way out (retry / pair again) instead of a dead end.
+
+    /** Let the `.then` that reacts to the resolved outcome run. */
+    const flushSync = async () => {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    it('should report an unreachable pass through the actionable notice', () => {
+      mountHost(true);
+
+      const { onUnreachable } = mockRunPairedCallHome.mock.calls[0][0] as {
+        onUnreachable: () => void;
+      };
+      act(() => {
+        onUnreachable();
+      });
+
+      expect(mockNoteSyncUnreachable).toHaveBeenCalledTimes(1);
+    });
+
+    it('should hand the notice a retry that runs a REAL call-home pass', () => {
+      mountHost(true);
+
+      const { onUnreachable } = mockRunPairedCallHome.mock.calls[0][0] as {
+        onUnreachable: () => void;
+      };
+      act(() => {
+        onUnreachable();
+      });
+      const retry = mockNoteSyncUnreachable.mock.calls[0][0] as () => void;
+      act(() => {
+        retry();
+      });
+
+      // The retry re-enters the same path (deferred pass + review navigation), so "Try again" is a
+      // genuine sync attempt rather than a cosmetic dismissal.
+      const callCount = mockRunPairedCallHome.mock.calls.length;
+
+      expect(callCount).toBe(2);
+      expect(typeof (mockRunPairedCallHome.mock.calls[1][0] as { navigateToReview: unknown }).navigateToReview)
+        .toBe('function');
+    });
+
+    it('should clear the notice once a pass reaches the Mac', async () => {
+      mockRunPairedCallHome.mockResolvedValue({ status: 'unchanged' });
+
+      mountHost(true);
+      await flushSync();
+
+      expect(mockResetSyncUnreachable).toHaveBeenCalled();
+    });
+
+    it('should LEAVE the notice up when a pass never reached the Mac', async () => {
+      mockRunPairedCallHome.mockResolvedValue({ status: 'unreachable' });
+
+      mountHost(true);
+      await flushSync();
+
+      expect(mockResetSyncUnreachable).not.toHaveBeenCalled();
     });
   });
 });
