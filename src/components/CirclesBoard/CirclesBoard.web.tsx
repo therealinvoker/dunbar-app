@@ -3176,7 +3176,8 @@ function GroupColumnSection({
  * A POOLED shared-circle contribution rendered as a card in the shared circle's
  * column. Visually coherent with {@link BoardCard} (same disc + name + meta
  * layout, same surface/border) but for a contribution rather than a local
- * `Person`, with a subtle "Shared" pill so it reads as pooled. Only the local
+ * `Person`. The column-level "Shared" pill already marks the whole column as
+ * pooled, so individual cards carry no redundant per-row badge. Only the local
  * user's OWN contributions are DRAGGABLE — dragging one OUT of the column
  * withdraws it (routed via the `pooled` DragInfo in `handleDrop`); a click opens
  * the CONTACT (the local person for your own, a read-only shared-contact view
@@ -3337,22 +3338,6 @@ function PooledCard({
           }}>
           {meta}
         </span>
-      </span>
-
-      {/* Subtle "Shared" pill — mirrors the "Updated" badge styling so a pooled
-          card reads as shared without inventing a new design element. */}
-      <span
-        style={{
-          alignSelf: 'flex-start',
-          padding: '2px 8px',
-          borderRadius: 999,
-          fontSize: 10.5,
-          fontWeight: 700,
-          letterSpacing: 0.3,
-          background: c.accentWash,
-          color: c.accent,
-        }}>
-        Shared
       </span>
     </div>
   );
