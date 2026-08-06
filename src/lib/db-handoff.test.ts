@@ -426,6 +426,33 @@ describe('db-handoff — mDNS reachability fallback (fetchRemoteSnapshot)', () =
     ).rejects.toThrow(/couldn.t reach your other device/i);
   });
 
+  it('should enforce the deadline across the BODY read, not just the headers', async () => {
+    // The regression: the abort was disarmed the instant the status line landed, leaving the ~17.7MB
+    // body — the slow part — with no deadline. A stall there left this promise pending forever, and with
+    // it the whole call-home pass, which holds the "Syncing…" chip AND the re-entry guard: the phone span
+    // its sync pill indefinitely and every later foreground bailed on `already-running`. Modelled with a
+    // body that settles ONLY if the fetch's own abort signal fires, so this test HANGS on the old code
+    // and fails the suite by timeout rather than passing vacuously.
+    fetchMock.mockImplementation((_url: string, init: { signal: AbortSignal }) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => reject(new Error('aborted mid-body')));
+          }),
+      }),
+    );
+    const discover = jest.fn().mockResolvedValue(null);
+
+    // A stalled body is a NETWORK-level failure, so it walks on to mDNS and surfaces the same readable
+    // "couldn't reach" copy a dead host does — which is what lets the pass RETURN and clear the chip.
+    await expect(
+      fetchRemoteSnapshot({ host: '192.168.1.9', port: 5051, token: 'tok' }, 20, { discover }),
+    ).rejects.toThrow(/couldn.t reach your other device/i);
+    expect(discover).toHaveBeenCalled();
+  });
+
   it('should NOT attempt discovery for a 403 (the peer answered — token refused)', async () => {
     fetchMock.mockResolvedValueOnce({ ok: false, status: 403, text: async () => '' });
     const discover = jest.fn();

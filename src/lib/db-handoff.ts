@@ -182,6 +182,18 @@ class SyncUnreachableError extends Error {
  * Deferring does not change which host wins or which errors retry: a malformed body was never retried
  * against another host (only a NETWORK failure is), so the parse error surfaces from the same host it
  * always did — just a few lines later.
+ *
+ * THE DEADLINE COVERS THE BODY, NOT JUST THE HEADERS. This is the pass's one multi-MB transfer — the
+ * ~17.7MB snapshot — and the headers land in milliseconds while the body takes seconds. Disarming the
+ * abort as soon as `fetch` resolved therefore left the expensive part of the transfer with NO deadline
+ * at all: a stall after the status line (a Wi-Fi handover, the Mac's event loop blocking mid-write, a
+ * half-open socket) left `res.text()` pending forever, and with it the whole call-home pass. That pass
+ * holds BOTH the "Syncing…" chip and `beginPairedSync()`'s re-entry guard, so the observed symptom was
+ * a phone that span its sync pill indefinitely and then refused to sync again until relaunch — every
+ * later foreground bailing on `already-running`. Every sibling hop (digest probe, converge, push)
+ * already bounded itself; this one is now bounded the same way. A body that fails or times out is a
+ * NETWORK-level failure like any other, so it retries the next candidate / mDNS host rather than
+ * aborting the walk.
  */
 async function fetchSnapshotOnce(
   params: { host: string; port: number | string; token: string },
@@ -190,20 +202,26 @@ async function fetchSnapshotOnce(
   const url = buildSyncSnapshotUrl({ host: String(params.host), port: params.port, token: params.token });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let res: Response;
   try {
-    res = await fetch(url, {
-      signal: controller.signal,
-      headers: { Accept: 'application/json', ...clientIdentityHeaders(), ...syncDebugHeaders() },
-    });
-  } catch {
-    throw new SyncUnreachableError();
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json', ...clientIdentityHeaders(), ...syncDebugHeaders() },
+      });
+    } catch {
+      throw new SyncUnreachableError();
+    }
+    if (res.status === 403) throw new Error('That code expired or was already used. Create a new one.');
+    if (!res.ok) throw new Error(`Your other device responded ${res.status}.`);
+    try {
+      return await res.text();
+    } catch {
+      throw new SyncUnreachableError();
+    }
   } finally {
     clearTimeout(timer);
   }
-  if (res.status === 403) throw new Error('That code expired or was already used. Create a new one.');
-  if (!res.ok) throw new Error(`Your other device responded ${res.status}.`);
-  return res.text();
 }
 
 /** Parse a pulled body, raising the same user-facing error the inline parse used to raise. */

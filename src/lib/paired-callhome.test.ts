@@ -814,6 +814,28 @@ describe('runPairedCallHome', () => {
     expect(deps.onSyncEnd).toHaveBeenCalledTimes(1);
   });
 
+  it('should still clear the indicator on a `noop` decision (nothing to apply, nothing to converge)', async () => {
+    // The no-op branch neither commits nor closes the loop, so it is the one settled outcome with no
+    // teardown of its own — the chip clears purely because the single `finally` owns it. Asserted
+    // directly so a future per-branch cleanup can't quietly leave this path spinning.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const identical = { ...emptySnapshot(), people: [person('p1')] };
+    const deps = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged: identical, conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local: identical,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'noop' });
+    expect(deps.onSyncEnd).toHaveBeenCalledTimes(1);
+    expect(deps.keepAwake).not.toHaveBeenCalled();
+  });
+
   it('should still clear the indicator when the desktop is unreachable', async () => {
     writePairedDesktop({ host: 'stale', port: 1, token: 'tok', pairedAt: 1 });
     const deps = makeDeps({ computeSync: jest.fn().mockRejectedValue(new Error('offline')) });
