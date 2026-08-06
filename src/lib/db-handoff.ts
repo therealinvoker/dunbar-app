@@ -2,6 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 
 import { expoDb } from '@/data/db';
+import { isDeviceLocalSettingKey } from '@/data/device-local-settings';
 import { bumpVersion, runWhileApplyingSyncSnapshot } from '@/data/store';
 
 import type { FullDbServerHandle } from './full-db-server.native';
@@ -807,6 +808,20 @@ const SHARED_CONTRIB_TABLE = 'shared_circle_contributions' as const;
 /** Relay/contribution tables snapshotted before a full-DB replace so the swap can't silently wipe them. */
 const PRESERVED_TABLES = [...RELAY_REGISTRY_TABLES, SHARED_CONTRIB_TABLE] as const;
 
+/**
+ * Pseudo-table under which this device's per-device `settings` rows are carried in a
+ * {@link RegistrySnapshot}. Not a real table: `settings` is a genuinely SHARED table with a handful of
+ * per-device rows in it (see `data/device-local-settings.ts`), so preserving it wholesale would strand every
+ * real setting change the peer made — the preservation has to be ROW-level, keyed by the classifier.
+ *
+ * `readLocalSnapshotJson` already keeps these keys out of the JSON body, but a full-DB replace adopts the
+ * peer's RAW BYTES, which carry the peer's whole `settings` table — so without this the byte path still
+ * overwrites this device's cursors with the desktop's, which is both wrong on its own terms (this phone's
+ * calendar diagnostic would describe the Mac's calendars) and re-opens the drift the body filter closes.
+ * The desktop does the same thing on its side of the same swap (`restoreDeviceLocalSettings` in `appdb.js`).
+ */
+const DEVICE_LOCAL_SETTINGS_KEY = '__device_local_settings' as const;
+
 type RegistrySnapshot = Record<string, Record<string, unknown>[]>;
 
 /** Read this device's relay-only registry + contribution rows before the swap drops them. [] per table on any error. */
@@ -820,6 +835,15 @@ function snapshotRelayRegistry(): RegistrySnapshot {
       // A fresh/unseeded DB may not have the table yet — treat as an empty registry.
       snapshot[table] = [];
     }
+  }
+  // Row-level, not table-level — see DEVICE_LOCAL_SETTINGS_KEY.
+  try {
+    const rows = handle?.getAllSync?.('SELECT key, value FROM settings') ?? [];
+    snapshot[DEVICE_LOCAL_SETTINGS_KEY] = rows.filter(
+      (row) => typeof row.key === 'string' && isDeviceLocalSettingKey(row.key),
+    );
+  } catch {
+    snapshot[DEVICE_LOCAL_SETTINGS_KEY] = [];
   }
   return snapshot;
 }
@@ -839,13 +863,17 @@ function snapshotRelayRegistry(): RegistrySnapshot {
 function restoreRelayRegistry(snapshot: RegistrySnapshot): void {
   const hasRegistry = RELAY_REGISTRY_TABLES.some((t) => (snapshot[t]?.length ?? 0) > 0);
   const hasContribs = (snapshot[SHARED_CONTRIB_TABLE]?.length ?? 0) > 0;
+  const hasDeviceLocal = (snapshot[DEVICE_LOCAL_SETTINGS_KEY]?.length ?? 0) > 0;
   // Reopen ONLY when there's something to preserve — the common (no shared circles) path never pays
-  // for a reopen. Contributions count too: a device can hold pooled rows even without a registry row.
-  if (!hasRegistry && !hasContribs) return;
+  // for a reopen. Contributions count too: a device can hold pooled rows even without a registry row. So do
+  // per-device settings, which every device that has ever launched holds at least one of (`app_run_count`),
+  // so in practice this now always reopens — cheap next to the ~17MB write that just happened.
+  if (!hasRegistry && !hasContribs && !hasDeviceLocal) return;
   try {
     const { openDatabaseSync } = require('@/data/native-sqlite') as typeof import('@/data/native-sqlite');
     const fresh = openDatabaseSync('dunbar.db') as unknown as {
       runSync: (sql: string, params?: unknown[]) => unknown;
+      getAllSync?: (sql: string) => Record<string, unknown>[];
       closeSync?: () => void;
     };
     try {
@@ -904,6 +932,24 @@ function restoreRelayRegistry(snapshot: RegistrySnapshot): void {
       // idempotent (equal stamps → no-op). Runs LAST so a restored registry is already in place.
       for (const row of snapshot[SHARED_CONTRIB_TABLE] ?? []) {
         upsertContributionRowLww(fresh, row);
+      }
+      // Put THIS device's per-device cursors back and drop the peer's. Not a local-wins union like the
+      // registry: a peer's cursor is not the same state seen from another device, it is a reading of a source
+      // this device does not have, so keeping one where we hold no value of our own would be adopting a
+      // meaningless number. Hence DELETE across the whole classified key space first (which is why it can't
+      // be a `key IN (…)` over our own rows — the prefix family has no fixed key list), then re-insert ours.
+      // Leaves these rows EXACTLY as they were, which is what the body filter assumes.
+      for (const row of fresh.getAllSync?.('SELECT key FROM settings') ?? []) {
+        const key = row.key;
+        if (typeof key === 'string' && isDeviceLocalSettingKey(key)) {
+          fresh.runSync('DELETE FROM settings WHERE key = ?', [key]);
+        }
+      }
+      for (const row of snapshot[DEVICE_LOCAL_SETTINGS_KEY] ?? []) {
+        fresh.runSync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [
+          row.key,
+          row.value,
+        ]);
       }
     } finally {
       fresh.closeSync?.();

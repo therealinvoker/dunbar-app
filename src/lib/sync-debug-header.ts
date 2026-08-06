@@ -17,6 +17,10 @@
  *     `store.ts`'s SYNCHRONOUS suppression scopes failing to cover asynchronously-delivered native
  *     change events (fix the suppression). No amount of skip-when-clean work helps in the second case.
  *   - WHICH job moved it (`job=<name>:<delta>`, movers only) — the culprit, named.
+ *   - WHICH TABLE it moved for (`tbl=<name>:<count>`) — the culprit, named again, but attributed at the
+ *     change event instead of by which job was awaiting when it landed. Needed because those two can
+ *     disagree, and did: a calendar-import `settings` write delivered a tick late was reported against the
+ *     daily-nudge job, which writes nothing, and the search went to the wrong file for a round.
  *   - Why the probe was or wasn't offered (`gate`, `v`, `merged`) — read at the decision itself, so we
  *     never again have to infer the phone's intent from whether a body came back.
  *
@@ -52,6 +56,8 @@ export type SyncDebugFacts = {
   initInline: number | null;
   /** Jobs that moved the counter, in order. */
   movers: readonly { name: string; delta: number }[];
+  /** Tables the counter was actually advanced for, tallied at the change events themselves. */
+  countedTables?: Record<string, number>;
   /** The comparison the probe decision made, or null when no pass has reached it yet. */
   probe: {
     versionBefore: number;
@@ -102,6 +108,13 @@ export function formatSyncDebug(facts: SyncDebugFacts): string {
     ...facts.movers.map((m) => {
       const name = sanitize(m.name);
       return name === '' ? null : `job=${name}:${m.delta}`;
+    }),
+    // The table tally, which attributes the movement at the change event rather than by which job happened
+    // to be awaiting when it landed. Sent alongside `job=` rather than instead of it precisely so the two
+    // can be COMPARED: they agreed on nothing the last time this mattered, and the table was right.
+    ...Object.entries(facts.countedTables ?? {}).map(([table, count]) => {
+      const name = sanitize(table);
+      return name === '' ? null : `tbl=${name}:${count}`;
     }),
   ];
   return fields.filter((f): f is string => f !== null).join('; ');

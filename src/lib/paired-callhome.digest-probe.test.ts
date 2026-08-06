@@ -40,6 +40,7 @@ import { drizzle } from 'drizzle-orm/expo-sqlite/driver';
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { type SqlJsStatic } from 'sql.js';
 
+import { withoutDeviceLocalSettings } from '@/data/device-local-settings';
 import { addColumnIfMissing, DDL } from '@/data/ddl';
 import { setSetting } from '@/data/repository';
 import * as schema from '@/data/schema';
@@ -47,6 +48,7 @@ import { createSqlJsClient, type SqlJsClient } from '@/data/sqljs-driver';
 import { getUserDataVersion } from '@/data/store';
 import { applyIncomingSharedContributions } from './db-handoff';
 import type { DbSnapshot } from './db-merge';
+import { snapshotDigest } from './full-db-wire';
 import {
   readUnchangedMemoForTests,
   resetUnchangedMemoForTests,
@@ -54,7 +56,7 @@ import {
   seedMergedDigestForFreshPair,
 } from './paired-callhome';
 import { readPairedDesktop, writePairedDesktop } from './paired-desktop';
-import { applyMergedSnapshot } from './sync-devices';
+import { applyMergedSnapshot, toSnapshotPayload } from './sync-devices';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const initSqlJs = require('sql.js/dist/sql-asm.js') as (config?: unknown) => Promise<SqlJsStatic>;
@@ -178,6 +180,20 @@ function useLeakyChangeDelivery(): void {
 /** Run out the store's settle grace so the deferred watermark reseat completes. */
 async function settleWatermark(): Promise<void> {
   await jest.advanceTimersByTimeAsync(5000);
+}
+
+/**
+ * What the calendar import does at the END of every run: persist a fresh diagnostic blob, once per
+ * connected Google account (`CAL_IMPORT_DIAG_KEY` in `lib/google-calendar.ts`).
+ *
+ * Written through the REAL `setSetting`, so the test exercises the actual device-local classification rather
+ * than asserting against a stand-in. Two accounts because that is what the device has, and it is what made
+ * the counter move by exactly 2 on every foreground.
+ */
+async function writeCalendarImportDiagnostics(at: string): Promise<void> {
+  for (const account of ['primary@gmail.com', 'family@group.calendar.google.com']) {
+    await setSetting('cal_last_import_diag', JSON.stringify({ at, account, mode: 'incremental' }));
+  }
 }
 
 /** Release every queued change event, the way iOS drains its update-hook backlog a tick later. */
@@ -360,6 +376,54 @@ function servingDigestWithProbe(digest: string) {
     };
   });
   return { computeSync, transfers, merged };
+}
+
+/**
+ * A peer whose digest is COMPUTED from the body it would serve, rather than pinned to a constant.
+ *
+ * Every other case in this file models the desktop as `servingDigestWithProbe('D')` — a peer whose digest
+ * never moves. That is exactly the assumption production violated: the phone's gate armed correctly and
+ * offered the right digest, but the desktop's digest had drifted, so the pass missed on a MISMATCH instead of
+ * on the gate and pulled ~17.7MB anyway. A constant digest cannot see that class of bug at all.
+ *
+ * So this peer builds a real body from its own `settings` (through the same exclusion both ends apply) and
+ * hashes it with the real {@link snapshotDigest} on every request. Advancing one of ITS per-device cursors
+ * must therefore leave the digest untouched, while a shared change must move it.
+ */
+function peerServingComputedDigest(initialSettings: { key: string; value: string }[]) {
+  const transfers = { count: 0 };
+  const settings = new Map(initialSettings.map((row) => [row.key, row.value]));
+  const merged = { ...emptySnapshot(), people: [person('p1'), person('p2')] };
+  /** What the peer would serve + hash right now — the filter is what makes this stable across cursor churn. */
+  const currentDigest = () => {
+    const rows = [...settings].map(([key, value]) => ({ key, value }));
+    return snapshotDigest(
+      JSON.stringify(toSnapshotPayload({ ...emptySnapshot(), settings: withoutDeviceLocalSettings(rows) })),
+    );
+  };
+  const computeSync = jest.fn(async (_params: unknown, opts?: { knownDigest?: string }) => {
+    const digest = currentDigest();
+    if (opts?.knownDigest === digest) {
+      return {
+        unchanged: true as const,
+        digest,
+        resolved: { host: 'h', port: 1, token: 'tok' },
+        skippedTransfer: true,
+      };
+    }
+    transfers.count += 1;
+    return {
+      unchanged: false as const,
+      digest,
+      resolved: { host: 'h', port: 1, token: 'tok' },
+      result: { merged, conflicts: [], stats: emptyStats },
+      remote: emptySnapshot(),
+      local: { ...emptySnapshot(), people: [person('p1')] },
+    };
+  });
+  /** The peer writes one of its own settings rows between passes. */
+  const peerWrites = (key: string, value: string) => settings.set(key, value);
+  return { computeSync, transfers, peerWrites, currentDigest };
 }
 
 /**
@@ -578,6 +642,136 @@ describe('paired call-home digest probe — real store + real apply (production 
     expect(transfers.count).toBe(2);
   });
 
+  it('stays armed across TWO consecutive idle foregrounds while the calendar import writes its diagnostic', async () => {
+    // THE LAST WRITER TO HOLD THE GATE OPEN, and the reason one armed pass was never enough. Every case
+    // above proves a pass can arm; this one proves the gate STAYS armed, which is what an idle no-op needs.
+    // The device reached `armed (version now 7, last merged at 7)` and still re-pulled, because the
+    // watermark reseat caught up WITHIN a pass while a foreground writer moved the counter again BEFORE the
+    // next one — so the gate armed on the same pass and never on the following one.
+    //
+    // The writer is `importGoogleCalendar`, which persists a diagnostic blob per connected account at the
+    // end of every run (`CAL_IMPORT_DIAG_KEY`). Its `at` field is a fresh timestamp, so it never repeats
+    // and `setSetting`'s identical-value guard cannot absorb it; the fix classifies the key as per-device
+    // so the write persists without moving the gate. Two accounts, two writes, on each of two passes —
+    // the exact shape read off the device's own settings table between consecutive snapshots.
+    useDeferredChangeDelivery();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    // PASS 1 — cold: the full body is pulled and applied, and the watermark settles on what it reached.
+    await runPairedCallHome(makeDeps(computeSync));
+    flushDeferredChanges();
+    await settleWatermark();
+
+    // FOREGROUND 1 — the calendar sync runs and both accounts persist their fresh diagnostic.
+    await writeCalendarImportDiagnostics('2026-08-06T02:11:56.798Z');
+    flushDeferredChanges();
+
+    const second = await runPairedCallHome(makeDeps(computeSync));
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'unchanged' });
+    await settleWatermark();
+
+    // FOREGROUND 2 — it runs again with a DIFFERENT timestamp, the case a value-equality guard can't cover.
+    await writeCalendarImportDiagnostics('2026-08-06T02:22:44.077Z');
+    flushDeferredChanges();
+
+    // The assertion the whole chase was for: the SECOND consecutive idle pass is still a digest-only no-op.
+    const third = await runPairedCallHome(makeDeps(computeSync));
+    expect(computeSync.mock.calls[2][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(third).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(1);
+  });
+
+  it('stays a no-op across TWO idle passes when BOTH ends advance their own per-device cursors', async () => {
+    // The case the constant-digest peer above cannot see, and the one that was still failing on the device
+    // after the gate was provably correct. The phone's gate armed (`version now 7, last merged at 7`) and it
+    // offered the right digest — but the desktop's digest had MOVED, so the pass missed on a MISMATCH and
+    // pulled ~17.7MB regardless. The cause was the same rows, one step further along: they rode the snapshot
+    // body, `hydrateFromBytes` replaced `settings` wholesale, and so every push handed the desktop the
+    // phone's `info_requests_last_pull` — which advances on EVERY foreground, so the desktop's digest was
+    // dirtied again before each pass and could never settle.
+    //
+    // Both ends now omit these rows from the body they serve and hash, so this peer's digest is computed from
+    // a filtered body: its cursor advances between passes and its digest must not budge.
+    useDeferredChangeDelivery();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers, peerWrites } = peerServingComputedDigest([
+      { key: 'theme_pref', value: 'dark' },
+      { key: 'info_requests_last_pull', value: '1000' },
+    ]);
+
+    // PASS 1 — cold: full body pulled and applied, watermark settles where it lands.
+    await runPairedCallHome(makeDeps(computeSync));
+    flushDeferredChanges();
+    await settleWatermark();
+
+    // IDLE FOREGROUND 1 — this phone rewrites its calendar diagnostic; the peer advances its own poll cursor.
+    await writeCalendarImportDiagnostics('2026-08-06T02:11:56.798Z');
+    flushDeferredChanges();
+    peerWrites('info_requests_last_pull', '2000');
+
+    const second = await runPairedCallHome(makeDeps(computeSync));
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: expect.any(String), yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'unchanged' });
+    await settleWatermark();
+
+    // IDLE FOREGROUND 2 — again, with fresh values on both sides.
+    await writeCalendarImportDiagnostics('2026-08-06T02:22:44.077Z');
+    flushDeferredChanges();
+    peerWrites('info_requests_last_pull', '3000');
+    peerWrites('cal_last_import_diag', '{"at":"2026-08-06T02:22:50.000Z"}');
+
+    const third = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(third).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(1);
+  });
+
+  it('still forces a full pull when the PEER changes a genuinely shared setting (computed-digest control)', () => {
+    // Belt-and-braces on the harness above: prove its digest actually responds to a shared change, so the
+    // two no-ops it reports are the filter working rather than a digest that can never move.
+    const { peerWrites, currentDigest } = peerServingComputedDigest([
+      { key: 'theme_pref', value: 'dark' },
+      { key: 'info_requests_last_pull', value: '1000' },
+    ]);
+
+    const before = currentDigest();
+    peerWrites('info_requests_last_pull', '9999');
+    const afterCursor = currentDigest();
+    peerWrites('theme_pref', 'light');
+    const afterSharedEdit = currentDigest();
+
+    expect(afterCursor).toBe(before);
+    expect(afterSharedEdit).not.toBe(before);
+  });
+
+  it('still forces a full pull when a foreground writes a genuinely SHARED setting', async () => {
+    // The control for the case above, and the reason the allowlist is per-key rather than per-table:
+    // `settings` carries the user's theme, name order and profile, which a peer legitimately reads. A write
+    // there has to withhold the digest so the pass that follows carries it up — suppressing the whole table
+    // to quiet the calendar diagnostic would strand every one of those edits on this device.
+    useDeferredChangeDelivery();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    resetUnchangedMemoForTests();
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+
+    await runPairedCallHome(makeDeps(computeSync));
+    flushDeferredChanges();
+    await settleWatermark();
+
+    await setSetting('theme_pref', 'dark');
+    flushDeferredChanges();
+
+    const second = await runPairedCallHome(makeDeps(computeSync));
+
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(transfers.count).toBe(2);
+  });
+
   it('does not advance the user-data version when a return leg applies peer-returned contribution rows', async () => {
     // Rows that arrive FROM the peer as a sync's return leg are that sync's own convergence write, not a
     // local user edit — so, exactly like the snapshot apply, they must leave the user-data signal alone.
@@ -722,7 +916,7 @@ describe('paired call-home digest probe — real store + real apply (production 
     // the sync snapshot and must still withhold the digest so the desktop actually receives it. Uses the
     // display name deliberately: it is one of the keys `post-sync-refresh.ts` re-reads after a merge,
     // i.e. documented as something a peer can legitimately change. (Per-device keys like `app_run_count`
-    // and the throttle cursors are exempt by design — see `DEVICE_LOCAL_SETTING_KEYS` in `store.ts`.)
+    // and the throttle cursors are exempt by design — see `data/device-local-settings.ts`.)
     writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
     resetUnchangedMemoForTests();
     const { computeSync, transfers } = servingDigestWithProbe('D');

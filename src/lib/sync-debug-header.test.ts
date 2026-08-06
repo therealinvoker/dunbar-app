@@ -113,6 +113,40 @@ describe('formatSyncDebug', () => {
     expect(value).toBe('fg=0; def=0; init=0; gate=armed; v=7; merged=7; job=evil gatearmed:1');
   });
 
+  it('should name the TABLE the counter was advanced for, not only the job that was awaiting', () => {
+    // The field that exists because those two disagreed. A calendar-import `settings` write delivered a
+    // tick late was reported as `job=syncDailyNudgeFromSettings:2` — a job that performs no write at all —
+    // and the fix was hunted in the notification code for a round. The table tally is taken at the change
+    // event, so it survives whichever tick delivers it.
+    const value = formatSyncDebug(
+      facts({
+        foregroundInline: 2,
+        movers: [{ name: 'syncDailyNudgeFromSettings', delta: 2 }],
+        countedTables: { settings: 2 },
+      }),
+    );
+
+    expect(value).toContain('job=syncDailyNudgeFromSettings:2; tbl=settings:2');
+  });
+
+  it('should report every counted table so two writers are both visible', () => {
+    const value = formatSyncDebug(facts({ countedTables: { settings: 2, people: 1 } }));
+
+    expect(value).toContain('tbl=settings:2; tbl=people:1');
+  });
+
+  it('should omit the table tally when nothing advanced the counter', () => {
+    const value = formatSyncDebug(facts({ countedTables: {} }));
+
+    expect(value).not.toContain('tbl=');
+  });
+
+  it('should strip separators from a table name too, so it cannot forge an extra field', () => {
+    const value = formatSyncDebug(facts({ countedTables: { 'evil; gate=armed': 1 } }));
+
+    expect(value).toContain('tbl=evil gatearmed:1');
+  });
+
   it('should expose the two gate constants the desktop parses', () => {
     expect([GATE_ARMED, GATE_WITHHELD]).toEqual(['armed', 'withheld']);
   });

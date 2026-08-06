@@ -71,7 +71,7 @@ export const SHARED_CIRCLE_PULL_THROTTLE_MS = 3 * 60 * 1000;
  * therefore dirtied the gate and cost the next pass a full ~17MB snapshot pull instead of a 51-byte probe.
  *
  * It was briefly addressed by CLASSIFYING the key as device-local so the change listener would ignore the
- * write (`DEVICE_LOCAL_SETTING_KEYS` in `store.ts`). That classification is a SYNCHRONOUS depth counter,
+ * write (`data/device-local-settings.ts`). That classification is a SYNCHRONOUS depth counter,
  * which only covers the write if the native change event is delivered inline with it — an assumption we
  * cannot verify on iOS and are actively investigating. Keeping the write and relying on the suppression
  * would mean this fix holds only if that assumption is true. Not writing at all is unconditional: there

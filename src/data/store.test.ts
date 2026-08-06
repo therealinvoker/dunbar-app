@@ -212,7 +212,9 @@ describe('store — per-device settings keys', () => {
   it('should classify every per-device cursor on the allowlist, and nothing beyond it', () => {
     // Pinned deliberately: the set is small and explicit BY DESIGN, because wrongly excluding a shared key
     // would silently keep real changes out of the gate. Anything added here needs the same justification —
-    // per-device by construction AND advancing without a user action (see `DEVICE_LOCAL_SETTING_KEYS`).
+    // per-device by construction AND advancing without a user action (see `data/device-local-settings.ts`).
+    // This pins the list as the STORE re-exports it, the path `setSetting` reaches it by; the phone↔desktop
+    // lockstep vector lives in `data/device-local-settings.test.ts` and its desktop mirror.
     const deviceLocal = [
       'app_run_count',
       'contacts_last_sync',
@@ -220,6 +222,7 @@ describe('store — per-device settings keys', () => {
       'cal_google_synced_at',
       'cal_sync_through',
       'cal_backfill_through',
+      'cal_last_import_diag',
       'last_nudge_variant',
     ].filter(isDeviceLocalSettingKey);
     // Near-misses that must stay counted: one-shot flags a user action drives, and the contacts snapshot
@@ -234,8 +237,41 @@ describe('store — per-device settings keys', () => {
       'name_order',
     ].filter(isDeviceLocalSettingKey);
 
-    expect(deviceLocal).toHaveLength(7);
+    expect(deviceLocal).toHaveLength(8);
     expect(stillCounted).toEqual([]);
+  });
+
+  it('should classify the calendar import diagnostic, whose freshness is nested inside a JSON blob', () => {
+    // The last key to dirty the gate, and the one that shows why the freshness bar has to be judged on the
+    // VALUE rather than the call site. Every sibling cursor writes `String(Date.now())`, so a grep for a
+    // timestamp found them all; this one writes `JSON.stringify(diag)` where only the blob's inner `at`
+    // field is fresh, so it read as an ordinary payload write and survived that sweep. It is written once
+    // per connected account at the end of every `importGoogleCalendar` run — unconditionally, even when the
+    // import found nothing — which on a two-account device moved the counter by 2 on EVERY foreground.
+    const diagnostic = isDeviceLocalSettingKey('cal_last_import_diag');
+    // Its own sibling from the same job was already admitted; the pair has to be classified together or the
+    // run keeps one un-suppressed writer and the gate can never hold.
+    const intervalCursor = isDeviceLocalSettingKey('cal_google_synced_at');
+
+    expect(diagnostic).toBe(true);
+    expect(intervalCursor).toBe(true);
+  });
+
+  it('should not advance the counter for a device-local settings write, however fresh its value', () => {
+    // The behavioural half of the classification above: a value that never repeats still must not move the
+    // gate. Written the way the calendar import writes it — a distinct blob each pass — so the test would
+    // fail if the fix had relied on `setSetting`'s identical-value guard, which cannot help here.
+    const before = getUserDataVersion();
+
+    for (const at of ['2026-08-06T02:11:56.798Z', '2026-08-06T02:22:44.077Z']) {
+      runWhileWritingDeviceLocalSetting(() => {
+        void JSON.stringify({ at, mode: 'incremental' });
+        emitChange('settings');
+      });
+    }
+
+    const after = getUserDataVersion();
+    expect(after).toBe(before);
   });
 
   it('should classify the shared-circle poll cursor family by prefix', () => {

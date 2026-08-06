@@ -1,4 +1,5 @@
 import { addDatabaseChangeListener } from '@/data/native-sqlite';
+import { recordCountedTable } from '@/lib/user-data-version-record';
 
 import { expoDb } from '@/data/db';
 
@@ -17,86 +18,20 @@ const listeners = new Set<() => void>();
 const BOOKKEEPING_TABLES = new Set(['paired_desktop', 'import_events']);
 
 /**
- * Per-device BOOKKEEPING KEYS inside the otherwise-synced `settings` table — the key-level counterpart
- * to {@link BOOKKEEPING_TABLES}.
+ * Per-device BOOKKEEPING KEYS inside the otherwise-synced `settings` table — the key-level counterpart to
+ * {@link BOOKKEEPING_TABLES}. The list, the admission bar and the reasoning live in
+ * `data/device-local-settings.ts`, which is dependency-free so the snapshot BODY builders on both ends can
+ * read the same set without opening a database; re-exported here because the store is where every existing
+ * caller looks for it.
  *
- * Needed because the exclusion above is TABLE-granular and `settings` as a whole must keep syncing
- * (themes, name order, the user's profile and the shared-circle triad all live there and are genuinely
- * shared). It also can't be enforced in the change listener: the native update hook reports only a table
- * name, never the row or key that changed, so the only place that knows a write is device-local is the
- * write itself — hence {@link runWhileWritingDeviceLocalSetting}, applied by `setSetting`/`deleteSetting`.
- *
- * ADMISSION BAR — a key belongs here only when BOTH hold, because wrongly excluding a genuinely shared
- * key would silently keep real changes out of the gate:
- *   1. It is per-device BY CONSTRUCTION: a cursor into, or a count of, something that exists only on this
- *      device (its launch history, its address book, its calendar, its notification rotation). The value
- *      is meaningless on the peer, which is why nothing cross-device reads any of them — each is
- *      module-private to the one module that owns it.
- *   2. It advances on a schedule the USER DID NOT DRIVE — a cold start, a timer, a throttle window — so
- *      it can dirty the gate when no user edit happened at all. That is the failure this set prevents.
- *
- * `app_run_count` is the key that made this necessary: `incrementAppRunCount` writes it once per cold
- * start from `initDatabaseSync()`, which runs BEFORE the first call-home, so the launch baseline the
- * re-hydrated digest is paired with (`LAUNCH_USER_DATA_VERSION` in `paired-callhome.ts`) was already
- * stale by the time that pass ran — making the first pass after EVERY cold start withhold `knownDigest`
- * and re-pull the whole ~17.7MB snapshot by construction. `post-sync-refresh.ts` independently documents
- * it as per-device: adopting a peer's count would replay or suppress first-run hints on the wrong device.
- *
- * The rest are throttle/progress cursors that advance off timers during the foreground maintenance block
- * — the same block that races the call-home — so each could dirty the gate on a pass where the user
- * changed nothing.
- *
- * DELIBERATELY NOT HERE: one-shot flags driven by a user action (`cal_perm`, `cal_backfill_done`,
- * `connected_cal_google`, `anon_id`) — they fail bar 2, and `setSetting`'s identical-value guard already
- * makes re-asserting them free. Also `contact_snapshot_ids`: it is per-device, but it now only writes
- * when the address book's membership actually moved, and that same change imports `people` rows which
- * MUST dirty the gate — so excluding it would buy nothing and only widen the carve-out.
- *
- * NOTE this only governs the change-detection GATE. These rows still ride the sync snapshot exactly as
- * before; `mergeSettings` resolves them local-wins, so a device never adopts a peer's cursor.
- *
- * See {@link DEVICE_LOCAL_SETTING_PREFIXES} for the same bar applied to keys that embed a runtime id.
+ * A key-level set is needed because {@link BOOKKEEPING_TABLES} is TABLE-granular and `settings` as a whole
+ * must keep syncing (themes, name order, the user's profile and the shared-circle triad all live there and
+ * are genuinely shared). It also can't be enforced in the change listener: the native update hook reports
+ * only a table name, never the row or key that changed, so the only place that knows a write is device-local
+ * is the write itself — hence {@link runWhileWritingDeviceLocalSetting}, applied by
+ * `setSetting`/`deleteSetting`.
  */
-const DEVICE_LOCAL_SETTING_KEYS = new Set([
-  // Count of cold starts on THIS device, gating the first-run hint window.
-  'app_run_count',
-  // Throttle cursor for THIS device's address-book auto-import.
-  'contacts_last_sync',
-  // Throttle cursor for THIS device's answered-info-request poll.
-  'info_requests_last_pull',
-  // Interval cursor for THIS device's Google-calendar sync attempt.
-  'cal_google_synced_at',
-  // Resume cursors for THIS device's calendar walk (forward bound / oldest point scanned).
-  'cal_sync_through',
-  'cal_backfill_through',
-  // Which nudge title THIS device last used, so the next one doesn't repeat it.
-  'last_nudge_variant',
-]);
-
-/**
- * The same admission bar as {@link DEVICE_LOCAL_SETTING_KEYS}, for key FAMILIES whose exact key isn't
- * knowable ahead of time because it embeds a runtime id.
- *
- * Kept as an explicit prefix list rather than a loose pattern so it stays as auditable as the exact-match
- * set: a prefix admits only keys that a single module builds by concatenating its own constant with an id
- * it owns.
- */
-const DEVICE_LOCAL_SETTING_PREFIXES = [
-  // `shared_circle_last_pull:<sharedCircleId>` — the per-circle throttle cursor for THIS device's relay
-  // poll (`SHARED_CIRCLE_LAST_PULL_PREFIX` in `lib/shared-circles/sync.ts`). It is written with a FRESH
-  // `Date.now()` every time the 3-minute window opens, so unlike a re-asserted flag the identical-value
-  // guard in `setSetting` can never absorb it: any foreground more than 3 minutes after the previous one
-  // dirtied the gate from inside the maintenance block that races the call-home, and the pass that
-  // followed re-pulled the whole ~17.7MB snapshot instead of probing. Per-device by construction — a
-  // peer's poll timestamp would wrongly suppress this device's own poll.
-  'shared_circle_last_pull:',
-];
-
-/** Whether a `settings` write to `key` is per-device bookkeeping — see {@link DEVICE_LOCAL_SETTING_KEYS}. */
-export function isDeviceLocalSettingKey(key: string): boolean {
-  if (DEVICE_LOCAL_SETTING_KEYS.has(key)) return true;
-  return DEVICE_LOCAL_SETTING_PREFIXES.some((prefix) => key.startsWith(prefix));
-}
+export { isDeviceLocalSettingKey } from '@/data/device-local-settings';
 
 /**
  * Monotonic count of USER-DATA row changes seen by the native change listener, EXCLUDING
@@ -144,7 +79,7 @@ let syncSnapshotApplyDepth = 0;
 /**
  * Depth of nested {@link runWhileWritingDeviceLocalSetting} scopes currently open. While > 0, a write to
  * the otherwise-synced `settings` table does NOT advance {@link userDataVersion}: the row being written
- * is per-device bookkeeping (see {@link DEVICE_LOCAL_SETTING_KEYS}), not a user edit a sync must carry.
+ * is per-device bookkeeping (see `data/device-local-settings.ts`), not a user edit a sync must carry.
  */
 let deviceLocalSettingWriteDepth = 0;
 
@@ -384,7 +319,7 @@ if (expoDb) {
   // write can never dirty the paired call-home's change-detection signal — and never while a device-sync
   // snapshot apply is in flight (see {@link runWhileApplyingSyncSnapshot}), so the sync's own rewrite of
   // user-data rows can't be mistaken for a local edit and defeat the digest probe. The same holds
-  // key-by-key inside the synced `settings` table (see {@link DEVICE_LOCAL_SETTING_KEYS}) — which the
+  // key-by-key inside the synced `settings` table (see `data/device-local-settings.ts`) — which the
   // WRITE has to declare via its own scope, because this event carries only a table name, never the key.
   addDatabaseChangeListener((event) => {
     if (!BOOKKEEPING_TABLES.has(event.tableName)) {
@@ -399,6 +334,10 @@ if (expoDb) {
         scheduleCreditDrain();
       } else {
         userDataVersion += 1;
+        // Attribute the movement to the table that caused it. Debug-gated inside, and only reachable for
+        // events that already got past both suppression paths — see `countedTables` for why the per-job
+        // attribution alone pointed the last fix at a job that never wrote.
+        recordCountedTable(event.tableName);
       }
     }
     emitSoon();
@@ -493,7 +432,8 @@ export function runWhileApplyingSyncSnapshot<T>(fn: () => T): T {
 }
 
 /**
- * Run `fn` — a `settings` write to one of {@link DEVICE_LOCAL_SETTING_KEYS} — without letting it advance
+ * Run `fn` — a `settings` write to a key `data/device-local-settings.ts` classifies as per-device
+ * bookkeeping — without letting it advance
  * {@link userDataVersion}. The key-level analogue of {@link runWhileApplyingSyncSnapshot}, and reentrant
  * for the same reason.
  *

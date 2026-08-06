@@ -27,7 +27,8 @@ import {
   writePairedDesktop,
   writePairedDesktopMergedDigest,
 } from './paired-desktop';
-import { readLocalSnapshot, readLocalSnapshotJson } from './sync-devices';
+import { snapshotDigest } from './full-db-wire';
+import { parseSnapshotPayload, readLocalSnapshot, readLocalSnapshotJson } from './sync-devices';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const initSqlJs = require('sql.js/dist/sql-asm.js') as (config?: unknown) => Promise<SqlJsStatic>;
@@ -185,5 +186,76 @@ describe('paired_desktop is EXCLUDED from the sync snapshot', () => {
     expect(json).not.toContain('super-secret-digest');
     expect(json).not.toContain('paired_desktop');
     expect(json).not.toContain('192.168.1.42');
+  });
+});
+
+describe('per-device settings keys are EXCLUDED from the sync snapshot body', () => {
+  const setSettingRow = (key: string, value: string) =>
+    (mockDb.client as SqlJsClient).runSync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [
+      key,
+      value,
+    ]);
+
+  const readSettingRow = (key: string) =>
+    (mockDb.client as SqlJsClient).getAllSync('SELECT value FROM settings WHERE key = ?', [key]) as {
+      value: string;
+    }[];
+
+  it('should omit every per-device cursor from the body while carrying the shared settings', () => {
+    setSettingRow('theme_pref', 'dark');
+    setSettingRow('info_requests_last_pull', '1770000000000');
+    setSettingRow('cal_last_import_diag', '{"at":"2026-08-05T19:00:00.000Z","scanned":2}');
+    setSettingRow('app_run_count', '427');
+    setSettingRow('shared_circle_last_pull:sc_1', '1770000000001');
+
+    const json = readLocalSnapshotJson();
+    const settings = parseSnapshotPayload(json).settings.map((row) => row.key);
+
+    expect(settings).toEqual(['theme_pref']);
+    expect(json).not.toContain('info_requests_last_pull');
+    expect(json).not.toContain('2026-08-05T19:00:00.000Z');
+  });
+
+  it('should keep the omitted rows in the local DB — they are not synced, not deleted', () => {
+    setSettingRow('app_run_count', '427');
+    setSettingRow('cal_google_synced_at', '1770000000000');
+
+    readLocalSnapshotJson();
+
+    // The whole point of the filter is that these rows keep working locally; the Settings screens and the
+    // throttles that read them must be untouched by the fact that they no longer cross.
+    expect(readSettingRow('app_run_count')).toEqual([{ value: '427' }]);
+    expect(readSettingRow('cal_google_synced_at')).toEqual([{ value: '1770000000000' }]);
+  });
+
+  it('should keep the LOCAL snapshot complete — it is also the merge/delta side', () => {
+    setSettingRow('app_run_count', '427');
+
+    const keys = readLocalSnapshot().settings.map((row) => row.key);
+
+    // Filtered at the BODY boundary only. `readLocalSnapshot` feeds `mergeDatabases` and
+    // `hasSnapshotDelta`, where a snapshot that under-reported the DB would make the local row look like a
+    // difference the merge had introduced.
+    expect(keys).toContain('app_run_count');
+  });
+
+  it('should hold the DIGEST STEADY across a per-device write, and move it for a shared one', () => {
+    setSettingRow('theme_pref', 'dark');
+    setSettingRow('info_requests_last_pull', '1770000000000');
+    const before = snapshotDigest(readLocalSnapshotJson());
+
+    // Exactly what an idle foreground does: advance the poll cursor and rewrite the calendar diagnostic
+    // with a fresh timestamp, changing nothing the user can see.
+    setSettingRow('info_requests_last_pull', '1770000999999');
+    setSettingRow('cal_last_import_diag', '{"at":"2026-08-05T19:05:00.000Z"}');
+    const afterIdlePass = snapshotDigest(readLocalSnapshotJson());
+
+    // …and the control: a genuinely shared setting MUST still move the digest, or a real preference change
+    // would never reach the peer.
+    setSettingRow('theme_pref', 'light');
+    const afterRealEdit = snapshotDigest(readLocalSnapshotJson());
+
+    expect(afterIdlePass).toBe(before);
+    expect(afterRealEdit).not.toBe(before);
   });
 });

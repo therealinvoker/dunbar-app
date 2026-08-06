@@ -14,6 +14,7 @@ import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 
 import { refreshCirclesCache } from '@/data/circles';
 import { db, expoDb } from '@/data/db';
+import { withoutDeviceLocalSettings } from '@/data/device-local-settings';
 import * as schema from '@/data/schema';
 import type {
   CircleRow,
@@ -94,9 +95,29 @@ export function toSnapshotPayload(snapshot: DbSnapshot): SyncSnapshotPayload {
   return { v: SYNC_SNAPSHOT_VERSION, ...snapshot };
 }
 
-/** Serialize the local DB to the `GET /sync-snapshot.json` body. */
+/**
+ * Serialize the local DB to the `GET /sync-snapshot.json` body.
+ *
+ * The ONE place this device's `settings` rows leave it as JSON, and therefore the one place per-device
+ * bookkeeping keys are dropped ({@link withoutDeviceLocalSettings}). Two things depend on that:
+ *   • The peer hashes THIS body to decide "unchanged", so a cursor that advances every foreground (
+ *     `info_requests_last_pull`) would otherwise move the digest on every pass and the probe could never
+ *     hit — the row is not merely noise in the payload, it is what made the fast path unreachable.
+ *   • The desktop's `hydrateFromBytes` replaces `settings` wholesale from the phone's bytes, so a cursor
+ *     that crosses is also adopted, and the peer's own digest drifts to match ours.
+ * Nothing is lost: `mergeSettings` resolves every one of these keys LOCAL-WINS, so the peer was already
+ * contractually obliged to discard whatever we sent. The desktop applies the identical filter in
+ * `readSnapshotJson` — the exclusion MUST be symmetric or the omitted rows read as a permanent one-sided
+ * difference forever (see the module doc in `data/device-local-settings.ts`).
+ *
+ * Filtered HERE and not in {@link readLocalSnapshot}, because that snapshot is also the `local` side of the
+ * merge and of `hasSnapshotDelta`, where it has to keep describing the database honestly.
+ */
 export function readLocalSnapshotJson(): string {
-  return JSON.stringify(toSnapshotPayload(readLocalSnapshot()));
+  const snapshot = readLocalSnapshot();
+  return JSON.stringify(
+    toSnapshotPayload({ ...snapshot, settings: withoutDeviceLocalSettings(snapshot.settings) }),
+  );
 }
 
 /**

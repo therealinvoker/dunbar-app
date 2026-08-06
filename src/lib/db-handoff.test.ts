@@ -91,8 +91,12 @@ jest.mock('@/data/db', () => ({
 // Fresh synchronous handle the relay-registry preservation reopens on the just-installed file.
 const mockRunSync = jest.fn((..._args: unknown[]) => undefined);
 const mockFreshCloseSync = jest.fn();
+// Reads on the reopened handle — how the per-device settings preservation learns which rows the PEER's bytes
+// brought in, so it can drop them before re-asserting this device's own.
+const mockFreshGetAllSync = jest.fn((..._args: unknown[]) => [] as unknown[]);
 const mockOpenDatabaseSync = jest.fn((..._args: unknown[]) => ({
   runSync: (...args: unknown[]) => mockRunSync(...args),
+  getAllSync: (...args: unknown[]) => mockFreshGetAllSync(...args),
   closeSync: () => mockFreshCloseSync(),
 }));
 jest.mock('@/data/native-sqlite', () => ({
@@ -739,6 +743,8 @@ describe('db-handoff — relay-only registry preservation across a full-DB repla
     mockRunSync.mockClear();
     mockFreshCloseSync.mockClear();
     mockOpenDatabaseSync.mockClear();
+    mockFreshGetAllSync.mockReset();
+    mockFreshGetAllSync.mockReturnValue([]);
   });
 
   it('should snapshot the registry, re-assert it over the installed DB, and prune orphaned mappings', () => {
@@ -795,12 +801,62 @@ describe('db-handoff — relay-only registry preservation across a full-DB repla
     expect(mockFreshCloseSync).toHaveBeenCalledTimes(1);
   });
 
-  it('should NOT reopen the DB when there is no registry to preserve (the common path)', () => {
-    // Default getAllSync → [] (empty registry) means nothing to preserve — no reopen, no extra work.
+  it('should NOT reopen the DB when there is nothing at all to preserve (the empty-DB path)', () => {
+    // Default getAllSync → [] for every read: no registry, no contributions, and no per-device settings
+    // either. A real device holds at least `app_run_count`, so in practice the reopen does happen — it is
+    // cheap next to the ~17MB write that precedes it — but nothing should be reopened for an empty DB.
     installDatabaseBytes(sqliteBytes());
 
     expect(mockOpenDatabaseSync).not.toHaveBeenCalled();
     expect(mockRunSync).not.toHaveBeenCalled();
+  });
+
+  it('should keep THIS device\u2019s per-device settings and DROP the ones the peer bytes carried', () => {
+    // `readLocalSnapshotJson` keeps these keys out of the JSON body, but a full-DB replace adopts the peer's
+    // RAW BYTES, which carry its whole `settings` table. Without this the byte path still overwrote this
+    // phone's cursors with the Mac's — so Settings ▸ Connections would report the Mac's calendars as this
+    // phone's last import, and the poll cursors would resume from readings of sources this phone lacks.
+    mockGetAllSync.mockImplementation((...args: unknown[]) => {
+      if (String(args[0]).includes('FROM settings')) {
+        return [
+          { key: 'app_run_count', value: '427' },
+          { key: 'cal_last_import_diag', value: '{"at":"2026-08-06T02:26:04.336Z"}' },
+          { key: 'shared_circle_last_pull:sc_1', value: '1770000000001' },
+          // A genuinely shared row: NOT preserved, because the peer's copy is the merged truth.
+          { key: 'theme_pref', value: 'dark' },
+        ];
+      }
+      return [];
+    });
+    // What the peer's bytes brought in: its own cursor, plus a shared row that must survive untouched.
+    mockFreshGetAllSync.mockReturnValue([
+      { key: 'app_run_count', value: '12' },
+      { key: 'info_requests_last_pull', value: '999' },
+      { key: 'theme_pref', value: 'light' },
+    ]);
+
+    installDatabaseBytes(sqliteBytes());
+
+    const deletes = mockRunSync.mock.calls.filter((c) =>
+      /^DELETE FROM settings WHERE key = \?$/.test(String(c[0])),
+    );
+    const deletedKeys = deletes.map((c) => (c[1] as unknown[])[0]);
+    const restored = mockRunSync.mock.calls
+      .filter((c) => /^INSERT OR REPLACE INTO settings \(key, value\)/.test(String(c[0])))
+      .map((c) => c[1] as unknown[]);
+
+    // Every per-device key the peer's bytes carried is dropped — including one this device has no value for
+    // (`info_requests_last_pull`), because adopting a peer's cursor would skip interactions this device has
+    // never seen. The shared row is untouched by the prune.
+    expect(deletedKeys.sort()).toEqual(['app_run_count', 'info_requests_last_pull']);
+    expect(deletedKeys).not.toContain('theme_pref');
+    // …and this device's own values are written back, prefix family included.
+    expect(restored).toEqual([
+      ['app_run_count', '427'],
+      ['cal_last_import_diag', '{"at":"2026-08-06T02:26:04.336Z"}'],
+      ['shared_circle_last_pull:sc_1', '1770000000001'],
+    ]);
+    expect(restored.map((r) => r[0])).not.toContain('theme_pref');
   });
 
   it('should UNION every local pooled contribution back over the installed peer DB (row-level LWW)', () => {

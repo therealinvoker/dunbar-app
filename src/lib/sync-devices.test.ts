@@ -431,3 +431,47 @@ describe('restore-vs-tombstone across the sync wire', () => {
     expect(merged.hidden).toBe(1);
   });
 });
+
+describe('per-device settings survive a body that omits them', () => {
+  /**
+   * The load-bearing property behind excluding per-device keys from the snapshot body: because both ends now
+   * filter them out of what they SERVE, each side receives a `settings` list missing rows it holds itself.
+   * `mergeSettings` must therefore ADD local-only keys, not merely prefer them on a collision — otherwise
+   * the merge would delete this device's own cursors and `hasSnapshotDelta` would report a difference on
+   * every pass, re-pulling ~17MB forever.
+   */
+  const wireBody = (settings: { key: string; value: string }[]): DbSnapshot =>
+    parseSnapshotPayload(
+      JSON.stringify(toSnapshotPayload({ ...emptySnapshot, settings } as DbSnapshot)),
+    );
+
+  it('should keep a local-only per-device key through a merge with a body that lacks it', () => {
+    const local = wireBody([
+      { key: 'theme_pref', value: 'dark' },
+      { key: 'info_requests_last_pull', value: '1770000000000' },
+      { key: 'cal_last_import_diag', value: '{"at":"2026-08-05T19:00:00.000Z"}' },
+    ]);
+    // What the peer actually serves now that it filters: the shared row, and none of ours.
+    const remote = wireBody([{ key: 'theme_pref', value: 'dark' }]);
+
+    const merged = mergeDatabases(local, remote).merged;
+
+    expect(merged.settings.map((row) => row.key).sort()).toEqual([
+      'cal_last_import_diag',
+      'info_requests_last_pull',
+      'theme_pref',
+    ]);
+  });
+
+  it('should never adopt a peer cursor for a key this device already holds', () => {
+    // Belt-and-braces for a peer on an OLDER bundle that still sends its cursors: the merge resolves
+    // settings local-wins, so this device keeps its own reading even then. That local-wins rule is also why
+    // omitting the rows costs nothing — the peer was always going to discard them.
+    const local = wireBody([{ key: 'app_run_count', value: '427' }]);
+    const legacyPeer = wireBody([{ key: 'app_run_count', value: '9999' }]);
+
+    const merged = mergeDatabases(local, legacyPeer).merged;
+
+    expect(merged.settings).toEqual([{ key: 'app_run_count', value: '427' }]);
+  });
+});

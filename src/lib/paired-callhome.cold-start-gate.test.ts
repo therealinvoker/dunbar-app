@@ -18,9 +18,9 @@
  *
  * The fix classifies `app_run_count` as per-device bookkeeping INSIDE the synced table: `setSetting` runs
  * the write through `runWhileWritingDeviceLocalSetting`, so it lands on disk and still drives reactive
- * readers, but never advances the sync change-detection signal. See `DEVICE_LOCAL_SETTING_KEYS` in
- * `store.ts` for the admission bar and for why the exclusion cannot live in the change listener (the
- * native update hook reports a table name, never a key).
+ * readers, but never advances the sync change-detection signal. See `data/device-local-settings.ts` for the
+ * admission bar and for why the exclusion cannot live in the change listener (the native update hook reports
+ * a table name, never a key).
  *
  * This suite must live in its OWN file: `userDataVersion` and `LAUNCH_USER_DATA_VERSION` are module state
  * that only a fresh module registry starts at zero, and reproducing a genuine cold start requires exactly

@@ -1,0 +1,127 @@
+/**
+ * PER-DEVICE keys inside the otherwise-synced `settings` table — the single source of truth for which
+ * rows are this device's own bookkeeping rather than user data a sync must carry.
+ *
+ * Two mechanisms read this list, and they answer two different questions:
+ *   1. THE GATE — `setSetting`/`deleteSetting` wrap a write to one of these keys in
+ *      `runWhileWritingDeviceLocalSetting` so it never advances `userDataVersion` (see `store.ts`). That
+ *      stops a cursor from withholding the digest probe on a pass where the user changed nothing.
+ *   2. THE BODY — `readLocalSnapshotJson` omits these rows from the snapshot it serves, and the desktop's
+ *      `readSnapshotJson` omits the same rows from the body it serves and hashes. That stops a cursor from
+ *      changing the DIGEST, which is a completely separate failure from (1) and is not fixed by it.
+ *
+ * WHY (2) IS NEEDED AT ALL, given (1). Excluding these keys from the gate left the phone's gate correctly
+ * ARMED (`version now 7, last merged at 7`) while the desktop still served a digest that never matched, so
+ * every idle pass pulled ~17.7MB anyway. The reason is that the rows still travelled: the desktop's digest
+ * hashes its whole snapshot body, `hydrateFromBytes` replaces `settings` wholesale from the phone's bytes,
+ * and `info_requests_last_pull` advances on EVERY foreground. So each push moved the desktop's digest away
+ * from the value the phone had just memoized, and the next pass missed on a digest MISMATCH rather than on
+ * the gate — a treadmill that could never settle, because the phone dirtied it again before every pass.
+ * Making the body blind to these rows is what stops it: the digest then describes only data both devices
+ * are supposed to agree on.
+ *
+ * Excluding them from the body costs the peer nothing it could use. `mergeSettings` sends every key here
+ * through `unionByKey`, which resolves a collision LOCAL-WINS — the shared-circle triad is the only
+ * special-cased family and none of these keys is in it — so a device that holds one of these keys has never
+ * adopted a peer's value for it. Omitting a row the merge was already obliged to discard removes bytes and
+ * digest churn, not information, and `unionByKey` keeps local-only keys, so the row survives the merge on
+ * the device that owns it and `hasSnapshotDelta` sees no difference.
+ *
+ * The one case that was NOT already a no-op is a device MISSING the key: `unionByKey` seeds from remote, so a
+ * freshly-installed device used to adopt the peer's cursor — silently fast-forwarding its poll past
+ * interactions it had never seen. Excluding the row fixes that too; the byte paths (`installDatabaseBytes`
+ * here, `hydrateFromBytes` on the desktop) drop an incoming per-device row for the same reason rather than
+ * unioning it.
+ *
+ * ADMISSION BAR — a key belongs here only when BOTH hold, because wrongly listing a genuinely shared key
+ * would both keep real changes out of the gate AND stop them crossing to the peer at all:
+ *   1. It is per-device BY CONSTRUCTION: a cursor into, or a count of, something that exists only on this
+ *      device (its launch history, its address book, its calendar, its notification rotation). The value is
+ *      meaningless on the peer, which is why nothing cross-device reads any of them — each is
+ *      module-private to the one module that owns it.
+ *   2. It advances on a schedule the USER DID NOT DRIVE — a cold start, a timer, a throttle window — so it
+ *      can dirty the gate (and the digest) when no user edit happened at all.
+ *
+ * DELIBERATELY NOT HERE: one-shot flags driven by a user action (`cal_perm`, `cal_backfill_done`,
+ * `connected_cal_google`, `anon_id`) — they fail bar 2, and `setSetting`'s identical-value guard already
+ * makes re-asserting them free. Also `contact_snapshot_ids`: it is per-device, but it only writes when the
+ * address book's membership actually moved, and that same change imports `people` rows which MUST dirty the
+ * gate — so listing it would buy nothing and only widen the carve-out.
+ *
+ * MIRRORED ON THE DESKTOP at `dunbar-desktop/lib/deviceLocalSettings.js`, which is plain Node and cannot
+ * import this TS — the same arrangement as `snapshotDigest`/`readSnapshotJson`. The two lists MUST stay
+ * identical: if one side omits a key from the body and the other includes it, that row is a permanent
+ * one-sided difference and `hasSnapshotDelta` never reads empty again — the same shape as the
+ * `contact_points` re-mint bug. Both suites pin the SAME sorted vector
+ * (`device-local-settings.test.ts` here, `test/deviceLocalSettings.test.js` there) so adding a key on one
+ * side without the other fails that side's suite immediately.
+ */
+
+/** Exact-match per-device keys. Keep sorted; the pinned test vector on both ends is sorted. */
+export const DEVICE_LOCAL_SETTING_KEYS: readonly string[] = [
+  // Count of cold starts on THIS device, gating the first-run hint window. `post-sync-refresh.ts`
+  // independently documents it as per-device: adopting a peer's count would replay or suppress first-run
+  // hints on the wrong device.
+  'app_run_count',
+  // Resume cursor for THIS device's calendar backfill walk (oldest point scanned).
+  'cal_backfill_through',
+  // Interval cursor for THIS device's Google-calendar sync attempt.
+  'cal_google_synced_at',
+  // Summary of THIS device's last calendar import, read back by Settings ▸ Connections ▸ "Last sync
+  // details" (`CAL_IMPORT_DIAG_KEY` in `lib/google-calendar.ts`). Per-device for the same reason as the
+  // cursors — it reports which of THIS device's calendars were scanned and why events were dropped, so
+  // showing a peer's numbers as this device's last sync would mislead the one screen that answers "did MY
+  // import work?".
+  //
+  // It is also the key that proves the freshness bar has to be read through the VALUE, not the call site:
+  // the diagnostic is a JSON blob whose `at` field is a fresh `new Date().toISOString()` every run, so it
+  // never repeats and `setSetting`'s identical-value guard can never absorb it — but nothing at the call
+  // site looks like a timestamp, which is how it outlived the sweep that caught every sibling cursor. It
+  // is written once per connected account at the END of each `importGoogleCalendar` run, unconditionally,
+  // even when the import found nothing.
+  'cal_last_import_diag',
+  // Resume cursor for THIS device's calendar walk (forward bound).
+  'cal_sync_through',
+  // Throttle cursor for THIS device's address-book auto-import.
+  'contacts_last_sync',
+  // Throttle cursor for THIS device's answered-info-request poll. The one that advances on EVERY
+  // foreground, which is what made the digest treadmill perpetual rather than merely occasional.
+  'info_requests_last_pull',
+  // Which nudge title THIS device last used, so the next one doesn't repeat it.
+  'last_nudge_variant',
+];
+
+/**
+ * The same admission bar, for key FAMILIES whose exact key isn't knowable ahead of time because it embeds
+ * a runtime id.
+ *
+ * Kept as an explicit prefix list rather than a loose pattern so it stays as auditable as the exact-match
+ * set: a prefix admits only keys that a single module builds by concatenating its own constant with an id
+ * it owns.
+ */
+export const DEVICE_LOCAL_SETTING_PREFIXES: readonly string[] = [
+  // `shared_circle_last_pull:<sharedCircleId>` — the per-circle throttle cursor for THIS device's relay
+  // poll (`SHARED_CIRCLE_LAST_PULL_PREFIX` in `lib/shared-circles/sync.ts`). Written with a FRESH
+  // `Date.now()` every time the 3-minute window opens, so unlike a re-asserted flag the identical-value
+  // guard can never absorb it. Per-device by construction — a peer's poll timestamp would wrongly
+  // suppress this device's own poll.
+  'shared_circle_last_pull:',
+];
+
+/** Whether a `settings` row is per-device bookkeeping — see the module doc for the admission bar. */
+export function isDeviceLocalSettingKey(key: string): boolean {
+  if (DEVICE_LOCAL_SETTING_KEYS.includes(key)) return true;
+  return DEVICE_LOCAL_SETTING_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
+/**
+ * Drop the per-device rows from a `settings` list on its way into a snapshot body.
+ *
+ * Applied at the BODY boundary rather than inside `readLocalSnapshot`, deliberately: the local snapshot is
+ * also the `local` side of the merge and of `hasSnapshotDelta`, and it must keep describing the database
+ * honestly there. Filtering only what LEAVES the device means the row still merges local-wins against
+ * itself (so it is never deleted) and the delta scan still compares like with like.
+ */
+export function withoutDeviceLocalSettings<T extends { key: string }>(rows: readonly T[]): T[] {
+  return rows.filter((row) => !isDeviceLocalSettingKey(row.key));
+}

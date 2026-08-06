@@ -46,6 +46,19 @@ export type UserDataVersionRecord = {
   initInline: number | null;
   /** Jobs with a nonzero delta, newest battery only. */
   movers: VersionMover[];
+  /**
+   * Which TABLES the counter was advanced for, tallied from the change events themselves.
+   *
+   * The mover list above attributes by WHICH JOB WAS AWAITING when the counter moved, which is only
+   * causally true when the write's change event is delivered inline with the write. On iOS it is not, and
+   * the difference is not academic: a calendar-import write landing during the daily-nudge job's long
+   * native await was reported as `syncDailyNudgeFromSettings:2` for a job that contains no write at all,
+   * and the fix was hunted in the wrong file. A table tally is immune to that, because it is taken at the
+   * event, from the event's own `tableName` — so it names the writer no matter which tick delivers it, and
+   * no matter which job happens to be open. Read the two together: the movers say WHEN, the tables say
+   * WHAT, and when they disagree the tables are the ones telling the truth.
+   */
+  countedTables: Record<string, number>;
   /** The probe comparison, or null when no pass has reached it yet. */
   probe: ProbeDecision | null;
 };
@@ -55,6 +68,7 @@ const record: UserDataVersionRecord = {
   foregroundDeferred: null,
   initInline: null,
   movers: [],
+  countedTables: {},
   probe: null,
 };
 
@@ -77,6 +91,20 @@ export function recordVersionMover(name: string, delta: number): void {
 /** Start a fresh battery: the mover list describes the latest foreground, not the whole session. */
 export function clearVersionMovers(): void {
   record.movers = [];
+  record.countedTables = {};
+}
+
+/**
+ * Tally a table whose change event actually advanced the user-data version — i.e. one that was neither
+ * bookkeeping nor covered by a suppression scope's credit. See {@link UserDataVersionRecord.countedTables}.
+ *
+ * Called from the store's change listener, so it must stay free of anything expensive: it runs only on the
+ * events that already reached the counter (a suppressed snapshot apply's thousands of rows never get here),
+ * and does nothing at all unless the debug flag is on.
+ */
+export function recordCountedTable(table: string): void {
+  if (!isDebugLoggingEnabled()) return;
+  record.countedTables[table] = (record.countedTables[table] ?? 0) + 1;
 }
 
 /** Record the foreground battery's inline delta, and reset the deferred reading as not-yet-observed. */
@@ -113,5 +141,6 @@ export function resetUserDataVersionTraceForTests(): void {
   record.foregroundDeferred = null;
   record.initInline = null;
   record.movers = [];
+  record.countedTables = {};
   record.probe = null;
 }
