@@ -44,6 +44,15 @@ jest.mock('expo-image-picker', () => ({
   launchImageLibraryAsync: (options: Record<string, unknown>) => mockLaunchLibrary(options),
 }));
 
+// Drive the audio document picker (iOS-only affordance) without a native sheet.
+let mockDocumentResult: Record<string, any> = { canceled: true };
+const mockGetDocument = jest.fn((_options: Record<string, unknown>) =>
+  Promise.resolve(mockDocumentResult),
+);
+jest.mock('expo-document-picker', () => ({
+  getDocumentAsync: (options: Record<string, unknown>) => mockGetDocument(options),
+}));
+
 // The composer lists a circle's members; the pool is empty by default so the
 // render stays focused on the compose controls, and the send tests fill it in.
 let mockPeople: Person[] = [];
@@ -482,5 +491,82 @@ describe('MessageCircle video attachment', () => {
 
     expect(preview?.props.accessible).toBe(true);
     expect(remove?.props.accessibilityRole).toBe('button');
+  });
+});
+
+describe('MessageCircle audio attachment', () => {
+  beforeEach(() => {
+    mockParams = { circle: 'inner' };
+    mockPeople = [person()];
+    mockPickerResult = { canceled: true };
+    mockDocumentResult = { canceled: true };
+    mockPrepared = {
+      uri: 'file:///prepared.jpg',
+      mimeType: 'image/jpeg',
+      filename: 'photo.jpg',
+      kind: 'image',
+    };
+    jest.clearAllMocks();
+  });
+
+  it('should offer the iOS-only audio file pick alongside photo or video', () => {
+    const tree = render();
+
+    expect(byLabel(tree, 'Add photo or video')).toBeDefined();
+    expect(byLabel(tree, 'Add audio file')).toBeDefined();
+  });
+
+  it('should pick an existing audio file and warn honestly about where it lands', async () => {
+    mockDocumentResult = {
+      canceled: false,
+      assets: [{ uri: 'file:///cache/Memo.m4a', name: 'Memo.m4a', mimeType: 'audio/x-m4a', size: 900 * 1024 }],
+    };
+    mockPrepared = {
+      uri: 'file:///docs/attachment-1.m4a',
+      mimeType: 'audio/mp4',
+      filename: 'Memo.m4a',
+      kind: 'audio',
+      size: 900 * 1024,
+    };
+
+    const tree = render();
+    await act(async () => {
+      await byLabel(tree, 'Add audio file')!.props.onPress();
+    });
+
+    const preview = byLabel(tree, 'Audio attachment');
+    const rendered = text(tree);
+
+    expect(mockGetDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'audio/*', copyToCacheDirectory: true }),
+    );
+    expect(preview).toBeDefined();
+    expect(rendered).toContain('Audio only sends from iOS Messages');
+  });
+
+  it('should hand the audio file to the SMS composer on a text run', async () => {
+    mockDocumentResult = {
+      canceled: false,
+      assets: [{ uri: 'file:///cache/Memo.m4a', name: 'Memo.m4a', mimeType: 'audio/x-m4a', size: 900 * 1024 }],
+    };
+    mockPrepared = {
+      uri: 'file:///docs/attachment-1.m4a',
+      mimeType: 'audio/mp4',
+      filename: 'Memo.m4a',
+      kind: 'audio',
+      size: 900 * 1024,
+    };
+
+    const tree = render();
+    await act(async () => {
+      await byLabel(tree, 'Add audio file')!.props.onPress();
+    });
+    await send(tree, 'Hi {firstname}, have a listen.');
+
+    expect(mockSendSMS).toHaveBeenCalledWith(['5551234567'], 'Hi Jane, have a listen.', {
+      attachments: [
+        { uri: 'file:///docs/attachment-1.m4a', mimeType: 'audio/mp4', filename: 'Memo.m4a' },
+      ],
+    });
   });
 });
