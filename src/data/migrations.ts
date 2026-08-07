@@ -143,6 +143,69 @@ export const SCOPE_SHARED_CONTRIBUTION_IDS_SQL: readonly string[] = [
     WHERE substr(id, 1, length(shared_circle_id) + 1) <> (shared_circle_id || ':')`,
 ];
 
+/**
+ * Re-home relationship rows anchored to the SYNTHETIC self/"You" person id onto
+ * the user's real self `people` row.
+ *
+ * The "You" card is built from the profile settings, not from a row — it carries
+ * the reserved id `'you'` (`SELF_COLUMN_KEY` / `SELF_PROFILE_PERSON_ID`) and
+ * nothing in `people` matches it. The desktop Assistant used that id as a write
+ * target and the `addRelationships` bridge write had no existence check, so
+ * accepting an owner-targeted family suggestion ("Ellie is your daughter")
+ * inserted a row anchored to `'you'`: reported as a success, then invisible
+ * forever, because relationships are only ever read back through their owner's
+ * card. `addRelationship` now refuses a target with no person row; this heals the
+ * rows already written.
+ *
+ * THE OWNER IS RESOLVED BY DESIGNATION, NEVER BY NAME — `user_self_person_id` is
+ * the row the user explicitly picked in Settings ▸ Profile (see
+ * `@/hooks/use-self-person`). A real database holds mail-derived junk people
+ * sharing the owner's name, which is exactly what a name match would pick. With
+ * no designation (or one whose row is gone/hidden) this does NOTHING: the rows
+ * are left for a later launch rather than guessed at or deleted.
+ *
+ * ONLY the sentinel is in scope. A row anchored to some other missing id (a
+ * person deleted after the fact) is left alone — `'you'` is the only id that
+ * provably means "the owner", and re-homing a deleted contact's family onto the
+ * user's own card would invent data.
+ *
+ * Both statements are gated on the sentinel, so a second launch matches nothing:
+ * idempotent, and safe on the desktop host where `createSchema` also runs on
+ * every sync hydrate.
+ *
+ * The re-key in the second statement is not optional. `relationships.id` is
+ * DETERMINISTIC (`rel_<personId>_<normalizedName>_<relationship>`, see
+ * {@link relationshipId}) and that is what makes the fill-empty dedupe and the
+ * device-sync union converge. Moving `person_id` while leaving
+ * `rel_you_ellie_daughter` behind would leave an id that no longer derives from
+ * its owner, so the next "Ellie / daughter" write would compute a different id,
+ * find nothing, and insert a duplicate. The DELETE runs first so the re-key can't
+ * collide with a fact the self row already records; `UPDATE OR IGNORE` is the
+ * belt-and-braces guard behind it.
+ */
+export const REHOME_SELF_RELATIONSHIPS_SQL: readonly string[] = [
+  `DELETE FROM relationships
+    WHERE relationships.person_id = 'you'
+      AND NOT EXISTS (SELECT 1 FROM people WHERE people.id = 'you')
+      AND EXISTS (SELECT 1 FROM people
+                   WHERE people.id = (SELECT value FROM settings WHERE key = 'user_self_person_id')
+                     AND people.hidden = 0)
+      AND EXISTS (
+          SELECT 1 FROM relationships keeper
+           WHERE keeper.person_id = (SELECT value FROM settings WHERE key = 'user_self_person_id')
+             AND keeper.normalized_name = relationships.normalized_name
+             AND lower(trim(keeper.relationship)) = lower(trim(relationships.relationship)))`,
+  `UPDATE OR IGNORE relationships
+      SET person_id = (SELECT value FROM settings WHERE key = 'user_self_person_id'),
+          id = 'rel_' || (SELECT value FROM settings WHERE key = 'user_self_person_id')
+               || '_' || normalized_name || '_' || lower(trim(relationship))
+    WHERE relationships.person_id = 'you'
+      AND NOT EXISTS (SELECT 1 FROM people WHERE people.id = 'you')
+      AND EXISTS (SELECT 1 FROM people
+                   WHERE people.id = (SELECT value FROM settings WHERE key = 'user_self_person_id')
+                     AND people.hidden = 0)`,
+];
+
 export const NORMALIZE_AVATAR_PATHS_SQL: readonly string[] = [
   `UPDATE people
       SET photo_uri = 'contact-avatars/' ||

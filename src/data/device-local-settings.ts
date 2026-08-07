@@ -65,6 +65,12 @@ export const DEVICE_LOCAL_SETTING_KEYS: readonly string[] = [
   'app_run_count',
   // Resume cursor for THIS device's calendar backfill walk (oldest point scanned).
   'cal_backfill_through',
+  // The birthday-titled events seen on THIS device's calendars (`CAL_BIRTHDAY_EVENTS_KEY` in
+  // `lib/google-calendar.ts`), read by the desktop Assistant's birthday miner. Per-device for the same
+  // reason as its sibling diagnostic: it describes which of THIS device's calendars were scanned, and
+  // a peer's list would claim events this device's account never had. Rewritten by every background
+  // sync (its `at` field is a fresh timestamp), so the identical-value guard can never absorb it.
+  'cal_birthday_events',
   // Interval cursor for THIS device's Google-calendar sync attempt.
   'cal_google_synced_at',
   // Summary of THIS device's last calendar import, read back by Settings ▸ Connections ▸ "Last sync

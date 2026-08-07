@@ -10,6 +10,7 @@ import type {
   SuppressedIdentityRow,
   TouchpointRow,
 } from '@/data/schema';
+import { relationshipId } from '@/data/repository';
 import {
   CIRCLE_RESOLUTION_ALL,
   type CircleResolution,
@@ -73,6 +74,7 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     createdAt: NOW - 30 * DAY,
     enteredNewAt: null,
     infoUpdatedAt: null,
+    infoRequestAnsweredAt: null,
     addedLat: null,
     addedLng: null,
     demotedLastContactAt: null,
@@ -1654,6 +1656,133 @@ describe('mergeDatabases — relationships (family) union', () => {
     expect(result.merged.relationships).toEqual([]);
   });
 
+  // ── the collision winner is CONTENT-based, not id-based ─────────────────────────────────────────
+  // The regression these pin: `relationshipId` is derived from the same (person, normalizedName,
+  // relationship) triple this map is keyed on, so two devices holding the same logical row hold the
+  // IDENTICAL id. The old "smaller id wins" tie-break could therefore never fire, and since local is
+  // iterated first, LOCAL SILENTLY ALWAYS WON — an edit made on the peer never propagated.
+  it('should adopt a birthday the PEER added to a relationship this device also has', () => {
+    // Identical ids on both sides, exactly as the deterministic id generator produces them.
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [relationship({ id: 'rel_a_jamie_wife', personId: 'a' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [
+        relationship({ id: 'rel_a_jamie_wife', personId: 'a', birthdayMonth: 3, birthdayDay: 2 }),
+      ],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.relationships?.[0];
+
+    expect(merged?.birthdayMonth).toBe(3);
+    expect(merged?.birthdayDay).toBe(2);
+  });
+
+  it('should reach the same winner whichever device initiates the merge', () => {
+    const withBirthday = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [
+        relationship({ id: 'rel_a_jamie_wife', personId: 'a', birthdayMonth: 3, birthdayDay: 2 }),
+      ],
+    });
+    const without = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [relationship({ id: 'rel_a_jamie_wife', personId: 'a' })],
+    });
+
+    const forward = mergeDatabases(withBirthday, without).merged.relationships?.[0];
+    const backward = mergeDatabases(without, withBirthday).merged.relationships?.[0];
+
+    expect(forward).toEqual(backward);
+    expect(forward?.birthdayMonth).toBe(3);
+  });
+
+  it('should prefer the row carrying a YEAR when both sides have the same month and day', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [
+        relationship({ id: 'rel_a_jamie_wife', personId: 'a', birthdayMonth: 3, birthdayDay: 2 }),
+      ],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [
+        relationship({
+          id: 'rel_a_jamie_wife', personId: 'a', birthdayMonth: 3, birthdayDay: 2, birthdayYear: 1988,
+        }),
+      ],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.relationships?.[0];
+
+    expect(merged?.birthdayYear).toBe(1988);
+  });
+
+  it('should keep a LINK rather than a birthday when only one row can survive', () => {
+    // A linked row is half of a forward/reverse pair on another person's card, and a linked row's
+    // birthday lives on the linked PERSON — so dropping the link loses strictly more.
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' }), person({ id: 'b', email: 'b@x.com' })],
+      relationships: [
+        relationship({ id: 'rel_a_jamie_wife', personId: 'a', relatedPersonId: 'b' }),
+      ],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' }), person({ id: 'b', email: 'b@x.com' })],
+      relationships: [
+        relationship({ id: 'rel_a_jamie_wife', personId: 'a', birthdayMonth: 3, birthdayDay: 2 }),
+      ],
+    });
+
+    const merged = mergeDatabases(local, remote).merged.relationships?.find((r) => r.personId === 'a');
+
+    expect(merged?.relatedPersonId).toBe('b');
+  });
+
+  it('should stay idempotent once a peer edit has been adopted', () => {
+    // The property that makes the new tie-break safe to run on every sync: re-merging the result must
+    // not oscillate between the two rows.
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [relationship({ id: 'rel_a_jamie_wife', personId: 'a' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [
+        relationship({ id: 'rel_a_jamie_wife', personId: 'a', birthdayMonth: 3, birthdayDay: 2 }),
+      ],
+    });
+
+    const first = mergeDatabases(local, remote).merged;
+    const second = mergeDatabases(first, first).merged;
+    const third = mergeDatabases(second, remote).merged;
+
+    expect(second.relationships).toEqual(first.relationships);
+    expect(third.relationships).toEqual(first.relationships);
+  });
+
+  it('should still fall back to the id when two rows carry the same information', () => {
+    // The pre-dedupe case the original tie-break was written for: person-scoped ids that genuinely
+    // differ. Without a total order here the two devices would each keep their own copy forever.
+    const local = snapshot({
+      people: [person({ id: 'a1', email: 'a@x.com' })],
+      relationships: [relationship({ id: 'rel_a1_jamie_wife', personId: 'a1' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a2', email: 'a@x.com' })],
+      relationships: [relationship({ id: 'rel_a2_jamie_wife', personId: 'a2' })],
+    });
+
+    const forward = mergeDatabases(local, remote).merged.relationships;
+    const backward = mergeDatabases(remote, local).merged.relationships;
+
+    expect(forward).toHaveLength(1);
+    expect(forward?.[0].id).toBe('rel_a1_jamie_wife');
+    expect(backward?.[0].id).toBe('rel_a1_jamie_wife');
+  });
+
   it('should carry the relatedPersonId column of a LINKED row through the union', () => {
     const local = snapshot({
       people: [person({ id: 'a', email: 'a@x.com' }), person({ id: 'b', email: 'b@x.com' })],
@@ -1687,6 +1816,109 @@ describe('mergeDatabases — relationships (family) union', () => {
     const linked = result.merged.relationships?.find((r) => r.personId !== survivorB && r.relatedPersonId != null);
 
     expect(linked?.relatedPersonId).toBe(survivorB);
+  });
+
+  it('should take the peer\u2019s birthday when both devices hold the SAME deterministic id', () => {
+    // `relationshipId` is derived from exactly the (person, normalizedName, relationship) triple
+    // this union dedupes on, so both devices compute the IDENTICAL id and the old smaller-id
+    // tie-break could never fire — local always won and a birthday typed on the peer never landed.
+    const sharedId = relationshipId('a', 'jamie', 'wife');
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [relationship({ id: sharedId, personId: 'a' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [
+        relationship({ id: sharedId, personId: 'a', birthdayMonth: 4, birthdayDay: 12, birthdayYear: 1988 }),
+      ],
+    });
+
+    const merged = mergeDatabases(local, remote).merged;
+
+    expect(merged.relationships).toHaveLength(1);
+    expect(merged.relationships?.[0]).toMatchObject({
+      birthdayMonth: 4,
+      birthdayDay: 12,
+      birthdayYear: 1988,
+    });
+  });
+
+  it('should converge on the same birthday winner whichever side initiates the sync', () => {
+    const sharedId = relationshipId('a', 'jamie', 'wife');
+    const bare = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [relationship({ id: sharedId, personId: 'a' })],
+    });
+    const edited = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [relationship({ id: sharedId, personId: 'a', birthdayMonth: 4, birthdayDay: 12 })],
+    });
+
+    const forward = mergeDatabases(bare, edited).merged;
+    const backward = mergeDatabases(edited, bare).merged;
+
+    expect(forward.relationships).toEqual(backward.relationships);
+    expect(forward.relationships?.[0]).toMatchObject({ birthdayMonth: 4, birthdayDay: 12 });
+  });
+
+  it('should be idempotent across a birthday collision \u2014 re-merging the winner changes nothing', () => {
+    const sharedId = relationshipId('a', 'jamie', 'wife');
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [relationship({ id: sharedId, personId: 'a' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' })],
+      relationships: [relationship({ id: sharedId, personId: 'a', birthdayMonth: 4, birthdayDay: 12 })],
+    });
+
+    const first = mergeDatabases(local, remote).merged;
+    const second = mergeDatabases(first, first).merged;
+
+    expect(second.relationships).toEqual(first.relationships);
+  });
+
+  it('should take the peer\u2019s relatedPersonId when this device still holds the row unlinked', () => {
+    // Linking on the peer rewrites the row under a link-keyed id but keeps the same
+    // (person, normalizedName, relationship) key, so the two collide here. The LINK is structural
+    // \u2014 it is half of a forward/reverse pair \u2014 so it must beat the bare free-text row.
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' }), person({ id: 'b', email: 'b@x.com' })],
+      relationships: [relationship({ id: relationshipId('a', 'jamie', 'wife'), personId: 'a' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com' }), person({ id: 'b', email: 'b@x.com' })],
+      relationships: [relationship({ id: 'rel_a_link_b_wife', personId: 'a', relatedPersonId: 'b' })],
+    });
+
+    const merged = mergeDatabases(local, remote).merged;
+
+    expect(merged.relationships).toHaveLength(1);
+    expect(merged.relationships?.[0].relatedPersonId).toBe('b');
+  });
+
+  it('should still re-point personId and relatedPersonId through idRemap when the peer row wins', () => {
+    // Both people are duplicated across the devices; the peer's row wins on content (it carries
+    // the link) and must still land on the SURVIVOR ids, not the merged-away source ids.
+    const local = snapshot({
+      people: [person({ id: 'a1', email: 'a@x.com' }), person({ id: 'b1', email: 'b@x.com' })],
+      relationships: [relationship({ id: 'rel_a_jamie_wife', personId: 'a1' })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a2', email: 'a@x.com' }), person({ id: 'b2', email: 'b@x.com' })],
+      relationships: [relationship({ id: 'rel_a_link_b_wife', personId: 'a2', relatedPersonId: 'b2' })],
+    });
+
+    const result = mergeDatabases(local, remote);
+    const survivorA = result.merged.people.find((p) => p.email === 'a@x.com')!.id;
+    const survivorB = result.merged.people.find((p) => p.email === 'b@x.com')!.id;
+
+    expect(result.merged.relationships).toHaveLength(1);
+    expect(result.merged.relationships?.[0]).toMatchObject({
+      personId: survivorA,
+      relatedPersonId: survivorB,
+    });
   });
 });
 

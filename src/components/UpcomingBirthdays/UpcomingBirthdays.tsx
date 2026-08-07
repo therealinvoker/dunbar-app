@@ -15,6 +15,7 @@ import { GestureDetector } from 'react-native-gesture-handler';
 import Animated from 'react-native-reanimated';
 
 import { Avatar } from '@/components/Avatar';
+import { BirthdayAssignPicker } from '@/components/BirthdayAssignPicker';
 import { Card } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { NotificationScopeSheet } from '@/components/NotificationScopeSheet';
@@ -154,6 +155,9 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
   // Default (absent) ⇒ every circle on except Network / the intake inbox.
   const filterScope = parseScope(useSetting(INSIGHTS_BIRTHDAY_FILTER_SCOPE_SETTING));
   const [filterOpen, setFilterOpen] = useState(false);
+  // The manual counterpart to the Assistant footer below: search a friend by
+  // name and attach their birthday yourself, without navigating to their card.
+  const [addOpen, setAddOpen] = useState(false);
 
   // Circles the FILTER popover offers: the real rings + terminal Network group,
   // minus the transient intake ("New") inbox (not a user-managed circle).
@@ -378,6 +382,13 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
               </Pressable>
             ) : null}
             <Pressable
+              onPress={() => setAddOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Add a birthday for a friend"
+              style={styles.action}>
+              <Body style={styles.actionText}>+ Add</Body>
+            </Pressable>
+            <Pressable
               onPress={() => setFilterOpen(true)}
               accessibilityRole="button"
               accessibilityLabel="Filter birthdays by circle"
@@ -391,7 +402,7 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
       {filtered.length === 0 ? (
         <Muted style={styles.empty}>
           {birthdays.length === 0
-            ? 'No birthdays in the next month. Birthdays appear here once your contacts sync brings them in.'
+            ? 'No birthdays in the next month. Birthdays appear here once your contacts sync brings them in — or tap Add to attach one yourself.'
             : 'No birthdays in the circles you\u2019ve selected. Tap Filter to include more circles.'}
         </Muted>
       ) : (
@@ -523,6 +534,10 @@ export function UpcomingBirthdays({ birthdays, onSelectFriend, selection }: Prop
           </View>
         </Modal>
       )}
+
+      {/* Mounted only while open so the picker's roster filter costs nothing on
+          the Insights render path and each open starts from a clean draft. */}
+      {addOpen ? <BirthdayAssignPicker visible onClose={() => setAddOpen(false)} /> : null}
 
       {assistantDialog}
       {emailClientPicker}

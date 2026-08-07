@@ -312,6 +312,62 @@ let pending = false;
 let softTimer: ReturnType<typeof setTimeout> | null = null;
 const SOFT_EMIT_MS = 140;
 
+// ── Runaway version-bump detector (pure diagnostic) ─────────────────────────────────────────────
+// A write → bumpVersion → re-render → write FEEDBACK LOOP pegs the renderer at ~100% CPU while the
+// screen looks merely "slow": every bump re-runs every `useDbValue` loader, which on desktop reads
+// the whole people list back through the sql.js contextBridge (structured-clone per row), and if a
+// version-triggered read leads to another write the cycle never ends. In a PRODUCTION web bundle
+// React strips the warnings that would normally name this ("getSnapshot should be cached", "Maximum
+// update depth exceeded"), so it runs silently. This watches the bump RATE and — WELL above any
+// legitimate burst — emits ONE throttled warning carrying the offending call stack, so such a loop
+// names itself in the launch logs instead of only showing up as CPU.
+//
+// It is strictly non-behavioral: it never changes whether/when a bump fires, and it stays silent in
+// normal use — `emitSoon` coalesces real write bursts to ~1 bump / 140ms and explicit `bumpVersion`
+// calls are per user action, both orders of magnitude below the threshold.
+const RUNAWAY_BUMP_RATE_PER_SEC = 30;
+const RUNAWAY_WARN_THROTTLE_MS = 5000;
+let bumpWindowStartAt = 0;
+let bumpWindowCount = 0;
+let lastRunawayWarnAt = 0;
+
+/** Swappable so tests can assert the contract without spying on the console. */
+let reportRunawayBumps: (bumpsInWindow: number, stack: string) => void = (bumpsInWindow, stack) => {
+  // eslint-disable-next-line no-console -- deliberate: the only channel a production desktop build has
+  console.warn(
+    `[store] Runaway version bumps: ${bumpsInWindow} within ~1s — a write → bumpVersion → ` +
+      `re-render → write feedback loop is pegging the renderer. Offending call stack:\n${stack}`,
+  );
+};
+
+function noteBumpForRunawayDetection(): void {
+  const now = Date.now();
+  if (now - bumpWindowStartAt >= 1000) {
+    bumpWindowStartAt = now;
+    bumpWindowCount = 0;
+  }
+  bumpWindowCount += 1;
+  if (
+    bumpWindowCount > RUNAWAY_BUMP_RATE_PER_SEC &&
+    now - lastRunawayWarnAt >= RUNAWAY_WARN_THROTTLE_MS
+  ) {
+    lastRunawayWarnAt = now;
+    reportRunawayBumps(bumpWindowCount, new Error('runaway version bump').stack ?? '(no stack captured)');
+  }
+}
+
+/** Test seam: replace the runaway reporter (default logs to the console). */
+export function __setRunawayBumpReporter(fn: (bumpsInWindow: number, stack: string) => void): void {
+  reportRunawayBumps = fn;
+}
+
+/** Test seam: clear the runaway-bump detector's rolling-window state. */
+export function __resetRunawayBumpDetector(): void {
+  bumpWindowStartAt = 0;
+  bumpWindowCount = 0;
+  lastRunawayWarnAt = 0;
+}
+
 function fire(): void {
   // A real (immediate or coalesced) bump supersedes any pending soft emit so we
   // never double-fire for the same logical change.
@@ -320,6 +376,7 @@ function fire(): void {
     softTimer = null;
   }
   version += 1;
+  noteBumpForRunawayDetection();
   listeners.forEach((l) => l());
 }
 

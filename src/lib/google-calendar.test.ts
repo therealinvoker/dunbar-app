@@ -1,14 +1,22 @@
 /// <reference types="jest" />
-import { CAL_IMPORT_DIAG_KEY, importGoogleCalendar } from './google-calendar';
+import {
+  CAL_BIRTHDAY_EVENTS_KEY,
+  CAL_IMPORT_DIAG_KEY,
+  importGoogleCalendar,
+  mergeBirthdayEvents,
+  type CalBirthdayEvent,
+} from './google-calendar';
 import type { CalendarMeeting } from '@/data/repository';
 
 const mockRecordCalendarMeetings = jest.fn();
 const mockRecomputeCalendarPeople = jest.fn();
 const mockSetSetting = jest.fn();
+const mockGetSetting = jest.fn();
 jest.mock('@/data/repository', () => ({
   recordCalendarMeetings: (...a: unknown[]) => mockRecordCalendarMeetings(...a),
   recomputeCalendarPeople: (...a: unknown[]) => mockRecomputeCalendarPeople(...a),
   setSetting: (...a: unknown[]) => mockSetSetting(...a),
+  getSetting: (...a: unknown[]) => mockGetSetting(...a),
 }));
 
 const mockFetchWithTimeout = jest.fn();
@@ -48,8 +56,15 @@ beforeEach(() => {
   mockRecordCalendarMeetings.mockReset().mockResolvedValue({ newMeetings: 0, affectedEmails: [] });
   mockRecomputeCalendarPeople.mockReset().mockResolvedValue(undefined);
   mockSetSetting.mockReset().mockResolvedValue(undefined);
+  mockGetSetting.mockReset().mockResolvedValue(null);
   mockFetchWithTimeout.mockReset();
 });
+
+/** The birthday-event blob this run wrote, or null when it wrote none. */
+function birthdayEventsWritten(): CalBirthdayEvent[] | null {
+  const call = mockSetSetting.mock.calls.find((c) => c[0] === CAL_BIRTHDAY_EVENTS_KEY);
+  return call ? JSON.parse(String(call[1])).events : null;
+}
 
 describe('importGoogleCalendar', () => {
   it('should fetch events from EVERY calendar on the account, not just the primary', async () => {
@@ -325,5 +340,228 @@ describe('importGoogleCalendar', () => {
     expect(diag.totals).toEqual({ builtMeetings: 2, newMeetings: 2, affectedPeople: 2 });
     expect(diag.drops).toEqual({ noStart: 1, tooMany: 1, noNonSelfAttendee: 1 });
     expect(diag.mode).toBe('full-backfill');
+  });
+});
+
+describe('the birthday-event channel', () => {
+  /** Reply to the calendar-list call, then serve `items` to every event call. */
+  function serveEvents(items: unknown[]) {
+    mockFetchWithTimeout.mockImplementation((url: string) => {
+      if (url.startsWith(CAL_LIST_URL)) {
+        return Promise.resolve(jsonResponse({ items: [{ id: 'me@example.com', primary: true }] }));
+      }
+      return Promise.resolve(jsonResponse({ items }));
+    });
+  }
+
+  it('should keep a SOLO all-day birthday the attendee filter drops as a meeting', async () => {
+    // The canonical birthday event, and the exact shape that was structurally invisible: no guests, so
+    // `noNonSelfAttendee` discards it before anything is stored.
+    serveEvents([{ start: { date: '2024-03-02' }, summary: "Sarah's birthday" }]);
+
+    await importGoogleCalendar('tok');
+
+    const events = birthdayEventsWritten();
+    const diagCall = mockSetSetting.mock.calls.find((call) => call[0] === CAL_IMPORT_DIAG_KEY);
+    const diag = JSON.parse(diagCall![1] as string);
+
+    expect(events).toEqual([
+      {
+        title: "Sarah's birthday",
+        occurredAt: Date.UTC(2024, 2, 2),
+        allDay: true,
+        eventType: null,
+        birthdayType: null,
+      },
+    ]);
+    expect(diag.drops.noNonSelfAttendee).toBe(1);
+  });
+
+  it('should record no meeting for that solo event, so the graph is untouched', async () => {
+    // The whole point of the separate channel: admitting the title must not invent a meeting, move a
+    // last-contact date, or create a person.
+    serveEvents([{ start: { date: '2024-03-02' }, summary: "Sarah's birthday" }]);
+
+    await importGoogleCalendar('tok');
+
+    const meetings = mockRecordCalendarMeetings.mock.calls[0][0] as CalendarMeeting[];
+    const recomputed = mockRecomputeCalendarPeople.mock.calls[0][0] as string[];
+
+    expect(meetings).toEqual([]);
+    expect(recomputed).toEqual([]);
+  });
+
+  it('should ignore an event whose title carries no birthday language', async () => {
+    serveEvents([
+      { start: { date: '2024-03-02' }, summary: 'Reborn yoga' },
+      { start: { date: '2024-03-03' }, summary: 'Standup' },
+    ]);
+
+    await importGoogleCalendar('tok');
+
+    const events = birthdayEventsWritten();
+
+    expect(events).toBeNull();
+  });
+
+  it('should keep a birthday event that ALSO has guests, without disturbing its meeting', async () => {
+    // Both outputs are produced from the same event; neither filter is a reason to skip the other.
+    serveEvents([
+      {
+        start: { dateTime: '2024-03-02T19:00:00Z' },
+        summary: "Dinner for Sarah's birthday",
+        attendees: [
+          { email: 'me@example.com', self: true },
+          { email: 'bob@example.com', displayName: 'Bob' },
+        ],
+      },
+    ]);
+
+    await importGoogleCalendar('tok');
+
+    const events = birthdayEventsWritten();
+    const meetings = mockRecordCalendarMeetings.mock.calls[0][0] as CalendarMeeting[];
+
+    expect(events).toHaveLength(1);
+    expect(events![0].allDay).toBe(false);
+    expect(meetings.map((m) => m.email)).toEqual(['bob@example.com']);
+  });
+
+  it('should keep a birthday event dropped as an all-hands', async () => {
+    // A shared team "birthdays" calendar invites everyone; the attendee cap is a meeting rule only.
+    serveEvents([
+      {
+        start: { date: '2024-03-02' },
+        summary: "Sarah's birthday",
+        attendees: Array.from({ length: 9 }, (_, i) => ({ email: `p${i}@example.com` })),
+      },
+    ]);
+
+    await importGoogleCalendar('tok');
+
+    const events = birthdayEventsWritten();
+
+    expect(events).toHaveLength(1);
+  });
+
+  it('should carry through the eventType Google puts on a structured birthday', async () => {
+    serveEvents([
+      { start: { date: '2024-03-02' }, summary: "Sarah Chen's birthday", eventType: 'birthday' },
+    ]);
+
+    await importGoogleCalendar('tok');
+
+    const events = birthdayEventsWritten();
+
+    expect(events![0].eventType).toBe('birthday');
+  });
+
+  it('should carry through birthdayProperties.type, which says what a structured event really is', async () => {
+    // `eventType: 'birthday'` covers every special annual date synced from Google Contacts, so the
+    // miner needs the narrower type before it will accept a single instance as a birthday.
+    serveEvents([
+      {
+        start: { date: '2024-03-02' },
+        summary: "Sarah and Tom's birthday party",
+        eventType: 'birthday',
+        birthdayProperties: { type: 'anniversary', contact: 'people/c123' },
+      },
+    ]);
+
+    await importGoogleCalendar('tok');
+
+    const events = birthdayEventsWritten();
+
+    expect(events![0].birthdayType).toBe('anniversary');
+  });
+
+  it('should keep events already stored from an earlier window rather than replacing them', async () => {
+    // The regression this guards: the sync is INCREMENTAL, so a replace would leave the miner with one
+    // year of one calendar and no way to see that a title recurs.
+    const stored: CalBirthdayEvent[] = [
+      {
+        title: "Sarah's birthday",
+        occurredAt: Date.UTC(2023, 2, 2),
+        allDay: true,
+        eventType: null,
+        birthdayType: null,
+      },
+    ];
+    mockGetSetting.mockResolvedValue(JSON.stringify({ v: 1, at: 'x', events: stored }));
+    serveEvents([{ start: { date: '2024-03-02' }, summary: "Sarah's birthday" }]);
+
+    await importGoogleCalendar('tok');
+
+    const events = birthdayEventsWritten();
+    const years = events!.map((e) => new Date(e.occurredAt).getUTCFullYear());
+
+    expect(years).toEqual([2024, 2023]);
+  });
+
+  it('should not break the import when the stored blob is unreadable', async () => {
+    mockGetSetting.mockResolvedValue('{not json');
+    serveEvents([{ start: { date: '2024-03-02' }, summary: "Sarah's birthday" }]);
+
+    const result = await importGoogleCalendar('tok');
+    const events = birthdayEventsWritten();
+
+    expect(result.newMeetings).toBe(0);
+    expect(events).toHaveLength(1);
+  });
+});
+
+describe('mergeBirthdayEvents', () => {
+  const at = (y: number, m: number, d: number) => Date.UTC(y, m - 1, d);
+  const event = (title: string, occurredAt: number): CalBirthdayEvent => ({
+    title,
+    occurredAt,
+    allDay: true,
+    eventType: null,
+    birthdayType: null,
+  });
+
+  it('should union both sides and order them newest first', () => {
+    const stored = [event('A', at(2023, 1, 1))];
+    const incoming = [event('B', at(2025, 1, 1)), event('C', at(2024, 1, 1))];
+
+    const merged = mergeBirthdayEvents(stored, incoming);
+
+    expect(merged.map((e) => e.title)).toEqual(['B', 'C', 'A']);
+  });
+
+  it('should not grow when a re-scanned window serves the same event again', () => {
+    const stored = [event('A', at(2024, 1, 1))];
+    const incoming = [event('a', at(2024, 1, 1))];
+
+    const merged = mergeBirthdayEvents(stored, incoming);
+
+    expect(merged).toHaveLength(1);
+  });
+
+  it('should keep the same title on a different day as a separate event', () => {
+    // Two years of one birthday IS the recurrence signal — collapsing them would destroy it.
+    const stored = [event('A', at(2024, 1, 1))];
+    const incoming = [event('A', at(2025, 1, 1))];
+
+    const merged = mergeBirthdayEvents(stored, incoming);
+
+    expect(merged).toHaveLength(2);
+  });
+
+  it('should drop the oldest events once the cap is reached', () => {
+    const stored = Array.from({ length: 2000 }, (_, i) => event('old', at(2000, 1, 1) + i));
+
+    const merged = mergeBirthdayEvents(stored, [event('new', at(2030, 1, 1))]);
+
+    expect(merged).toHaveLength(2000);
+    expect(merged[0].title).toBe('new');
+  });
+
+  it('should discard a malformed entry rather than passing it to the miner', () => {
+    const junk = [{ title: '', occurredAt: 1 }, { title: 'A', occurredAt: NaN }] as CalBirthdayEvent[];
+
+    const merged = mergeBirthdayEvents(junk, []);
+
+    expect(merged).toEqual([]);
   });
 });

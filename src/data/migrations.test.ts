@@ -15,6 +15,7 @@ import {
   BACKFILL_CONTACT_POINTS_SQL,
   DEDUPE_CONTACT_POINTS_SQL,
   NORMALIZE_AVATAR_PATHS_SQL,
+  REHOME_SELF_RELATIONSHIPS_SQL,
 } from './migrations';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
 
@@ -377,6 +378,121 @@ describe('DEDUPE_CONTACT_POINTS_SQL — collapsing value-duplicate contact point
     dedupe();
 
     expect(idsOf('p1')).toEqual(['cp_n1', 'cp_n2']);
+  });
+});
+
+describe('REHOME_SELF_RELATIONSHIPS_SQL — family written against the synthetic "You" id', () => {
+  const SELF = 'contact_33BBCB4E';
+
+  function designateSelf(id: string): void {
+    client.runSync('INSERT INTO settings (key, value) VALUES (?, ?)', ['user_self_person_id', id]);
+  }
+
+  function addRelationshipRow(personId: string, name: string, relationship: string): void {
+    client.runSync(
+      `INSERT INTO relationships (id, person_id, name, normalized_name, relationship, source, created_at)
+       VALUES (?, ?, ?, ?, ?, 'assistant', 0)`,
+      [
+        `rel_${personId}_${name.toLowerCase()}_${relationship.toLowerCase()}`,
+        personId,
+        name,
+        name.toLowerCase(),
+        relationship,
+      ],
+    );
+  }
+
+  function rehome(): void {
+    for (const sql of REHOME_SELF_RELATIONSHIPS_SQL) client.execSync(sql);
+  }
+
+  function rows(): { id: string; person_id: string; name: string }[] {
+    return client.getAllSync('SELECT id, person_id, name FROM relationships ORDER BY id');
+  }
+
+  it('should re-point a sentinel row onto the designated self person and re-key its id', () => {
+    addPerson(SELF, null);
+    designateSelf(SELF);
+    addRelationshipRow('you', 'Ellie', 'daughter');
+
+    rehome();
+
+    // The id must be re-derived from the new owner, or the next identical write computes a different
+    // id, finds nothing, and inserts a duplicate.
+    expect(rows()).toEqual([
+      { id: `rel_${SELF}_ellie_daughter`, person_id: SELF, name: 'Ellie' },
+    ]);
+  });
+
+  it('should resolve the owner by DESIGNATION, never by a matching name', () => {
+    // The mail-derived junk rows a real database carries. A name match would pick one of these.
+    addPerson('gmail_ryan.holmes@hootsuite.com', null);
+    addPerson('gmail_testflight', null);
+    addPerson(SELF, null);
+    designateSelf(SELF);
+    addRelationshipRow('you', 'Ellie', 'daughter');
+
+    rehome();
+
+    expect(rows()[0].person_id).toBe(SELF);
+  });
+
+  it('should do nothing when no self person is designated — never guess, never delete', () => {
+    addPerson(SELF, null);
+    addRelationshipRow('you', 'Ellie', 'daughter');
+
+    rehome();
+
+    expect(rows()).toEqual([{ id: 'rel_you_ellie_daughter', person_id: 'you', name: 'Ellie' }]);
+  });
+
+  it('should do nothing when the designated row is missing or hidden', () => {
+    addPerson(SELF, null);
+    client.runSync('UPDATE people SET hidden = 1 WHERE id = ?', [SELF]);
+    designateSelf(SELF);
+    addRelationshipRow('you', 'Ellie', 'daughter');
+
+    rehome();
+
+    expect(rows()[0].person_id).toBe('you');
+  });
+
+  it('should collapse a sentinel row the self card already records', () => {
+    addPerson(SELF, null);
+    designateSelf(SELF);
+    addRelationshipRow(SELF, 'Ellie', 'daughter');
+    addRelationshipRow('you', 'Ellie', 'daughter');
+
+    rehome();
+
+    expect(rows()).toEqual([{ id: `rel_${SELF}_ellie_daughter`, person_id: SELF, name: 'Ellie' }]);
+  });
+
+  it('should leave valid rows and NON-sentinel orphans alone', () => {
+    addPerson(SELF, null);
+    addPerson('p1', null);
+    designateSelf(SELF);
+    addRelationshipRow('p1', 'Tommy', 'son');
+    // A relationship stranded by a deleted contact. Re-homing it onto the user's own card would
+    // invent family they never had, so only the sentinel is ever in scope.
+    addRelationshipRow('deleted_contact', 'Nina', 'wife');
+
+    rehome();
+
+    const byName = Object.fromEntries(rows().map((r) => [r.name, r.person_id]));
+    expect(byName).toEqual({ Tommy: 'p1', Nina: 'deleted_contact' });
+  });
+
+  it('should be idempotent — a second run changes nothing', () => {
+    addPerson(SELF, null);
+    designateSelf(SELF);
+    addRelationshipRow('you', 'Ellie', 'daughter');
+
+    rehome();
+    const afterFirst = rows();
+    rehome();
+
+    expect(rows()).toEqual(afterFirst);
   });
 });
 

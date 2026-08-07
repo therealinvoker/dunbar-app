@@ -15,16 +15,23 @@ type Call = { fn: string; args: unknown[] };
  * `addRelationship` mimics the repository's fill-empty dedupe: an identical (lowercased name,
  * relationship) already recorded resolves `false` (skipped), otherwise it records and resolves `true`.
  */
-function makeRepo(current?: PersonFieldState): { repo: WriteRepo; calls: Call[] } {
+function makeRepo(
+  current?: PersonFieldState,
+  { missingPeople = [] as string[] } = {},
+): { repo: WriteRepo; calls: Call[] } {
   const calls: Call[] = [];
+  const missing = new Set(missingPeople);
   const existingRelationships = new Set<string>();
+  // The repository's link path is idempotent by a deterministic (owner, related, relationship) id,
+  // so a repeated link resolves 'skipped'.
+  const existingLinks = new Set<string>();
   // Mirror the repository's case-insensitive tag union: a tag whose normalized key is
   // already present resolves as skipped, so `addTags` returns only the NEWLY added count.
   const existingTags = new Set<string>();
   const repo: WriteRepo = {
     getPerson: async (id) => {
       calls.push({ fn: 'getPerson', args: [id] });
-      return current;
+      return missing.has(id) ? undefined : current;
     },
     createManualPerson: async (input) => {
       calls.push({ fn: 'createManualPerson', args: [input] });
@@ -51,6 +58,14 @@ function makeRepo(current?: PersonFieldState): { repo: WriteRepo; calls: Call[] 
       if (existingRelationships.has(key)) return false;
       existingRelationships.add(key);
       return true;
+    },
+    linkRelationship: async (personId, relatedPersonId, relationship) => {
+      calls.push({ fn: 'linkRelationship', args: [personId, relatedPersonId, relationship] });
+      if (personId === relatedPersonId || !relationship.trim()) return 'refused';
+      const key = `${personId}\u0000${relatedPersonId}\u0000${relationship.trim().toLowerCase()}`;
+      if (existingLinks.has(key)) return 'skipped';
+      existingLinks.add(key);
+      return 'applied';
     },
     addTags: async (id, tags, source) => {
       calls.push({ fn: 'addTags', args: [id, tags, source ?? null] });
@@ -351,8 +366,23 @@ describe('addRelationships', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('should add a new relationship and report it applied', async () => {
+  it('should error when the target person does not exist, writing nothing', async () => {
+    // `makeRepo()` with no person is the "getPerson resolves undefined" case — which is exactly what
+    // the synthetic self/"You" id produced. Writing anyway would insert a relationship anchored to
+    // nothing: reported as a success, then invisible forever.
     const { repo, calls } = makeRepo();
+
+    const result = await addRelationships(
+      { id: 'you', relationships: [{ name: 'Ellie', relationship: 'daughter' }] },
+      repo,
+    );
+
+    expect(result).toEqual({ ok: false, error: 'no person found with id "you"' });
+    expect(calls.filter((c) => c.fn === 'addRelationship')).toHaveLength(0);
+  });
+
+  it('should add a new relationship and report it applied', async () => {
+    const { repo, calls } = makeRepo({});
 
     const result = await addRelationships(
       { id: 'p1', relationships: [{ name: 'Jamie Doe', relationship: 'wife' }] },
@@ -366,7 +396,7 @@ describe('addRelationships', () => {
   });
 
   it('should skip an identical (name, relationship) that is already present (fill-empty-only)', async () => {
-    const { repo } = makeRepo();
+    const { repo } = makeRepo({});
 
     // Seed the same relationship first, then add it again — the second is a no-op skip.
     await addRelationships({ id: 'p1', relationships: [{ name: 'Sam', relationship: 'son' }] }, repo);
@@ -381,7 +411,7 @@ describe('addRelationships', () => {
   });
 
   it('should dedupe duplicates WITHIN a single payload (applied once, then skipped)', async () => {
-    const { repo } = makeRepo();
+    const { repo } = makeRepo({});
 
     const result = await addRelationships(
       {
@@ -399,7 +429,7 @@ describe('addRelationships', () => {
   });
 
   it('should pass a valid birthday through and drop an out-of-range one (still add the row)', async () => {
-    const { repo, calls } = makeRepo();
+    const { repo, calls } = makeRepo({});
 
     const result = await addRelationships(
       {
@@ -425,7 +455,7 @@ describe('addRelationships', () => {
   });
 
   it('should mark a blank name or relationship invalid and not write it', async () => {
-    const { repo, calls } = makeRepo();
+    const { repo, calls } = makeRepo({});
 
     const result = await addRelationships(
       { id: 'p1', relationships: [{ name: '   ', relationship: 'wife' }] },
@@ -435,5 +465,144 @@ describe('addRelationships', () => {
     const outcome = result.ok ? result.relationships[0] : undefined;
     expect(outcome?.status).toBe('invalid');
     expect(calls.filter((c) => c.fn === 'addRelationship')).toHaveLength(0);
+  });
+
+  // ── LINKING an existing person ────────────────────────────────────────────────────────────────
+  // `relatedPersonId` is what makes a relationship row a real edge rather than a name: the repository
+  // writes the reciprocal pair, so linking someone's wife also puts them on her card as her husband.
+  describe('relatedPersonId (linking)', () => {
+    it('should link through the repository instead of writing a free-text row', async () => {
+      const { repo, calls } = makeRepo({});
+
+      const result = await addRelationships(
+        { id: 'p1', relationships: [{ name: 'Jamie Doe', relationship: 'wife', relatedPersonId: 'p2' }] },
+        repo,
+      );
+
+      const outcomes = result.ok ? result.relationships : [];
+      expect(outcomes).toEqual([
+        { name: 'Jamie Doe', relationship: 'wife', linked: true, status: 'applied' },
+      ]);
+      expect(calls.find((c) => c.fn === 'linkRelationship')?.args).toEqual(['p1', 'p2', 'wife']);
+      // The free-text path must not ALSO run — that would leave a duplicate unlinked row behind.
+      expect(calls.filter((c) => c.fn === 'addRelationship')).toHaveLength(0);
+    });
+
+    it('should report an already-linked pair as skipped', async () => {
+      const { repo } = makeRepo({});
+      const input = { id: 'p1', relationships: [{ name: 'Jamie', relationship: 'wife', relatedPersonId: 'p2' }] };
+
+      await addRelationships(input, repo);
+      const result = await addRelationships(input, repo);
+
+      const outcome = result.ok ? result.relationships[0] : undefined;
+      expect(outcome).toEqual({
+        name: 'Jamie', relationship: 'wife', linked: true, status: 'skipped', reason: 'already linked',
+      });
+    });
+
+    it('should refuse a self-link, matching repository.linkRelationship', async () => {
+      const { repo, calls } = makeRepo({});
+
+      const result = await addRelationships(
+        { id: 'p1', relationships: [{ name: 'Themselves', relationship: 'brother', relatedPersonId: 'p1' }] },
+        repo,
+      );
+
+      const outcome = result.ok ? result.relationships[0] : undefined;
+      expect(outcome).toEqual({
+        name: 'Themselves',
+        relationship: 'brother',
+        linked: true,
+        status: 'invalid',
+        reason: 'a person cannot be their own relative',
+      });
+      expect(calls.filter((c) => c.fn === 'linkRelationship')).toHaveLength(0);
+    });
+
+    it('should refuse a link to an id with no people row, on the SAME rule as the target', async () => {
+      // The synthetic self/"You" id is how an invisible row got written in the first place; a link's
+      // far end has to clear the same bar as its near end.
+      const { repo, calls } = makeRepo({}, { missingPeople: ['ghost'] });
+
+      const result = await addRelationships(
+        { id: 'p1', relationships: [{ name: 'Nobody', relationship: 'son', relatedPersonId: 'ghost' }] },
+        repo,
+      );
+
+      const outcome = result.ok ? result.relationships[0] : undefined;
+      expect(outcome?.status).toBe('invalid');
+      expect(outcome?.reason).toBe('no person found with id "ghost"');
+      expect(calls.filter((c) => c.fn === 'linkRelationship')).toHaveLength(0);
+    });
+
+    it('should surface a repository refusal rather than reporting the link applied', async () => {
+      // linkRelationship refuses on a bar the bridge does NOT check: either person must have a
+      // stored NAME, not merely a row. The picker can offer a nameless person (they match on a phone
+      // number), so this is reachable — and a silent 'applied' here is the invisible-write bug again.
+      const { repo } = makeRepo({});
+      repo.linkRelationship = async () => 'refused';
+
+      const result = await addRelationships(
+        { id: 'p1', relationships: [{ name: 'Jamie', relationship: 'wife', relatedPersonId: 'p2' }] },
+        repo,
+      );
+
+      expect(result.ok ? result.relationships[0] : undefined).toEqual({
+        name: 'Jamie', relationship: 'wife', linked: true, status: 'invalid', reason: 'the link was refused',
+      });
+    });
+
+    it('should ignore a birthday on a linked item — the relative has a card of their own', async () => {
+      const { repo, calls } = makeRepo({});
+
+      await addRelationships(
+        {
+          id: 'p1',
+          relationships: [
+            { name: 'Jamie', relationship: 'wife', relatedPersonId: 'p2', birthday: { month: 6, day: 2 } },
+          ],
+        },
+        repo,
+      );
+
+      expect(calls.find((c) => c.fn === 'linkRelationship')?.args).toEqual(['p1', 'p2', 'wife']);
+      expect(calls.filter((c) => c.fn === 'setBirthday')).toHaveLength(0);
+    });
+
+    it('should still require a name and a relationship on a linked item', async () => {
+      const { repo, calls } = makeRepo({});
+
+      const result = await addRelationships(
+        { id: 'p1', relationships: [{ name: 'Jamie', relationship: '  ', relatedPersonId: 'p2' }] },
+        repo,
+      );
+
+      expect(result.ok ? result.relationships[0].status : undefined).toBe('invalid');
+      expect(calls.filter((c) => c.fn === 'linkRelationship')).toHaveLength(0);
+    });
+
+    it('should mix linked and free-text items in ONE payload', async () => {
+      const { repo, calls } = makeRepo({});
+
+      const result = await addRelationships(
+        {
+          id: 'p1',
+          relationships: [
+            { name: 'Jamie', relationship: 'wife', relatedPersonId: 'p2' },
+            { name: 'Rufus', relationship: 'son' },
+          ],
+        },
+        repo,
+      );
+
+      const outcomes = result.ok ? result.relationships : [];
+      expect(outcomes.map((r) => [r.status, Boolean(r.linked)])).toEqual([
+        ['applied', true],
+        ['applied', false],
+      ]);
+      expect(calls.filter((c) => c.fn === 'linkRelationship')).toHaveLength(1);
+      expect(calls.filter((c) => c.fn === 'addRelationship')).toHaveLength(1);
+    });
   });
 });

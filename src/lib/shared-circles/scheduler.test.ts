@@ -20,7 +20,11 @@ jest.mock('@/lib/shared-circles/sync', () => ({
   pullAndApply: (...args: unknown[]) => mockPullAndApply(...args),
 }));
 
-import { pullSharedCircles } from './scheduler';
+import {
+  pullSharedCircles,
+  SHARED_CIRCLE_POLL_INTERVAL_MS,
+  startSharedCirclePolling,
+} from './scheduler';
 
 describe('pullSharedCircles', () => {
   beforeEach(() => {
@@ -57,5 +61,47 @@ describe('pullSharedCircles', () => {
     const applied = await pullSharedCircles();
 
     expect(applied).toBe(0);
+  });
+});
+
+describe('startSharedCirclePolling (re-pull while the app stays open)', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  it('should re-invoke the pull on each interval so a peer’s contribution lands without a foreground cycle', () => {
+    // Regression: the pull was only called from the foreground battery (mount +
+    // background→active) and from the shared-circle drawer. On desktop the
+    // window stays focused for hours, so that transition never fires and a
+    // contact a peer added never reached the board. The interval closes that gap.
+    const poll = jest.fn().mockResolvedValue(0);
+
+    const stop = startSharedCirclePolling(SHARED_CIRCLE_POLL_INTERVAL_MS, poll);
+    expect(poll).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(SHARED_CIRCLE_POLL_INTERVAL_MS);
+    expect(poll).toHaveBeenCalledTimes(1);
+
+    jest.advanceTimersByTime(SHARED_CIRCLE_POLL_INTERVAL_MS * 2);
+    expect(poll).toHaveBeenCalledTimes(3);
+
+    stop();
+  });
+
+  it('should stop polling once the returned cleanup runs', () => {
+    const poll = jest.fn().mockResolvedValue(0);
+
+    const stop = startSharedCirclePolling(SHARED_CIRCLE_POLL_INTERVAL_MS, poll);
+    jest.advanceTimersByTime(SHARED_CIRCLE_POLL_INTERVAL_MS);
+    expect(poll).toHaveBeenCalledTimes(1);
+
+    stop();
+    jest.advanceTimersByTime(SHARED_CIRCLE_POLL_INTERVAL_MS * 5);
+    expect(poll).toHaveBeenCalledTimes(1);
   });
 });

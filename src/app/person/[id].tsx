@@ -268,6 +268,10 @@ export default function PersonDetail() {
   // The "Waiting on…" badge hinges on a CONFIRMED send (`sent`), not on preview:
   // a link that was previewed (token minted, poll watching) but never sent must
   // not read as pending. Answered rows (`status: 'received'`) still clear it.
+  // Only `pending` rows show in "Waiting on…". The poll's age-out sweep flips a
+  // timed-out request to `expired` (status, not time) and bumps the reactive
+  // store, so an expired link drops out of this badge on the next render — the
+  // same status-driven exclusion that already hides `received`/`dead` rows.
   const pendingRequests = useInfoRequestsForPerson(id).filter(
     (r) => r.status === 'pending' && r.sent,
   );

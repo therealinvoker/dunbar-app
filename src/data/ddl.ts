@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS people (
   created_at INTEGER NOT NULL,
   entered_new_at INTEGER,
   info_updated_at INTEGER,
+  info_request_answered_at INTEGER,
   linkedin_url TEXT,
   added_lat REAL,
   added_lng REAL,
@@ -195,7 +196,8 @@ CREATE TABLE IF NOT EXISTS info_requests (
   sent_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   received_at INTEGER,
-  answer_json TEXT
+  answer_json TEXT,
+  checked_at INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS info_requests_person_idx ON info_requests (person_id);

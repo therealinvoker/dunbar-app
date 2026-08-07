@@ -162,17 +162,26 @@ jest.mock('@/data/circles', () => {
 // A stable router push mock so navigation targets (e.g. the Share-circle route)
 // can be asserted across a render. Reset between tests.
 const mockRouterPush = jest.fn();
+// Stable `setParams` mock so the `?focus=new` deep-link handler can be asserted
+// across re-renders (the loop-regression test). Reset between tests.
+const mockRouterSetParams = jest.fn();
+// Mutable route params so a test can drive the `?focus=new` deep link. Default
+// empty ⇒ no focus param, matching the normal-use assertions. Reset between tests.
+let mockSearchParams: Record<string, string | undefined> = {};
 jest.mock('expo-router', () => {
   const React = require('react');
   return {
+    // A FRESH router object per call, mirroring expo-router web, where
+    // `useRouter()` hands back a new identity after a `setParams` navigation.
+    // That identity churn is exactly what made the `?focus=new` effect re-fire.
     useRouter: () => ({
       push: mockRouterPush,
       navigate: jest.fn(),
       back: jest.fn(),
       replace: jest.fn(),
-      setParams: jest.fn(),
+      setParams: mockRouterSetParams,
     }),
-    useLocalSearchParams: () => ({}),
+    useLocalSearchParams: () => mockSearchParams,
     useFocusEffect: (cb: () => void | (() => void)) => {
       React.useEffect(() => cb(), [cb]);
     },
@@ -342,6 +351,53 @@ function render(): TestRenderer.ReactTestRenderer {
   });
   return tree;
 }
+
+// Reset the deep-link mocks after EVERY test so a `?focus=new` set by the
+// loop-regression test below never leaks into another test's render (the default
+// is no focus param, which the normal-use assertions rely on).
+afterEach(() => {
+  mockSearchParams = {};
+  mockRouterSetParams.mockClear();
+});
+
+describe('Circles ?focus=new deep link', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+  });
+
+  // Regression: the `?focus=new` handler must animate to intake + clear the param
+  // AT MOST ONCE. `router.setParams({ focus: undefined })` does NOT drop the param
+  // on web (undefined is serialized away), so `focus` stays `'new'`; with `router`
+  // in the effect deps and `useRouter()` handing back a fresh identity after that
+  // setParams navigation, the effect used to re-fire on every commit — a tight
+  // `history.replaceState` + full-board re-render loop that pegged the renderer and
+  // leaked history state. A re-render (fresh router identity, focus still 'new')
+  // must NOT re-invoke the handler.
+  it('handles a persisted focus=new param only once across re-renders', () => {
+    mockSearchParams = { focus: 'new' };
+    mockPeople = [
+      makePerson('n1', 'New Person', 'new'),
+      makePerson('p1', 'Ada Lovelace', 'inner'),
+    ];
+
+    const tree = render();
+    expect(mockRouterSetParams).toHaveBeenCalledTimes(1);
+
+    // Force a re-render with `focus` STILL 'new' (setParams didn't clear it) and a
+    // fresh `useRouter()` identity — the exact condition that drove the loop.
+    act(() => {
+      tree.update(
+        <SafeAreaProvider initialMetrics={metrics}>
+          <Circles />
+        </SafeAreaProvider>,
+      );
+    });
+    expect(mockRouterSetParams).toHaveBeenCalledTimes(1);
+
+    act(() => tree.unmount());
+  });
+});
 
 // The screen renders via react-test-renderer (no RTL), so match on the rendered
 // props like the other screen tests. People search moved to the GLOBAL top-right

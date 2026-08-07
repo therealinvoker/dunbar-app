@@ -14,6 +14,18 @@
  *  - OWNERSHIP is enforced: only a contribution's own author may mutate it. An
  *    op is rejected unless the signer (verified pubkey) matches BOTH the op's
  *    `contributorId` AND the participant prefix of the contribution id.
+ *  - MEMBERSHIP IS PULLED, NOT FROZEN AT JOIN (see {@link refreshRoster}). The
+ *    local `shared_circle_members` roster is what an op's signature is checked
+ *    against, so a member this device has never heard of can contribute nothing
+ *    it will accept. Only the JOIN path used to write that roster — the inviter
+ *    learned the invitee's key never — so pooled circles grew one-way: the
+ *    joiner saw the owner's contacts, the owner never saw theirs. Every pull now
+ *    re-reads the roster from the relay first.
+ *  - REJECTIONS ARE CLASSIFIED (see {@link isTransientRejection}). A bad
+ *    signature or a mismatched owner is PERMANENT — skip it and move the cursor
+ *    past it, so a hostile op can never stall the log. `unknown-member` against
+ *    a roster we could NOT refresh is TRANSIENT — hold the cursor so the op is
+ *    retried once the roster is current, rather than losing it forever.
  *
  * This is a SEPARATE data path — it never touches `db-merge.ts` /
  * `sync-devices.ts`.
@@ -27,6 +39,7 @@ import {
   setOpCursor,
   sharedContributionRowId,
   upsertSharedCircleContribution,
+  upsertSharedCircleMember,
 } from '@/data/shared-circles';
 import {
   decryptPayload,
@@ -38,6 +51,7 @@ import {
 } from '@/lib/shared-circles/crypto';
 import {
   canonicalOp,
+  getMembers,
   getOps,
   postOps,
   type OpPayload,
@@ -273,6 +287,172 @@ export async function applyDecodedOp(
   return true;
 }
 
+// --- Membership roster -----------------------------------------------------
+
+/** A roster row reduced to the fields the relay and the local table both carry. */
+export type RosterMemberFields = {
+  participantId: string;
+  publicKey: string;
+  displayName: string;
+  role: 'owner' | 'member';
+  status: 'invited' | 'active' | 'revoked';
+  joinedAt: number;
+};
+
+/** What {@link diffRoster} decided to write, and who was brand new. */
+export type RosterDiff = {
+  /** Rows to upsert — new participants, plus known ones whose fields actually drifted. */
+  writes: RosterMemberFields[];
+  /** Participant ids the relay knows and this device had NEVER seen. */
+  discovered: string[];
+};
+
+/**
+ * PURE: reconcile the relay's roster against this device's, returning the
+ * MINIMAL set of upserts plus the ids that are new here.
+ *
+ * WRITING ONLY REAL CHANGES IS LOAD-BEARING, not tidiness. `shared_circle_members`
+ * is a SYNCED table, so every write to it fires the native change listener and
+ * advances the user-data counter that gates the paired call-home's cheap
+ * `/sync-digest.json` probe. Re-asserting the same roster on every poll would
+ * dirty that gate on a cadence and put the ~17MB snapshot pull back on a
+ * treadmill — the exact regression the op-cursor split (`shared_circle_op_cursors`)
+ * was made to kill. Hence also the care with `joinedAt`: the relay may omit it,
+ * and defaulting an absent value to `now` would differ on every single refresh
+ * and write forever, so an absent value keeps whatever this device already had.
+ *
+ * A member present LOCALLY but absent from the relay roster is left alone, never
+ * deleted: the revoke path (`revokeCircleMember`) owns that teardown explicitly,
+ * and a stale extra row is harmless — the relay has already deleted that
+ * contributor's ops, so there is nothing left for it to admit.
+ */
+export function diffRoster(
+  local: readonly RosterMemberFields[],
+  remote: readonly RelayMember[],
+  now: number,
+): RosterDiff {
+  const byId = new Map(local.map((m) => [m.participantId, m]));
+  const writes: RosterMemberFields[] = [];
+  const discovered: string[] = [];
+  for (const member of remote) {
+    if (!member.participantId || !member.publicKey) continue;
+    const existing = byId.get(member.participantId);
+    const next: RosterMemberFields = {
+      participantId: member.participantId,
+      publicKey: member.publicKey,
+      displayName: member.displayName ?? existing?.displayName ?? '',
+      role: member.role === 'owner' ? 'owner' : 'member',
+      // `GET /members` serves ACTIVE members only (BACKEND.md §2g), so anything
+      // in this list is active by construction.
+      status: 'active',
+      joinedAt: member.joinedAt ?? existing?.joinedAt ?? now,
+    };
+    if (!existing) {
+      discovered.push(member.participantId);
+      writes.push(next);
+      continue;
+    }
+    const drifted =
+      existing.publicKey !== next.publicKey ||
+      existing.displayName !== next.displayName ||
+      existing.role !== next.role ||
+      existing.status !== next.status ||
+      existing.joinedAt !== next.joinedAt;
+    if (drifted) writes.push(next);
+  }
+  return { writes, discovered };
+}
+
+/** The roster a pull will verify against, plus how much it can be trusted. */
+export type RosterRefresh = {
+  /** The relay's roster when we got one, else this device's last-known rows. */
+  members: RelayMember[];
+  /**
+   * True only when `members` came from a SUCCESSFUL relay read that includes
+   * THIS device. Only then is "the contributor is not a member" authoritative
+   * enough to permanently skip their op; otherwise the miss is treated as a
+   * stale-roster problem and the op is deferred.
+   */
+  authoritative: boolean;
+  /** Participant ids the relay knows that this device had never seen. */
+  discovered: string[];
+};
+
+/**
+ * Re-read the circle's roster from the relay and fold it into the local table,
+ * so ops signed by a member who joined AFTER this device did can be verified.
+ *
+ * WHY EVERY PULL, rather than lazily on a membership miss: a lazy refresh only
+ * fires once an unknown member has already CONTRIBUTED something, so a peer who
+ * joins and contributes nothing yet stays invisible in the members list
+ * indefinitely — and the roster is what the shared-circle drawer renders. Doing
+ * it unconditionally costs one small signed GET per circle per throttle window
+ * (the same order as the `/ops` GET already issued right after it, and gated by
+ * the same {@link SHARED_CIRCLE_PULL_THROTTLE_MS}), which buys a roster that is
+ * never more than one window stale for BOTH purposes. The DB cost is zero in
+ * steady state because {@link diffRoster} writes only genuine changes.
+ *
+ * Never throws: a failed read degrades to the local roster with
+ * `authoritative: false`, which makes the caller DEFER unresolvable ops instead
+ * of dropping them.
+ */
+export async function refreshRoster(
+  sharedCircleId: string,
+  signer: RequestSigner,
+  now: number = Date.now(),
+): Promise<RosterRefresh> {
+  const local: RosterMemberFields[] = (await listSharedCircleMembers(sharedCircleId)).map((m) => ({
+    participantId: m.participantId,
+    publicKey: m.publicKey,
+    displayName: m.displayName,
+    role: m.role,
+    status: m.status,
+    joinedAt: m.joinedAt,
+  }));
+  const remote = await getMembers(sharedCircleId, signer);
+  if (!remote || remote.length === 0) {
+    return { members: local, authoritative: false, discovered: [] };
+  }
+  // A roster this device is NOT in contradicts the fact that the relay just
+  // authenticated our signed read (every member endpoint requires
+  // `status = 'active'`). Something is wrong upstream, so refuse to treat it as
+  // authoritative — otherwise one bad response would permanently skip every op
+  // in the log. Degrading to the local roster loses nothing: the ops are simply
+  // retried on the next pull.
+  if (!remote.some((m) => m.participantId === signer.participantId)) {
+    return { members: local, authoritative: false, discovered: [] };
+  }
+  const { writes, discovered } = diffRoster(local, remote, now);
+  for (const row of writes) {
+    await upsertSharedCircleMember({ sharedCircleId, ...row });
+  }
+  return { members: remote, authoritative: true, discovered };
+}
+
+/**
+ * PURE: whether a rejected op should be RETRIED later (hold the cursor) rather
+ * than skipped for good (advance past it).
+ *
+ * Only `unknown-member` is ever transient, and only while the roster is not
+ * authoritative. Everything else — a forged signature, an op claiming to mutate
+ * another member's contribution, a payload that won't decrypt — is a property of
+ * the op itself and can never become valid, so it must keep advancing the cursor
+ * or one hostile append would freeze the circle for everyone.
+ *
+ * The `authoritative` qualifier is what BOUNDS the hold. Given a roster we
+ * successfully read from the relay (and that contains us), "this contributor is
+ * not a member" is the relay's own final answer — an ejected member, or a forged
+ * `contributorId` — so the op is permanently unresolvable and we move past it.
+ * The cursor therefore only ever pauses while the relay is unreachable, and the
+ * first successful roster read resolves every held op one way or the other. That
+ * is a strictly better bound than a retry counter or an age cutoff, both of which
+ * would keep re-fetching an op that is already known-dead, and would eventually
+ * discard one that was merely waiting on a roster.
+ */
+export function isTransientRejection(reason: OpRejectionReason, authoritative: boolean): boolean {
+  return reason === 'unknown-member' && !authoritative;
+}
+
 /** PURE: whether a foreground pull is due for a circle (mirrors info-request throttle). */
 export function shouldPull(
   lastPull: number | undefined,
@@ -315,14 +495,15 @@ export async function publishContributionChange(
 }
 
 /**
- * Throttled, best-effort foreground pull for a single circle: fetch ops after
- * the local `opCursor`, verify each signature against the member pubkeys,
- * decrypt with the circle key, apply under LWW, and advance the cursor to the
- * relay's `latest`. Silently no-ops when the circle/identity/keys are missing.
- * NEVER throws — like `pullInfoRequestAnswers`.
+ * Throttled, best-effort foreground pull for a single circle: refresh the member
+ * roster, fetch ops after the local `opCursor`, verify each signature against
+ * the member pubkeys, decrypt with the circle key, apply under LWW, and advance
+ * the cursor as far as is safe. Silently no-ops when the circle/identity/keys
+ * are missing. NEVER throws — like `pullInfoRequestAnswers`.
  *
  * Returns the number of ops applied (0 when nothing was due/available), so a
- * caller/test can assert progress.
+ * caller/test can assert progress. A replay (see the backfill rewind below)
+ * legitimately reports 0: every op loses its own LWW comparison.
  */
 export async function pullAndApply(sharedCircleId: string): Promise<number> {
   if (inFlight.has(sharedCircleId)) return 0;
@@ -347,40 +528,82 @@ export async function pullAndApply(sharedCircleId: string): Promise<number> {
       return 0;
     }
 
-    const since = await getOpCursor(sharedCircleId);
-    // The relay client builds the exact read-ops parts (with a fresh timestamp)
-    // and signs them via this injected signer, keeping all canonicalization in
+    // The relay client builds the exact read parts (with a fresh timestamp) and
+    // signs them via this injected signer, keeping all canonicalization in
     // relay-client.ts.
     const signer: RequestSigner = {
       participantId: identity.participantId,
       sign: (message) => signMessage(message, identity.secretKey),
     };
+
+    // ROSTER FIRST, ops second. An op is only admitted if its signer is in the
+    // roster, so pulling ops against a stale roster is what silently dropped a
+    // late-joining member's every contribution. Sequential (not parallel with
+    // the ops read) precisely so the backfill below can rewind the cursor BEFORE
+    // we choose a `since` — on a reset pass a parallel ops read would have to be
+    // thrown away and re-issued.
+    const roster = await refreshRoster(sharedCircleId, signer, Date.now());
+
+    // BACKFILL: meeting a member for the first time means this device may have
+    // already pulled — and silently rejected as `unknown-member` — everything
+    // they ever contributed, with the cursor advanced past it. Rewind to 0 so
+    // their history is re-fetched. Safe to replay: ops are idempotent under LWW
+    // (an identical `updatedAt` loses to the existing row, so a replay writes
+    // nothing and reports 0 applied) and tombstones are ordinary ops, so a
+    // withdrawn contact stays withdrawn. Self-limiting — the member is upserted
+    // by the refresh above, so the next pass discovers nobody and never rewinds
+    // again. This is what repairs a circle that has been running with the
+    // one-way bug, with no marker to maintain and no user action.
+    if (roster.discovered.length > 0) await setOpCursor(sharedCircleId, 0);
+
+    const since = await getOpCursor(sharedCircleId);
     const pulled = await getOps(sharedCircleId, since, signer);
     if (!pulled) return 0;
 
-    const members = await listSharedCircleMembers(sharedCircleId);
-    const relayMembers: RelayMember[] = members.map((m) => ({
-      participantId: m.participantId,
-      publicKey: m.publicKey,
-      displayName: m.displayName,
-      role: m.role,
-      status: m.status,
-      joinedAt: m.joinedAt,
-    }));
-
     let applied = 0;
+    // Seq of the first op we could not resolve YET (a stale-roster
+    // `unknown-member`). The cursor may not pass it, or that op is lost for good.
+    let deferredFrom: number | null = null;
     for (const op of pulled.ops) {
-      const result = verifyAndDecodeOp(sharedCircleId, op, circleKey, relayMembers);
-      // Rejected ops (bad sig, wrong owner, undecryptable) are skipped, not
-      // fatal — a hostile/corrupt op must not stall the log.
-      if (!result.ok) continue;
+      const result = verifyAndDecodeOp(sharedCircleId, op, circleKey, roster.members);
+      if (!result.ok) {
+        // Permanent rejections (bad sig, wrong owner, undecryptable, or an
+        // unknown member confirmed absent by an authoritative roster) are
+        // skipped AND passed over, so a hostile/corrupt op can never stall the
+        // log. A transient one holds the cursor instead — see
+        // `isTransientRejection`.
+        if (isTransientRejection(result.reason, roster.authoritative) && deferredFrom === null) {
+          deferredFrom = op.seq;
+        }
+        continue;
+      }
+      // Ops AFTER a deferred one are still applied — they are independent, and
+      // LWW orders contributions by `updatedAt`, not by seq. They will simply be
+      // re-fetched (and re-applied as no-ops) until the held op resolves.
       if (await applyDecodedOp(sharedCircleId, result.decoded)) applied += 1;
     }
 
-    // Advance the op cursor to the relay's high-water mark so the next pull only
-    // fetches new ops. Done even when every op was skipped, since those seqs are
-    // permanently rejected and re-fetching them wastes work.
-    if (pulled.latest > since) await setOpCursor(sharedCircleId, pulled.latest);
+    // Advance the op cursor so the next pull only fetches new ops. Normally that
+    // is the relay's high-water mark, even when every op was SKIPPED (those seqs
+    // are permanently rejected and re-fetching them wastes work).
+    //
+    // BUT `GET /ops` is PAGED (the relay caps a response at 500 ops), so on a
+    // backlog bigger than one page the last op we received sits BELOW `latest`.
+    // Jumping the cursor to `latest` there would skip every op in the gap
+    // FOREVER — a peer's contributions silently missing from the pool with no
+    // error anywhere. Cap the advance at the highest seq actually received (ops
+    // arrive `ORDER BY seq ASC`) so the next pull resumes exactly where this one
+    // stopped. An empty page still advances to `latest`: there is no gap to
+    // resume into (e.g. a revoked member's ops were deleted server-side). This
+    // is also what lets the backfill rewind above drain a long history safely:
+    // one page per pull, never skipping the tail.
+    const lastSeq = pulled.ops.length > 0 ? pulled.ops[pulled.ops.length - 1].seq : 0;
+    let nextCursor = pulled.ops.length > 0 ? Math.min(lastSeq, pulled.latest) : pulled.latest;
+    // …and never past an op we still owe a retry. When the very first op of the
+    // page is the deferred one this lands back on `since`, so nothing is written
+    // and the cursor genuinely stays put.
+    if (deferredFrom !== null) nextCursor = Math.min(nextCursor, deferredFrom - 1);
+    if (nextCursor > since) await setOpCursor(sharedCircleId, nextCursor);
     // A pull that actually WROTE a contribution changed local state the same way
     // a local contribute/withdraw does — so bump the store version to invalidate
     // the version-reactive derived views (useSharedCircleRosters +

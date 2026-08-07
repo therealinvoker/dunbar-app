@@ -25,6 +25,7 @@ import {
   addRelationships,
   deleteRelationship,
   getRelationships,
+  linkedRelationshipExists,
   linkedRelationshipId,
   linkRelationship,
   normalizeRelationshipName,
@@ -208,6 +209,19 @@ describe('addRelationship / getRelationships', () => {
     expect(blankRel).toBeNull();
     expect(rows).toHaveLength(0);
   });
+
+  it('should refuse a person that does not exist, never writing an orphan row', async () => {
+    // 'you' is the synthetic self/"You" card's reserved id — a display id with no `people` row behind
+    // it. A relationship is only ever read back through its owner's card, so a row anchored here is
+    // written, reported as a success, and invisible forever.
+    const synthetic = await addRelationship('you', { name: 'Ellie', relationship: 'daughter' });
+    const missing = await addRelationship('ghost', { name: 'Nina', relationship: 'wife' });
+    const all = mockDrizzle!.select().from(schema.relationships).all();
+
+    expect(synthetic).toBeNull();
+    expect(missing).toBeNull();
+    expect(all).toHaveLength(0);
+  });
 });
 
 describe('addRelationships (bulk)', () => {
@@ -292,6 +306,28 @@ describe('linkRelationship (forward + reverse)', () => {
     expect(self).toBeNull();
     expect(missing).toBeNull();
     expect(rows).toHaveLength(0);
+  });
+
+  // linkRelationship returns a row whether or not it wrote one, so a caller that must report
+  // "added" vs "already linked" — the desktop write bridge, whose per-item outcome drives the
+  // reviewer's toast — asks this first.
+  it('should report whether a pair is already linked', async () => {
+    expect(linkedRelationshipExists('p1', 'p2', 'Parent')).toBe(false);
+
+    await linkRelationship('p1', 'p2', 'Parent');
+
+    expect(linkedRelationshipExists('p1', 'p2', 'Parent')).toBe(true);
+    // Keyed on the relationship, exactly as the written id is.
+    expect(linkedRelationshipExists('p1', 'p2', 'Sibling')).toBe(false);
+    // And keyed on the DIRECTION: the reverse row is its own pair.
+    expect(linkedRelationshipExists('p2', 'p1', 'Parent')).toBe(false);
+    expect(linkedRelationshipExists('p2', 'p1', 'Child')).toBe(true);
+  });
+
+  it('should answer false for the inputs linkRelationship itself refuses', () => {
+    expect(linkedRelationshipExists('p1', 'p1', 'Sibling')).toBe(false);
+    expect(linkedRelationshipExists('p1', 'p2', '   ')).toBe(false);
+    expect(linkedRelationshipExists('', 'p2', 'Parent')).toBe(false);
   });
 });
 

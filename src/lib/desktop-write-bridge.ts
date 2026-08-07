@@ -73,11 +73,20 @@ export type PersonFieldState = {
   birthday?: BirthdayValue | null;
 };
 
-/** A family member as accepted over the relationships bridge. */
+/**
+ * A family member as accepted over the relationships bridge.
+ *
+ * `relatedPersonId` is what turns a free-text row into a LINK. Without it the item is written as it
+ * always was: a name and a label on the target's card and nothing else. With it, the write goes
+ * through `repo.linkRelationship`, which also puts the inverse relationship on the linked person's
+ * own card — so linking someone's wife puts them on her card as her husband. `birthday` is ignored
+ * for a linked item: a linked relative HAS a card, and their birthday belongs on it.
+ */
 export type RelationshipBridgeItem = {
   name: string;
   relationship: string;
   birthday?: BirthdayInput;
+  relatedPersonId?: string;
 };
 
 export type AddRelationshipsInput = {
@@ -110,6 +119,18 @@ export type WriteRepo = {
     id: string,
     input: { name: string; relationship: string; birthday?: BirthdayValue | null; source?: string },
   ) => Promise<boolean>;
+  /**
+   * LINK an existing person as a family member, writing the reciprocal pair (the forward row on
+   * `personId`'s card carrying `relatedPersonId`, and the inverse relationship on the linked person's
+   * card). Idempotent. Resolves `'applied'` when a new link was written, `'skipped'` when the
+   * identical link was already on file, and `'refused'` when the repository declined it — a
+   * self-link, a blank label, or a person id with nothing behind it.
+   */
+  linkRelationship: (
+    personId: string,
+    relatedPersonId: string,
+    relationship: string,
+  ) => Promise<'applied' | 'skipped' | 'refused'>;
   /**
    * UNION a set of tags onto a person (add-only, deduped case-insensitively). Resolves the
    * number of tags NEWLY added (0 when every provided tag was already present). The repository
@@ -155,6 +176,8 @@ export type RelationshipOutcome = {
   /** applied = added; skipped = an identical (name, relationship) already present; invalid = bad input. */
   status: 'applied' | 'skipped' | 'invalid';
   reason?: string;
+  /** True when this row was written as a LINK (reciprocal pair), not as free text. */
+  linked?: boolean;
 };
 
 export type AddRelationshipsResult = {
@@ -381,11 +404,52 @@ export async function updateFriend(
 }
 
 /**
+ * One LINKED relationship item: both ends must be real, distinct people, and then the repository
+ * writes the reciprocal pair. Split out so {@link addRelationships} keeps one statement per item.
+ */
+async function linkOne(
+  id: string,
+  relatedPersonId: string,
+  name: string,
+  relationship: string,
+  repo: WriteRepo,
+): Promise<RelationshipOutcome> {
+  const outcome = { name, relationship, linked: true } as const;
+  if (relatedPersonId === id) {
+    return { ...outcome, status: 'invalid', reason: 'a person cannot be their own relative' };
+  }
+  const related = await repo.getPerson(relatedPersonId);
+  if (!related) {
+    return { ...outcome, status: 'invalid', reason: `no person found with id "${relatedPersonId}"` };
+  }
+  const result = await repo.linkRelationship(id, relatedPersonId, relationship);
+  if (result === 'refused') {
+    return { ...outcome, status: 'invalid', reason: 'the link was refused' };
+  }
+  return result === 'applied'
+    ? { ...outcome, status: 'applied' }
+    : { ...outcome, status: 'skipped', reason: 'already linked' };
+}
+
+/**
  * Add family/relationship rows to an existing friend, FILL-EMPTY-ONLY: each item is added only
  * when an identical (name, relationship) isn't already present — never duplicated. The repository
  * (`repo.addRelationship`) owns the normalization + dedupe and reports whether the row was newly
  * added, so the bridge simply maps that to an applied/skipped outcome. Blank name/relationship
  * items are reported `invalid`. Always RESOLVES (never rejects) so the host reads a clean value.
+ *
+ * The TARGET PERSON MUST EXIST, exactly as in {@link updateFriend}. Relationships are only ever
+ * read back through their owner's card, so a row anchored to an id with no `people` row is written
+ * and then invisible forever — the caller gets `ok:true` and the user gets a success toast for
+ * data they have silently lost. A synthetic self/"You" id (a display id with no row behind it) is
+ * the way that actually happened, so this fails LOUDLY instead: the host reports the write as
+ * failed and can tell the user why.
+ *
+ * An item carrying `relatedPersonId` is a LINK rather than a free-text row: it goes through
+ * {@link linkOne} → `repo.linkRelationship`, which writes the reciprocal pair. The same "the target
+ * must exist" rule applies to BOTH ends — a link to an id with no `people` row would put an
+ * invisible row on a card that isn't there — and a self-link is refused for the same reason the
+ * repository refuses it: nobody is their own relative.
  */
 export async function addRelationships(
   input: AddRelationshipsInput,
@@ -396,6 +460,8 @@ export async function addRelationships(
   if (!Array.isArray(input.relationships)) {
     return { ok: false, error: 'relationships must be an array' };
   }
+  const target = await repo.getPerson(id);
+  if (!target) return { ok: false, error: `no person found with id "${id}"` };
 
   const relationships: RelationshipOutcome[] = [];
   for (const item of input.relationships) {
@@ -408,6 +474,11 @@ export async function addRelationships(
         status: 'invalid',
         reason: 'name and relationship are required',
       });
+      continue;
+    }
+    const relatedPersonId = clean(item?.relatedPersonId);
+    if (relatedPersonId) {
+      relationships.push(await linkOne(id, relatedPersonId, name, relationship, repo));
       continue;
     }
     // A birthday is optional; an out-of-range one is dropped (the row is still added without it)

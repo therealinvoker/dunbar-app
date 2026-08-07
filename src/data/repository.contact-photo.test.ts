@@ -103,12 +103,18 @@ function seedPerson(
 }
 
 /** Read a person's photo + stamp columns back out. */
-function readPerson(id: string): { photoUri: string | null; photoThumb: string | null; infoUpdatedAt: number | null } {
+function readPerson(id: string): {
+  photoUri: string | null;
+  photoThumb: string | null;
+  infoUpdatedAt: number | null;
+  infoRequestAnsweredAt: number | null;
+} {
   const row = mockDrizzle!
     .select({
       photoUri: schema.people.photoUri,
       photoThumb: schema.people.photoThumb,
       infoUpdatedAt: schema.people.infoUpdatedAt,
+      infoRequestAnsweredAt: schema.people.infoRequestAnsweredAt,
     })
     .from(schema.people)
     .where(eq(schema.people.id, id))
@@ -141,6 +147,9 @@ describe('applyContactPhotoUpdate (Capability A — photo change → friend upda
     expect(person.photoUri).toBe(PHOTO_A);
     expect(person.infoUpdatedAt).toBeGreaterThanOrEqual(floor);
     expect(isRecentlyUpdated(person.infoUpdatedAt, Date.now())).toBe(true);
+    // Avatar poll is NOT a request completion → must never populate the desktop
+    // "Recently updated" source stamp.
+    expect(person.infoRequestAnsweredAt).toBeNull();
   });
 
   it('should replace an existing photo when the contact poster changes', async () => {
@@ -199,6 +208,8 @@ describe('applyInfoAnswerToPerson photo (Capability B — shared vCard avatar, f
     expect(person.photoUri).toBe(PHOTO_A);
     expect(person.infoUpdatedAt).toBeGreaterThanOrEqual(floor);
     expect(isRecentlyUpdated(person.infoUpdatedAt, Date.now())).toBe(true);
+    // A tokenless shared vCard is NOT a request completion → no request-answer stamp.
+    expect(person.infoRequestAnsweredAt).toBeNull();
   });
 
   it('should NOT clobber an existing photo — a photo-only shared card for someone who has one is a no-op', async () => {

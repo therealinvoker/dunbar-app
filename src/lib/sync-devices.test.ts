@@ -334,6 +334,7 @@ describe('restore-vs-tombstone across the sync wire', () => {
       createdAt: NOW - 30 * DAY,
       enteredNewAt: null,
       infoUpdatedAt: null,
+      infoRequestAnsweredAt: null,
       addedLat: null,
       addedLng: null,
       demotedLastContactAt: null,

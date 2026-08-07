@@ -804,10 +804,27 @@ export default function Circles() {
   // once it has ≥1 member, and a caller that just created a contact races the
   // reactive count update — then animate once and clear the param so a later
   // manual swipe away isn't yanked back.
+  //
+  // Handle each focus request EXACTLY ONCE (guarded by a ref) rather than relying
+  // on `router.setParams({ focus: undefined })` to drop the param: on web that
+  // clear is unreliable (an `undefined` value is serialized away, so `?focus=new`
+  // survives), which left `focus` permanently truthy. With `router` in the deps —
+  // and `useRouter()` handing back a fresh identity after the `setParams`
+  // navigation — the effect then re-fired on every commit, each one a
+  // `history.replaceState` + full-board re-render, pegging the renderer and
+  // leaking history state. The ref makes the animate+clear fire once per distinct
+  // focus request and reset when focus moves off intake, so a later `?focus=new`
+  // still works.
+  const focusHandledRef = useRef(false);
   useEffect(() => {
-    if (focus !== INTAKE_CIRCLE_KEY) return;
+    if (focus !== INTAKE_CIRCLE_KEY) {
+      focusHandledRef.current = false;
+      return;
+    }
+    if (focusHandledRef.current) return;
     const idx = ORDER.indexOf(INTAKE_CIRCLE_KEY);
     if (idx < 0) return;
+    focusHandledRef.current = true;
     animateToPage(idx);
     router.setParams({ focus: undefined });
   }, [focus, ORDER, animateToPage, router]);

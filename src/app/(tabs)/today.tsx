@@ -1214,6 +1214,8 @@ const makeStyles = (c: Palette) =>
       // Match the primary CTA: content-width and centered on both platforms.
       alignSelf: 'center',
       width: 'auto',
+      // Breathing room between the explanatory hint and the Assistant CTA.
+      marginTop: Spacing.md,
     },
     dots: {
       flexDirection: 'row',

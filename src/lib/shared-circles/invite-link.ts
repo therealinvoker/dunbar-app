@@ -33,6 +33,7 @@ import {
 } from '@/data/shared-circles';
 import { bumpVersion } from '@/data/store';
 import { SHARED_CIRCLE_RELAY_BASE_URL } from '@/lib/config';
+import { normalizeEmail, normalizePhone } from '@/lib/format';
 import { generateFriendUpdateToken } from '@/lib/info-request';
 import {
   fromBase64,
@@ -119,18 +120,54 @@ export function buildCircleInviteUrl(token: string): string {
 
 /**
  * PURE: the message body used to hand a circle-invite link to a chosen contact
- * over SMS / email / the share sheet. Names the circle so the recipient knows
- * what they're joining, then the join URL on its own line.
+ * over SMS / email / the share sheet. A short invitation to join the shared
+ * circle and contribute contacts, then the join URL on its own line. The circle
+ * name is intentionally omitted from the body (it still names the circle in the
+ * email subject via {@link circleInviteSubject}).
  */
-export function buildCircleInviteMessage(label: string, url: string): string {
-  const circle = label?.trim() || 'circle';
-  return `Join my "${circle}" circle on Dunbar:\n${url}`;
+export function buildCircleInviteMessage(_label: string, url: string): string {
+  return `I've created a group on Dunbar where we can share contacts. Please join and contribute here:\n${url}`;
 }
 
 /** PURE: the email subject line for an emailed circle invite. */
 export function circleInviteSubject(label: string): string {
   const circle = label?.trim() || 'circle';
   return `Join my "${circle}" circle on Dunbar`;
+}
+
+/**
+ * A recognised invite recipient: either a PHONE (to SMS) or an EMAIL (to mail),
+ * carrying the cleaned/normalized value the composer should target.
+ */
+export type DetectedInviteRecipient =
+  | { kind: 'phone'; value: string }
+  | { kind: 'email'; value: string };
+
+/**
+ * PURE: classify a free-typed / autofilled invite recipient as a phone OR an
+ * email so the "+ Invite" flow can pick the SMS vs mail composer, reusing the
+ * app's canonical normalization ({@link normalizeEmail} / {@link normalizePhone}).
+ *
+ *  - Anything containing "@" is treated as an EMAIL attempt and accepted only
+ *    when it's a plausible address (so a typo can't silently fall through to a
+ *    phone send); the normalized (lowercased, unwrapped) address is returned.
+ *  - Otherwise it's treated as a PHONE, accepted only when it carries at least 7
+ *    digits (the same "too short to trust" floor as `phoneKey`); the cleaned
+ *    number (a single leading "+" preserved) is returned.
+ *
+ * Returns `null` for blank input, an invalid email, or a too-short phone, so the
+ * caller can refuse to send rather than open an empty/mis-targeted composer.
+ */
+export function detectInviteRecipient(raw: string): DetectedInviteRecipient | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  if (trimmed.includes('@')) {
+    const email = normalizeEmail(trimmed);
+    return email ? { kind: 'email', value: email } : null;
+  }
+  const phone = normalizePhone(trimmed);
+  if (phone.replace(/\D/g, '').length < 7) return null;
+  return { kind: 'phone', value: phone };
 }
 
 /**

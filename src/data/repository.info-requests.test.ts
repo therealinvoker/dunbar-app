@@ -19,7 +19,7 @@
  */
 
 import { drizzle } from 'drizzle-orm/expo-sqlite';
-import { getTableColumns, getTableName, is } from 'drizzle-orm';
+import { eq, getTableColumns, getTableName, is } from 'drizzle-orm';
 import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { type SqlJsStatic } from 'sql.js';
 
@@ -31,8 +31,12 @@ import {
   applyInfoRequestAnswer,
   applyInfoRequestAnswerByToken,
   createInfoRequest,
+  expireStalePendingInfoRequests,
   listInfoRequests,
+  listInfoRequestsToPoll,
+  markInfoRequestExpired,
   markInfoRequestSent,
+  markInfoRequestsChecked,
 } from './repository';
 
 // Live bindings so the mocked module hands out whichever database the current test built.
@@ -131,6 +135,39 @@ async function seedSentRequest(personId: string, token: string): Promise<string>
   return token;
 }
 
+/** Seed a CONFIRMED-sent pending request with an explicit `expiresAt` (for age-out). */
+async function seedSentRequestExpiring(
+  personId: string,
+  token: string,
+  expiresAt: number,
+): Promise<string> {
+  await createInfoRequest({
+    personId,
+    token,
+    fields: ['email'],
+    medium: 'text',
+    expiresAt,
+    sent: true,
+  });
+  return token;
+}
+
+/** Read a person's info stamps back out (independent request-answer vs generic-update stamps). */
+function readPersonStamps(id: string): {
+  infoUpdatedAt: number | null;
+  infoRequestAnsweredAt: number | null;
+} {
+  const row = mockDrizzle!
+    .select({
+      infoUpdatedAt: schema.people.infoUpdatedAt,
+      infoRequestAnsweredAt: schema.people.infoRequestAnsweredAt,
+    })
+    .from(schema.people)
+    .where(eq(schema.people.id, id))
+    .get();
+  return row as never;
+}
+
 beforeEach(() => {
   mockClient = createSqlJsClient(SQL, null);
   mockClient.execSync(DDL);
@@ -217,5 +254,129 @@ describe('info request pending → received lifecycle', () => {
 
     expect(secondApply).toBe(true);
     expect(pending).toHaveLength(0);
+  });
+});
+
+describe('friend-update REQUEST-completion stamp (desktop "Recently updated" source)', () => {
+  it('should stamp infoRequestAnsweredAt when an answer is applied by row id', async () => {
+    await seedSentRequest('p1', 'tok-by-id-stamp');
+    const [before] = await listInfoRequests({ personId: 'p1' });
+    const floor = Date.now();
+
+    await applyInfoRequestAnswer(before.id, { phone: '+14155550100' });
+
+    const stamps = readPersonStamps('p1');
+    expect(stamps.infoRequestAnsweredAt).toBeGreaterThanOrEqual(floor);
+    // The generic "New and Updated" stamp is still set alongside it.
+    expect(stamps.infoUpdatedAt).toBeGreaterThanOrEqual(floor);
+  });
+
+  it('should stamp infoRequestAnsweredAt when an answer is applied by token', async () => {
+    await seedSentRequest('p1', 'tok-token-stamp');
+    const floor = Date.now();
+
+    await applyInfoRequestAnswerByToken('tok-token-stamp', { email: 'ada@example.com' });
+
+    const stamps = readPersonStamps('p1');
+    expect(stamps.infoRequestAnsweredAt).toBeGreaterThanOrEqual(floor);
+    expect(stamps.infoUpdatedAt).toBeGreaterThanOrEqual(floor);
+  });
+
+  it('should NOT stamp infoRequestAnsweredAt for a token-less (shared vCard) answer, but still stamp info_updated_at', async () => {
+    const floor = Date.now();
+
+    const applied = await applyInfoAnswerToPerson('p1', { email: 'shared@example.com' });
+
+    const stamps = readPersonStamps('p1');
+    expect(applied).toBe(true);
+    // Shared-card update surfaces in "New and Updated" (info_updated_at) but is NOT a request
+    // completion, so it must be excluded from the desktop "Recently updated" section.
+    expect(stamps.infoUpdatedAt).toBeGreaterThanOrEqual(floor);
+    expect(stamps.infoRequestAnsweredAt).toBeNull();
+  });
+});
+
+describe('scale-hardening: local expiry age-out', () => {
+  it('should retire pending rows past expiresAt as expired (and leave live rows pending)', async () => {
+    await seedSentRequestExpiring('p1', 'tok-stale', NOW - 1); // already expired
+    await seedSentRequestExpiring('p1', 'tok-live', NOW + 60_000); // still live
+
+    const retired = await expireStalePendingInfoRequests(NOW);
+    const pending = await listInfoRequests({ status: 'pending' });
+    const expired = await listInfoRequests({ status: 'expired' });
+
+    expect(retired).toBe(1);
+    expect(pending.map((r) => r.token)).toEqual(['tok-live']);
+    expect(expired.map((r) => r.token)).toEqual(['tok-stale']);
+  });
+
+  it('should be a no-op returning 0 when nothing is past expiresAt', async () => {
+    await seedSentRequestExpiring('p1', 'tok-live', NOW + 60_000);
+
+    const retired = await expireStalePendingInfoRequests(NOW);
+    const pending = await listInfoRequests({ status: 'pending' });
+
+    expect(retired).toBe(0);
+    expect(pending.map((r) => r.token)).toEqual(['tok-live']);
+  });
+
+  it('should mark a single token expired by token (the 410 path) without touching others', async () => {
+    await seedSentRequest('p1', 'tok-410');
+    await seedSentRequest('p1', 'tok-keep');
+
+    await markInfoRequestExpired('tok-410');
+    const pending = await listInfoRequests({ status: 'pending' });
+    const expired = await listInfoRequests({ status: 'expired' });
+
+    expect(pending.map((r) => r.token)).toEqual(['tok-keep']);
+    expect(expired.map((r) => r.token)).toEqual(['tok-410']);
+  });
+});
+
+describe('scale-hardening: per-cycle poll cap + round-robin fairness', () => {
+  it('should return at most `limit` rows and exclude already-expired-by-time rows', async () => {
+    await seedSentRequest('p1', 'tok-a');
+    await seedSentRequest('p1', 'tok-b');
+    await seedSentRequest('p1', 'tok-c');
+    await seedSentRequestExpiring('p1', 'tok-old', NOW - 1); // must never be polled
+
+    const batch = await listInfoRequestsToPoll(2, NOW);
+
+    expect(batch).toHaveLength(2);
+    expect(batch.map((r) => r.token)).not.toContain('tok-old');
+  });
+
+  it('should order oldest-checked first (never-checked rows lead) and advance across cycles', async () => {
+    await seedSentRequest('p1', 'tok-A');
+    await seedSentRequest('p1', 'tok-B');
+    await seedSentRequest('p1', 'tok-C');
+    // Establish a deterministic checked order: A oldest, then B, then C.
+    await markInfoRequestsChecked(['tok-A'], 10);
+    await markInfoRequestsChecked(['tok-B'], 20);
+    await markInfoRequestsChecked(['tok-C'], 30);
+
+    const cycle1 = await listInfoRequestsToPoll(2, NOW);
+    // Simulate this cycle polling both: they rotate to the back (newest checked).
+    await markInfoRequestsChecked(
+      cycle1.map((r) => r.token),
+      40,
+    );
+    const cycle2 = await listInfoRequestsToPoll(2, NOW);
+
+    // Oldest-checked first → cycle 1 drains A then B.
+    expect(cycle1.map((r) => r.token)).toEqual(['tok-A', 'tok-B']);
+    // C (checked at 30, never polled in cycle 1) is now the oldest → served first,
+    // proving the backlog advances instead of re-hitting the head (no starvation).
+    expect(cycle2[0].token).toBe('tok-C');
+  });
+
+  it('should lead with a never-checked (NULL) row ahead of any checked row', async () => {
+    await seedSentRequest('p1', 'tok-checked');
+    await markInfoRequestsChecked(['tok-checked'], NOW);
+    await seedSentRequest('p1', 'tok-fresh'); // checked_at stays NULL
+
+    const batch = await listInfoRequestsToPoll(2, NOW + 1);
+
+    expect(batch[0].token).toBe('tok-fresh');
   });
 });

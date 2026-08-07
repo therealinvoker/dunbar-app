@@ -24,7 +24,7 @@ import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { ResortPrompt } from '@/components/ResortPrompt';
 import { SuccessToast } from '@/components/SuccessToast';
-import { SyncStatusIndicator } from '@/components/SyncStatusIndicator';
+import { SyncStatusIndicatorHost } from '@/components/SyncStatusIndicatorHost';
 import { SyncUnreachableNotice } from '@/components/SyncUnreachableNotice';
 import { UndoToast } from '@/components/UndoToast';
 import { ageOutNewPeople, ensureCirclesSorted } from '@/data/repository';
@@ -47,9 +47,12 @@ import {
   writeImessageContacts,
   writeImessageCustomStarters,
 } from '@/lib/imessage-bridge';
-import { pullInfoRequestAnswers } from '@/lib/info-request-sync';
+import {
+  pullInfoRequestAnswers,
+  startInfoRequestAnswerPolling,
+} from '@/lib/info-request-sync';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
-import { pullSharedCircles } from '@/lib/shared-circles/scheduler';
+import { pullSharedCircles, startSharedCirclePolling } from '@/lib/shared-circles/scheduler';
 import { backfillContactThumbnails } from '@/lib/thumbnail-backfill';
 import { beginUserDataVersionSpan, traceUserDataVersion } from '@/lib/user-data-version-trace';
 import {
@@ -217,7 +220,22 @@ export default function RootLayout() {
       appState.current = next;
       if (came) foregroundSync();
     });
-    return () => sub.remove();
+    // Re-poll friend-update answers WHILE the app stays open. `foregroundSync`
+    // only fires on mount + background→active, so an answer that arrives while the
+    // user watches an already-foreground app (send a test link, then wait for it)
+    // was never fetched. This self-throttled tick closes that gap; see
+    // `startInfoRequestAnswerPolling`.
+    const stopInfoRequestPolling = startInfoRequestAnswerPolling();
+    // Same gap, same fix, for the SHARED (pooled) circles relay pull: without
+    // this tick a peer's contribution only landed on a relaunch or when the
+    // shared-circle drawer was opened, so on desktop — open for hours, never
+    // firing background→active — the pooled cards on the board never grew.
+    const stopSharedCirclePolling = startSharedCirclePolling();
+    return () => {
+      sub.remove();
+      stopInfoRequestPolling();
+      stopSharedCirclePolling();
+    };
   }, [ready]);
 
   if (!ready) return null;
@@ -360,8 +378,12 @@ export default function RootLayout() {
         <ImportBanner />
         <NewPeopleToast />
         {/* Non-blocking "Syncing…" chip shown while a paired device sync runs, so a
-            momentarily heavy UI reads as "syncing" rather than an ignored tap. */}
-        <SyncStatusIndicator />
+            momentarily heavy UI reads as "syncing" rather than an ignored tap. Hosted
+            so it only paints while a bottom TAB is focused — never over a modal/overlay
+            drawer (the friend-update responder, /person/[id], …) whose title it would
+            otherwise cover. See SyncStatusIndicatorHost for why route-gating (not
+            zIndex) is the correct fix for a root-mounted, native-only overlay. */}
+        <SyncStatusIndicatorHost />
         {/* The actionable counterpart: when a paired sync can't reach the Mac, this offers the two
             ways out (retry, or pair again) instead of leaving the user with a notice and no next step. */}
         <SyncUnreachableNotice />

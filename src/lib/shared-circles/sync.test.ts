@@ -23,6 +23,7 @@ jest.mock('@/data/shared-circles', () => ({
   getOpCursor: jest.fn(),
   setOpCursor: jest.fn(),
   listSharedCircleMembers: jest.fn(),
+  upsertSharedCircleMember: jest.fn(),
   getSharedCircleContribution: jest.fn(),
   upsertSharedCircleContribution: jest.fn(),
   // Pure id builder; keep the real 2→3-part prefixing so applyDecodedOp derives
@@ -32,6 +33,7 @@ jest.mock('@/data/shared-circles', () => ({
 }));
 jest.mock('@/lib/shared-circles/relay-client', () => ({
   ...jest.requireActual('@/lib/shared-circles/relay-client'),
+  getMembers: jest.fn(),
   getOps: jest.fn(),
   postOps: jest.fn(),
 }));
@@ -44,24 +46,36 @@ import nacl from 'tweetnacl';
 
 import * as store from '@/data/shared-circles';
 import { bumpVersion } from '@/data/store';
-import { participantIdFromPublicKey, toBase64 } from '@/lib/shared-circles/crypto';
+import {
+  getOrCreateParticipantIdentity,
+  participantIdFromPublicKey,
+  toBase64,
+} from '@/lib/shared-circles/crypto';
 import * as relay from '@/lib/shared-circles/relay-client';
 import type { RelayMember, RelayOp } from '@/lib/shared-circles/relay-client';
 
 // Loose jest.Mock typing so tests can hand back partial fixtures without
 // satisfying the full row/return types of each accessor.
 const mockStore = store as unknown as Record<keyof typeof store, jest.Mock>;
-const mockRelay = relay as unknown as { getOps: jest.Mock; postOps: jest.Mock };
+const mockRelay = relay as unknown as {
+  getMembers: jest.Mock;
+  getOps: jest.Mock;
+  postOps: jest.Mock;
+};
 import {
   applyDecodedOp,
   buildContributionOp,
   contributorIdOf,
+  diffRoster,
+  isTransientRejection,
   pullAndApply,
+  refreshRoster,
   resolveContributionWrite,
   resetSharedCirclePullThrottleForTests,
   shouldPull,
   verifyAndDecodeOp,
   type ContributionOpPayload,
+  type RosterMemberFields,
   type SigningIdentity,
 } from './sync';
 
@@ -70,6 +84,17 @@ const circleKeyB64 = toBase64(circleKey);
 const circleId = 'circle-1';
 
 type TestIdentity = SigningIdentity & { publicKey: Uint8Array; member: RelayMember };
+
+/**
+ * This device's OWN relay member entry. `refreshRoster` refuses to trust a
+ * roster the caller isn't in (a roster without us contradicts the relay having
+ * just authenticated our signed read), so any mocked `getMembers` response that
+ * should be treated as authoritative has to include us.
+ */
+async function selfMember(): Promise<RelayMember> {
+  const identity = await getOrCreateParticipantIdentity();
+  return { participantId: identity!.participantId, publicKey: toBase64(identity!.publicKey) };
+}
 
 function makeIdentity(): TestIdentity {
   const kp = nacl.sign.keyPair();
@@ -312,6 +337,163 @@ describe('applyDecodedOp', () => {
   });
 });
 
+describe('diffRoster', () => {
+  const base: RosterMemberFields = {
+    participantId: 'p-alice',
+    publicKey: 'key-alice',
+    displayName: 'Alice',
+    role: 'owner',
+    status: 'active',
+    joinedAt: 10,
+  };
+
+  it('should report a member this device has never seen as discovered, and write them', () => {
+    const diff = diffRoster([base], [{ participantId: 'p-bob', publicKey: 'key-bob', joinedAt: 20 }], 99);
+
+    expect(diff.discovered).toEqual(['p-bob']);
+    expect(diff.writes.map((w) => w.participantId)).toEqual(['p-bob']);
+    expect(diff.writes[0].role).toBe('member');
+  });
+
+  it('should write NOTHING when the relay roster matches what we already hold', () => {
+    // Load-bearing: `shared_circle_members` is a SYNCED table, so an unconditional
+    // re-assert on every poll would dirty the device-sync gate on a cadence and put
+    // the ~17MB snapshot pull back on a treadmill.
+    const diff = diffRoster(
+      [base],
+      [{ participantId: 'p-alice', publicKey: 'key-alice', displayName: 'Alice', role: 'owner', joinedAt: 10 }],
+      99,
+    );
+
+    expect(diff.writes).toEqual([]);
+    expect(diff.discovered).toEqual([]);
+  });
+
+  it('should NOT churn a write when the relay omits joinedAt', () => {
+    // Defaulting an absent `joinedAt` to `now` would differ on every refresh and
+    // write forever — the same cadence-churn hazard, arrived at by accident.
+    const diff = diffRoster(
+      [base],
+      [{ participantId: 'p-alice', publicKey: 'key-alice', displayName: 'Alice', role: 'owner' }],
+      99,
+    );
+
+    expect(diff.writes).toEqual([]);
+  });
+
+  it('should write a known member whose fields genuinely drifted', () => {
+    const diff = diffRoster(
+      [base],
+      [{ participantId: 'p-alice', publicKey: 'key-alice', displayName: 'Ada L.', role: 'owner', joinedAt: 10 }],
+      99,
+    );
+
+    expect(diff.discovered).toEqual([]);
+    expect(diff.writes).toHaveLength(1);
+    expect(diff.writes[0].displayName).toBe('Ada L.');
+  });
+
+  it('should leave a locally-known member the relay no longer lists alone', () => {
+    // The revoke path owns that teardown; silently deleting here would make an
+    // ordinary poll destructive.
+    const diff = diffRoster([base], [], 99);
+
+    expect(diff.writes).toEqual([]);
+    expect(diff.discovered).toEqual([]);
+  });
+
+  it('should ignore a relay row missing an id or a public key', () => {
+    const diff = diffRoster([], [{ participantId: 'p-bob', publicKey: '' }], 99);
+
+    expect(diff.writes).toEqual([]);
+    expect(diff.discovered).toEqual([]);
+  });
+});
+
+describe('isTransientRejection', () => {
+  it('should hold only for unknown-member against a roster we could NOT refresh', () => {
+    expect(isTransientRejection('unknown-member', false)).toBe(true);
+  });
+
+  it('should treat unknown-member as PERMANENT once the roster is authoritative', () => {
+    // The relay's own final word: this contributor is not a member (ejected, or a
+    // forged id). Holding the cursor for them would wedge the whole circle.
+    expect(isTransientRejection('unknown-member', true)).toBe(false);
+  });
+
+  it('should never hold for a rejection that can never become valid', () => {
+    for (const authoritative of [true, false]) {
+      expect(isTransientRejection('bad-signature', authoritative)).toBe(false);
+      expect(isTransientRejection('contributor-mismatch', authoritative)).toBe(false);
+      expect(isTransientRejection('undecryptable', authoritative)).toBe(false);
+    }
+  });
+});
+
+describe('refreshRoster', () => {
+  const signer = { participantId: 'p-me', sign: () => 'sig' };
+  const meRow = {
+    participantId: 'p-me',
+    publicKey: 'key-me',
+    displayName: 'Me',
+    role: 'member' as const,
+    status: 'active' as const,
+    joinedAt: 1,
+  };
+
+  it('should fold a newly-joined member into the local roster and report them discovered', async () => {
+    mockStore.listSharedCircleMembers.mockResolvedValue([meRow]);
+    mockRelay.getMembers.mockResolvedValue([
+      { participantId: 'p-me', publicKey: 'key-me', displayName: 'Me', role: 'member', joinedAt: 1 },
+      { participantId: 'p-new', publicKey: 'key-new', displayName: 'New', role: 'member', joinedAt: 2 },
+    ]);
+
+    const result = await refreshRoster('circle-1', signer, 500);
+
+    expect(result.authoritative).toBe(true);
+    expect(result.discovered).toEqual(['p-new']);
+    expect(mockStore.upsertSharedCircleMember).toHaveBeenCalledTimes(1);
+    expect(mockStore.upsertSharedCircleMember).toHaveBeenCalledWith(
+      expect.objectContaining({ sharedCircleId: 'circle-1', participantId: 'p-new' }),
+    );
+  });
+
+  it('should fall back to the local roster, NOT authoritative, when the relay read fails', async () => {
+    mockStore.listSharedCircleMembers.mockResolvedValue([meRow]);
+    mockRelay.getMembers.mockResolvedValue(null);
+
+    const result = await refreshRoster('circle-1', signer, 500);
+
+    expect(result.authoritative).toBe(false);
+    expect(result.members.map((m) => m.participantId)).toEqual(['p-me']);
+    expect(mockStore.upsertSharedCircleMember).not.toHaveBeenCalled();
+  });
+
+  it('should refuse to trust a roster this device is not in', async () => {
+    // The relay just authenticated our signed read, so a roster without us
+    // contradicts itself. Trusting it would permanently skip every op in the log.
+    mockStore.listSharedCircleMembers.mockResolvedValue([meRow]);
+    mockRelay.getMembers.mockResolvedValue([
+      { participantId: 'p-someone-else', publicKey: 'key-else', role: 'owner' },
+    ]);
+
+    const result = await refreshRoster('circle-1', signer, 500);
+
+    expect(result.authoritative).toBe(false);
+    expect(result.discovered).toEqual([]);
+    expect(mockStore.upsertSharedCircleMember).not.toHaveBeenCalled();
+  });
+
+  it('should treat an empty roster as unusable rather than authoritative', async () => {
+    mockStore.listSharedCircleMembers.mockResolvedValue([meRow]);
+    mockRelay.getMembers.mockResolvedValue([]);
+
+    const result = await refreshRoster('circle-1', signer, 500);
+
+    expect(result.authoritative).toBe(false);
+  });
+});
+
 describe('shouldPull', () => {
   it('should always allow a pull with no cursor', () => {
     expect(shouldPull(undefined, 1_000_000)).toBe(true);
@@ -410,5 +592,124 @@ describe('pullAndApply orchestrator', () => {
 
     expect(applied).toBe(0);
     expect(mockRelay.getOps).not.toHaveBeenCalled();
+  });
+
+  it('should NOT skip the rest of the log when the relay returns a PARTIAL page', async () => {
+    // Regression: `GET /ops` is paged (the relay caps a response at 500 ops), so
+    // a backlog bigger than one page comes back with a last seq BELOW `latest`.
+    // The cursor used to jump straight to `latest`, so every op in the gap was
+    // never fetched again — a peer's contacts silently missing from the pool.
+    // The cursor must stop at the last op we actually received.
+    const alice = makeIdentity();
+    const op = buildContributionOp(
+      circleId,
+      { localContribId: 'l1', name: 'Grace', updatedAt: 100 },
+      circleKey,
+      alice,
+    );
+
+    mockStore.getSharedCircle.mockResolvedValue({ id: 'circle-1', circleKey: circleKeyB64, myRole: 'member' });
+    mockStore.getOpCursor.mockResolvedValue(0);
+    mockStore.listSharedCircleMembers.mockResolvedValue([
+      { participantId: alice.participantId, publicKey: alice.member.publicKey, displayName: 'Alice', role: 'owner', status: 'active', joinedAt: 1 },
+    ]);
+    mockStore.getSharedCircleContribution.mockResolvedValue(null);
+    // One op delivered, but the relay says there are 700 in the log.
+    mockRelay.getOps.mockResolvedValue({ ops: [{ seq: 1, ...op }], latest: 700 });
+
+    await pullAndApply('circle-1');
+
+    expect(mockStore.setOpCursor).toHaveBeenCalledWith('circle-1', 1);
+  });
+
+  it('should REWIND the cursor to 0 when the roster refresh meets a member for the first time', async () => {
+    // The recovery path for a circle that ran with the one-way bug: this device
+    // already pulled the new member's ops, rejected them as `unknown-member`, and
+    // moved the cursor past them. Meeting them now is the signal to re-read.
+    const alice = makeIdentity();
+    mockStore.getSharedCircle.mockResolvedValue({ id: 'circle-1', circleKey: circleKeyB64, myRole: 'owner' });
+    mockStore.getOpCursor.mockResolvedValue(0);
+    mockStore.listSharedCircleMembers.mockResolvedValue([
+      { participantId: alice.participantId, publicKey: alice.member.publicKey, displayName: 'Alice', role: 'owner', status: 'active', joinedAt: 1 },
+    ]);
+    mockRelay.getMembers.mockResolvedValue([
+      await selfMember(),
+      { participantId: alice.participantId, publicKey: alice.member.publicKey, role: 'owner', joinedAt: 1 },
+      { participantId: 'p-new-joiner', publicKey: 'key-new', role: 'member', joinedAt: 2 },
+    ]);
+    mockRelay.getOps.mockResolvedValue({ ops: [], latest: 0 });
+
+    await pullAndApply('circle-1');
+
+    expect(mockStore.setOpCursor).toHaveBeenCalledWith('circle-1', 0);
+    // …and the re-read starts from the rewound cursor, not the old high-water mark.
+    expect(mockRelay.getOps).toHaveBeenCalledWith('circle-1', 0, expect.anything());
+  });
+
+  it('should HOLD the cursor at an unknown-member op while the roster is not authoritative', async () => {
+    // A stale-roster miss is transient: passing over it would lose the op for
+    // good, since the relay only ever serves ops ABOVE the cursor.
+    const alice = makeIdentity();
+    const stranger = makeIdentity();
+    const known = buildContributionOp(circleId, { localContribId: 'l1', name: 'Grace', updatedAt: 100 }, circleKey, alice);
+    const unknown = buildContributionOp(circleId, { localContribId: 'l2', name: 'Ida', updatedAt: 200 }, circleKey, stranger);
+
+    mockStore.getSharedCircle.mockResolvedValue({ id: 'circle-1', circleKey: circleKeyB64, myRole: 'member' });
+    mockStore.getOpCursor.mockResolvedValue(0);
+    mockStore.listSharedCircleMembers.mockResolvedValue([
+      { participantId: alice.participantId, publicKey: alice.member.publicKey, displayName: 'Alice', role: 'owner', status: 'active', joinedAt: 1 },
+    ]);
+    mockStore.getSharedCircleContribution.mockResolvedValue(null);
+    mockRelay.getMembers.mockResolvedValue(null); // relay unreachable → roster stale
+    mockRelay.getOps.mockResolvedValue({
+      ops: [{ seq: 1, ...known }, { seq: 2, ...unknown }],
+      latest: 2,
+    });
+
+    const applied = await pullAndApply('circle-1');
+
+    // The verifiable op still lands, and the cursor stops just short of the held one.
+    expect(applied).toBe(1);
+    expect(mockStore.setOpCursor).toHaveBeenCalledWith('circle-1', 1);
+    expect(mockStore.setOpCursor).not.toHaveBeenCalledWith('circle-1', 2);
+  });
+
+  it('should MOVE PAST an unknown-member op once an authoritative roster confirms the absence', async () => {
+    // The wedge bound. Without this an ejected member's leftover op would freeze
+    // the cursor forever and silently stop every later contribution from anyone.
+    const alice = makeIdentity();
+    const ejected = makeIdentity();
+    const orphan = buildContributionOp(circleId, { localContribId: 'l9', name: 'Gone', updatedAt: 50 }, circleKey, ejected);
+
+    mockStore.getSharedCircle.mockResolvedValue({ id: 'circle-1', circleKey: circleKeyB64, myRole: 'member' });
+    mockStore.getOpCursor.mockResolvedValue(0);
+    mockStore.listSharedCircleMembers.mockResolvedValue([
+      { participantId: alice.participantId, publicKey: alice.member.publicKey, displayName: 'Alice', role: 'owner', status: 'active', joinedAt: 1 },
+    ]);
+    mockRelay.getMembers.mockResolvedValue([
+      await selfMember(),
+      { participantId: alice.participantId, publicKey: alice.member.publicKey, role: 'owner', joinedAt: 1 },
+    ]);
+    mockRelay.getOps.mockResolvedValue({ ops: [{ seq: 7, ...orphan }], latest: 7 });
+
+    const applied = await pullAndApply('circle-1');
+
+    expect(applied).toBe(0);
+    expect(mockStore.upsertSharedCircleContribution).not.toHaveBeenCalled();
+    expect(mockStore.setOpCursor).toHaveBeenCalledWith('circle-1', 7);
+  });
+
+  it('should still advance to `latest` on an EMPTY page (server-side deletions leave no gap)', async () => {
+    // Revoking a member DELETEs their ops, so `latest` can exceed every seq the
+    // caller will ever see. With nothing received there is no gap to resume
+    // into, and holding the cursor back would re-request the same empty range.
+    mockStore.getSharedCircle.mockResolvedValue({ id: 'circle-1', circleKey: circleKeyB64, myRole: 'member' });
+    mockStore.getOpCursor.mockResolvedValue(3);
+    mockStore.listSharedCircleMembers.mockResolvedValue([]);
+    mockRelay.getOps.mockResolvedValue({ ops: [], latest: 9 });
+
+    await pullAndApply('circle-1');
+
+    expect(mockStore.setOpCursor).toHaveBeenCalledWith('circle-1', 9);
   });
 });

@@ -438,6 +438,10 @@ function mergeGroupFields(
     out.createdAt = Math.min(out.createdAt || row.createdAt, row.createdAt || out.createdAt);
     out.enteredNewAt = maxNullable(out.enteredNewAt, row.enteredNewAt);
     out.infoUpdatedAt = maxNullable(out.infoUpdatedAt, row.infoUpdatedAt);
+    // Independent friend-update REQUEST-completion stamp (backs the desktop "Recently updated"
+    // section). Same keep-the-newest rule as info_updated_at so a dedup merge never drops the
+    // request-answer stamp held only by the losing identity.
+    out.infoRequestAnsweredAt = maxNullable(out.infoRequestAnsweredAt, row.infoRequestAnsweredAt);
     // Upgrade a generic 'import' origin to a more specific one; never clobber a specific source.
     if (out.source === 'import' && row.source && row.source !== 'import') out.source = row.source;
   }
@@ -776,11 +780,21 @@ function mergeContactPoints(
  * Union family/relationship rows across both devices, deduped by (survivor person,
  * normalized name, relationship). Each row is re-pointed to its person's survivor id
  * (via `idRemap`) so a merged-away duplicate's family follows the survivor, exactly
- * like {@link mergeContactPoints}. On a (person, normalizedName, relationship)
- * collision the winner is DETERMINISTIC — the lexicographically smaller id — so both
- * devices compute the identical set and converge, and a re-sync is idempotent. A peer
- * predating the table contributes an empty list, so the union simply preserves this
- * device's relationships (never a crash).
+ * like {@link mergeContactPoints}. A peer predating the table contributes an empty
+ * list, so the union simply preserves this device's relationships (never a crash).
+ *
+ * CONTENT-AWARE collision winner (see {@link winningRelationship}). The previous
+ * tie-break — "the lexicographically smaller id" — was DEAD CODE: `relationshipId`
+ * is derived from exactly the (person, normalizedName, relationship) triple this map
+ * is keyed on, so two devices holding the same logical row hold the IDENTICAL id,
+ * `row.id < existing.id` is always false, and since local is iterated first LOCAL
+ * SILENTLY ALWAYS WON. An edit made on the peer — a birthday typed onto an Assistant
+ * family row (`birthday*`) or a newly linked person (`relatedPersonId`) — could never
+ * propagate here. We now resolve by which row carries MORE information, which is the
+ * signal that actually moves on those edits, and only fall back to the id once the
+ * content is indistinguishable (the pre-dedupe case where the two rows still carry
+ * different person-scoped ids). Winner selection is a total order over the pair's own
+ * content, so it is order-independent (both devices converge) and idempotent.
  */
 function mergeRelationships(
   local: RelationshipRow[] | undefined,
@@ -801,10 +815,60 @@ function mergeRelationships(
       byKey.set(key, row);
       continue;
     }
-    // Deterministic winner: the lexicographically smaller id, so both devices converge.
-    if (row.id < existing.id) byKey.set(key, row);
+    byKey.set(key, winningRelationship(existing, row));
   }
   return [...byKey.values()];
+}
+
+/**
+ * The surviving relationship on a (person, normalizedName, relationship) collision.
+ * Compared in strict priority order, every step a pure function of the two rows so the
+ * result is the same whichever side is `existing` and whichever device runs it:
+ *   1. the RICHER row ({@link relationshipInfoRank}) — the edit signal;
+ *   2. the LATER `createdAt` — a weak recency hint (the write path never bumps it on an
+ *      edit, so it only separates rows genuinely re-created at different times);
+ *   3. the lexicographically smaller {@link relationshipSignature}, which ends in the id
+ *      and is therefore a TOTAL order: without it two same-rank rows differing only in an
+ *      un-ranked column (e.g. `source`) would each keep their own local copy and the two
+ *      devices would never converge.
+ */
+function winningRelationship(existing: RelationshipRow, row: RelationshipRow): RelationshipRow {
+  const rankExisting = relationshipInfoRank(existing);
+  const rankRow = relationshipInfoRank(row);
+  if (rankRow !== rankExisting) return rankRow > rankExisting ? row : existing;
+  if (row.createdAt !== existing.createdAt) return row.createdAt > existing.createdAt ? row : existing;
+  return relationshipSignature(row) < relationshipSignature(existing) ? row : existing;
+}
+
+/**
+ * How much a relationship row carries, as disjoint weights so the fields rank in strict
+ * priority rather than by a raw count (a link must never be outvoted by two birthday
+ * parts). `relatedPersonId` is highest because it is STRUCTURAL — a linked row is half of
+ * a forward/reverse pair on another person's card, and a linked row's birthday lives on
+ * the linked PERSON (`setRelationshipBirthday`), so dropping the link loses strictly more
+ * than dropping a birthday. A display `name` that survived normalization (proper casing)
+ * ranks last: real information, but the cheapest to lose.
+ */
+function relationshipInfoRank(row: RelationshipRow): number {
+  let rank = 0;
+  if (row.relatedPersonId != null) rank += 8;
+  if (row.birthdayMonth != null && row.birthdayDay != null) rank += 4;
+  if (row.birthdayYear != null) rank += 2;
+  if (row.name.trim() && row.name.trim() !== row.normalizedName) rank += 1;
+  return rank;
+}
+
+/** Canonical, order-independent rendering of a row's content — the last-resort total order. */
+function relationshipSignature(row: RelationshipRow): string {
+  return [
+    row.relatedPersonId ?? '',
+    row.birthdayMonth ?? '',
+    row.birthdayDay ?? '',
+    row.birthdayYear ?? '',
+    row.name,
+    row.source,
+    row.id,
+  ].join('\u0000');
 }
 
 /**

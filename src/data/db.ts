@@ -9,6 +9,7 @@ import {
   BACKFILL_CONTACT_POINTS_SQL,
   DEDUPE_CONTACT_POINTS_SQL,
   NORMALIZE_AVATAR_PATHS_SQL,
+  REHOME_SELF_RELATIONSHIPS_SQL,
   SCOPE_SHARED_CONTRIBUTION_IDS_SQL,
 } from '@/data/migrations';
 // Platform-resolved: real `expo-sqlite` opener on native, a no-op stub on web (keeps expo-sqlite's
@@ -156,6 +157,12 @@ export function createSchema(): void {
   // (see `applyInfoRequestAnswer`). Drives the 7-day "New and Updated" recency
   // window without ever moving the contact out of their home circle.
   ensureColumn('people', 'info_updated_at', 'INTEGER');
+  // Friend-update REQUEST completion stamp (nullable). Older installs get the
+  // column added here; rows stay NULL until a contact answers a pending Assistant
+  // info request (see `applyInfoRequestAnswer` / `applyInfoRequestAnswerByToken`).
+  // Independent of `info_updated_at` (the shared-vCard + avatar-poll paths do NOT
+  // stamp this); backs the desktop "Recently updated" section.
+  ensureColumn('people', 'info_request_answered_at', 'INTEGER');
   // Add-location stamp (nullable). Older installs get the columns added here; rows
   // stay NULL until a NEW manual contact is added with location permission granted
   // (imported contacts are never stamped). Feeds the Where location search so a
@@ -240,6 +247,10 @@ export function createSchema(): void {
   if (!infoRequestsHadSent) {
     expoDb.execSync('UPDATE info_requests SET sent = 1');
   }
+  // Round-robin cursor for the capped answer poll (nullable → existing rows start
+  // "never checked" and are drained first). Additive + nullable, so older installs
+  // just gain the column and cost nothing at launch.
+  ensureColumn('info_requests', 'checked_at', 'INTEGER');
   // Contact avatars used to be stored as absolute document-directory paths,
   // which rot when iOS reassigns the app container UUID and are meaningless on
   // a second device after a QR sync. Normalize them to the relative reference
@@ -259,6 +270,11 @@ export function createSchema(): void {
   // check (see SCOPE_SHARED_CONTRIBUTION_IDS_SQL). Runs on the desktop sql.js
   // host too (this is where those relay-only rows live in the embedded web app).
   for (const sql of SCOPE_SHARED_CONTRIBUTION_IDS_SQL) expoDb.execSync(sql);
+  // Re-home relationships written against the synthetic "You" id onto the real
+  // self person row (and re-key their deterministic id). Nobody can be asked to
+  // run a repair script, so this heals on launch. Idempotent, and a no-op when no
+  // self person is designated. See REHOME_SELF_RELATIONSHIPS_SQL.
+  for (const sql of REHOME_SELF_RELATIONSHIPS_SQL) expoDb.execSync(sql);
 }
 
 /** Drop every table so the next schema + seed pass behaves like a fresh install. */

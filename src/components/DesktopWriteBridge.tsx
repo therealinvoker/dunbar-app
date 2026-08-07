@@ -7,6 +7,8 @@ import {
   applyContactPhotoUpdate,
   createManualPerson,
   getPerson,
+  linkRelationship,
+  linkedRelationshipExists,
   setBirthday,
   setContactDetail,
   setLinkedinUrl,
@@ -52,6 +54,14 @@ const repo: WriteRepo = {
   // The repository returns the newly-added row (or null when the identical relationship was already
   // present); the bridge only needs the boolean added/skipped signal.
   addRelationship: async (id, input) => (await addRelationship(id, input)) !== null,
+  // linkRelationship is idempotent and returns a row whether or not it wrote one, so "already
+  // linked" is read BEFORE the call; a null row back means the repository refused the pair.
+  linkRelationship: async (personId, relatedPersonId, relationship) => {
+    const already = linkedRelationshipExists(personId, relatedPersonId, relationship);
+    const row = await linkRelationship(personId, relatedPersonId, relationship);
+    if (!row) return 'refused';
+    return already ? 'skipped' : 'applied';
+  },
   // The repository returns the tags it newly added (skipped duplicates omitted); the bridge only
   // needs the count so it can report an applied/skipped outcome.
   addTags: async (id, tags, source) => (await addTags(id, tags, source)).length,

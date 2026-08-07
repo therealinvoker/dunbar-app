@@ -79,6 +79,7 @@ import {
   buildCircleInviteUrl,
   circleInviteSubject,
   createOwnedSharedCircle,
+  detectInviteRecipient,
   ensureOwnedCircleRegistered,
   joinSharedCircle,
   listPendingInvites,
@@ -134,16 +135,20 @@ describe('parseCircleInviteToken', () => {
 });
 
 describe('buildCircleInviteMessage', () => {
-  it('should name the circle and put the url on its own line', () => {
+  it('should invite the recipient to join and put the url on its own line', () => {
     const message = buildCircleInviteMessage('Inner', 'https://thedunbar.app/circle-invite/tok');
 
-    expect(message).toBe('Join my "Inner" circle on Dunbar:\nhttps://thedunbar.app/circle-invite/tok');
+    expect(message).toBe(
+      "I've created a group on Dunbar where we can share contacts. Please join and contribute here:\nhttps://thedunbar.app/circle-invite/tok",
+    );
   });
 
-  it('should fall back to a generic label when none is given', () => {
+  it('should use the same copy regardless of the circle label', () => {
     const message = buildCircleInviteMessage('   ', 'https://x/y');
 
-    expect(message).toBe('Join my "circle" circle on Dunbar:\nhttps://x/y');
+    expect(message).toBe(
+      "I've created a group on Dunbar where we can share contacts. Please join and contribute here:\nhttps://x/y",
+    );
   });
 });
 
@@ -156,6 +161,41 @@ describe('circleInviteSubject', () => {
 describe('buildCircleInviteUrl', () => {
   it('should build the universal circle-invite link', () => {
     expect(buildCircleInviteUrl('tok')).toBe('https://thedunbar.app/circle-invite/tok');
+  });
+});
+
+describe('detectInviteRecipient', () => {
+  it('should classify a plain email as an email (normalized/lowercased)', () => {
+    expect(detectInviteRecipient('  Alex@Example.COM ')).toEqual({
+      kind: 'email',
+      value: 'alex@example.com',
+    });
+  });
+
+  it('should unwrap a display-name / bracketed email form', () => {
+    expect(detectInviteRecipient('Alex <alex@example.com>')).toEqual({
+      kind: 'email',
+      value: 'alex@example.com',
+    });
+  });
+
+  it('should REJECT an "@" value that is not a plausible email (never falls through to phone)', () => {
+    expect(detectInviteRecipient('alex@')).toBeNull();
+    expect(detectInviteRecipient('not-an-email@')).toBeNull();
+  });
+
+  it('should classify a phone number (cleaned, keeping a leading +)', () => {
+    expect(detectInviteRecipient('+1 (555) 123-4567')).toEqual({
+      kind: 'phone',
+      value: '+15551234567',
+    });
+    expect(detectInviteRecipient('5551234567')).toEqual({ kind: 'phone', value: '5551234567' });
+  });
+
+  it('should reject a too-short phone (fewer than 7 digits) and blank input', () => {
+    expect(detectInviteRecipient('12345')).toBeNull();
+    expect(detectInviteRecipient('   ')).toBeNull();
+    expect(detectInviteRecipient('')).toBeNull();
   });
 });
 

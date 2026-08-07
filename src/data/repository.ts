@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray, isNotNull, isNull, like, max, ne, notInArray, notLike, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, max, ne, notInArray, notLike, or, sql } from 'drizzle-orm';
 
 import type { CircleKey } from '@/constants/theme';
 import { getCirclesSync, setCircleCadenceDays } from '@/data/circles';
@@ -1660,9 +1660,108 @@ export async function markInfoRequestSent(token: string): Promise<void> {
   bumpVersion();
 }
 
+/**
+ * Mark an info request `dead`: the backend returned 404 for its token (never
+ * minted — a legacy link created while the desktop build was dormant) and a
+ * re-mint could not register it. Flipping it out of `pending` stops the answer
+ * poll from re-hitting it every cycle (the endless-404 spam) and drops it from
+ * the "Waiting on…" badge, which reads `status === 'pending'`. Keyed by token so
+ * it pairs with the token the poll saw 404. Idempotent.
+ */
+export async function markInfoRequestDead(token: string): Promise<void> {
+  if (!db) return;
+  db.update(schema.infoRequests)
+    .set({ status: 'dead' })
+    .where(eq(schema.infoRequests.token, token))
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Retire an info request as `expired`: its `expiresAt` has passed or the backend
+ * reported it expired (410). Distinct from `dead` (never-registered) so the two
+ * failure modes stay legible. Flipping it out of `pending` stops the poll + drops
+ * the "Waiting on…" badge. Keyed by token. Idempotent.
+ */
+export async function markInfoRequestExpired(token: string): Promise<void> {
+  if (!db) return;
+  db.update(schema.infoRequests)
+    .set({ status: 'expired' })
+    .where(eq(schema.infoRequests.token, token))
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Age-out sweep: retire every `pending` request whose `expiresAt` is already in
+ * the past as `expired`, so the poll never even fetches a timed-out link and the
+ * "Waiting on…" badge drops it. Cheap + guarded — it probes for stale rows first
+ * and only writes (and bumps the reactive store) when there is something to
+ * retire, so it's a true no-op on the common "nothing expired" path. Returns the
+ * number of rows retired. `now` is injectable for tests.
+ */
+export async function expireStalePendingInfoRequests(now: number = Date.now()): Promise<number> {
+  if (!db) return 0;
+  const staleCondition = and(
+    eq(schema.infoRequests.status, 'pending'),
+    lt(schema.infoRequests.expiresAt, now),
+  );
+  const stale = db
+    .select({ id: schema.infoRequests.id })
+    .from(schema.infoRequests)
+    .where(staleCondition)
+    .all();
+  if (stale.length === 0) return 0;
+  db.update(schema.infoRequests).set({ status: 'expired' }).where(staleCondition).run();
+  bumpVersion();
+  return stale.length;
+}
+
+/**
+ * The next batch of live `pending` requests to poll this cycle, capped at `limit`
+ * and ordered for round-robin FAIRNESS: oldest-checked first (SQLite sorts the
+ * nullable `checked_at` NULL-first, so never-checked rows lead), then oldest
+ * created. Already-expired rows are excluded defensively (`expiresAt > now`) even
+ * before {@link expireStalePendingInfoRequests} has flipped their status. Pair
+ * each returned token with {@link markInfoRequestsChecked} after polling so the
+ * next cycle advances to the following batch — a large backlog drains over
+ * successive cycles without starving any row. `now` is injectable for tests.
+ */
+export async function listInfoRequestsToPoll(
+  limit: number,
+  now: number = Date.now(),
+): Promise<InfoRequest[]> {
+  if (!db || limit <= 0) return [];
+  const rows = db
+    .select()
+    .from(schema.infoRequests)
+    .where(and(eq(schema.infoRequests.status, 'pending'), gt(schema.infoRequests.expiresAt, now)))
+    .orderBy(asc(schema.infoRequests.checkedAt), asc(schema.infoRequests.sentAt))
+    .limit(limit)
+    .all();
+  return rows.map(rowToInfoRequest);
+}
+
+/**
+ * Stamp `checked_at = now` on the given tokens so the round-robin poll ordering
+ * advances (they sort to the BACK next cycle). Deliberately does NOT bump the
+ * reactive store — this is an internal poll cursor, not a user-visible change, so
+ * stamping every cycle must not churn the UI. No-op on an empty list.
+ */
+export async function markInfoRequestsChecked(
+  tokens: string[],
+  now: number = Date.now(),
+): Promise<void> {
+  if (!db || tokens.length === 0) return;
+  db.update(schema.infoRequests)
+    .set({ checkedAt: now })
+    .where(inArray(schema.infoRequests.token, tokens))
+    .run();
+}
+
 /** List info requests, optionally filtered by person and/or status, newest first. */
 export async function listInfoRequests(
-  filter: { personId?: string; status?: 'pending' | 'received' } = {},
+  filter: { personId?: string; status?: 'pending' | 'received' | 'dead' | 'expired' } = {},
 ): Promise<InfoRequest[]> {
   if (!db) return [];
   const conditions = [];
@@ -1767,11 +1866,17 @@ export async function applyInfoRequestAnswer(
   // behavior (re-stamp 'new' + `enteredNewAt`) so the 7-day age-out keeps
   // working, while an already-sorted contact keeps their circle and only gets a
   // fresh `infoUpdatedAt` stamp. Idempotent — re-applying just re-stamps.
+  // Dedicated friend-update REQUEST-completion stamp. Independent of the
+  // `infoUpdatedAt` stamp inside `infoAnswerPlacementPatch` (which the tokenless
+  // shared-vCard + desktop avatar-poll paths also set): ONLY the request paths
+  // (this function + its token wrapper) set this, so the desktop "Recently
+  // updated" section can source membership from it and exclude imports/shares.
   const peopleUpdate = {
     ...updates,
     ...(nameUpdate ?? {}),
     ...addressProvenancePatch,
     ...infoAnswerPlacementPatch(person?.circle, now),
+    infoRequestAnsweredAt: now,
   };
 
   runBatched(() => {
@@ -2333,6 +2438,15 @@ export function relationshipId(personId: string, normalizedName: string, relatio
   return `rel_${personId}_${normalizedName}_${relationship.trim().toLowerCase()}`;
 }
 
+/** Is there a real `people` row behind this id? False on a null DB or a blank/unknown id. */
+function personExists(personId: string): boolean {
+  if (!db || !personId) return false;
+  return (
+    db.select({ id: schema.people.id }).from(schema.people).where(eq(schema.people.id, personId)).get() !=
+    null
+  );
+}
+
 /** A person's family/relationship rows, oldest first. Returns [] on a null DB / unknown person. */
 export async function getRelationships(personId: string): Promise<RelationshipRow[]> {
   if (!db) return [];
@@ -2361,7 +2475,19 @@ export async function getAllRelationships(): Promise<RelationshipRow[]> {
  * (normalizedName, relationship) is already present is NEVER duplicated. The deterministic
  * {@link relationshipId} makes that dedupe stable across devices. Returns the row when it was
  * newly added (or refreshed under `fillEmptyOnly:false`), else `null` when it was skipped as a
- * duplicate. No-op (returns null) on a null DB or a blank name/relationship.
+ * duplicate. No-op (returns null) on a null DB, a blank name/relationship, or a `personId` with
+ * no `people` row.
+ *
+ * The person-must-exist check is the STRUCTURAL backstop against an orphan row. A relationship is
+ * only ever read through its owner's card (`getRelationships(personId)`), so a row anchored to an
+ * id that has no person renders nowhere — it is written, reported as a success, and invisible
+ * forever. That is exactly what a synthetic/self sentinel id (dunbar-app's reserved `'you'`, which
+ * is a display id with no `people` row behind it) produced through the desktop write bridge.
+ * {@link linkRelationship} has always required both people to exist; this brings the free-text
+ * writer in line, for every caller.
+ *
+ * Callers that can surface a message to the user should check first and say something specific —
+ * this returns `null`, which is indistinguishable from the fill-empty duplicate skip.
  */
 export async function addRelationship(
   personId: string,
@@ -2372,6 +2498,7 @@ export async function addRelationship(
   const name = input.name.trim();
   const relationship = input.relationship.trim();
   if (!name || !relationship) return null;
+  if (!personExists(personId)) return null;
 
   const fillEmptyOnly = opts.fillEmptyOnly !== false;
   const normalizedName = normalizeRelationshipName(name);
@@ -2443,6 +2570,30 @@ export function linkedRelationshipId(
   relationship: string,
 ): string {
   return `rel_${personId}_link_${relatedPersonId}_${relationship.trim().toLowerCase()}`;
+}
+
+/**
+ * Is this exact (owner, related person, relationship) link ALREADY on file? {@link linkRelationship}
+ * is idempotent and returns a row either way, so a caller that has to report "added" vs "already
+ * present" — the desktop write bridge, whose per-item outcome drives the reviewer's toast — asks here
+ * first. Reads the deterministic forward id, so it can never disagree with what the link would write.
+ */
+export function linkedRelationshipExists(
+  personId: string,
+  relatedPersonId: string,
+  relationship: string,
+): boolean {
+  if (!db || !personId || !relatedPersonId) return false;
+  const rel = relationship.trim();
+  if (!rel) return false;
+  const id = linkedRelationshipId(personId, relatedPersonId, rel);
+  return (
+    db
+      .select({ id: schema.relationships.id })
+      .from(schema.relationships)
+      .where(eq(schema.relationships.id, id))
+      .get() != null
+  );
 }
 
 /** A person's stored display name, for writing the reverse row's `name`. Null-db / unknown → null. */

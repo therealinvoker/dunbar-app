@@ -31,7 +31,20 @@ export type InfoRequest = {
   token: string;
   fields: InfoField[];
   medium: 'text' | 'email';
-  status: 'pending' | 'received';
+  /**
+   * `pending`  — awaiting the friend's answer (the poll watches it);
+   * `received` — the friend answered (applied + purged);
+   * `dead`     — the backend has no record of the token (a legacy link minted
+   *              while the desktop build was dormant, so it 404s forever). The
+   *              poll marks it `dead` after a failed re-mint so it stops polling
+   *              and drops out of the "Waiting on…" badge — a dead link the user
+   *              must re-send.
+   * `expired`  — the link's `expiresAt` has passed (aged out locally) or the
+   *              backend reported it expired (410). Distinct from `dead` so we
+   *              can tell "never-registered" apart from "timed out". Also retired
+   *              from the poll + the "Waiting on…" badge.
+   */
+  status: 'pending' | 'received' | 'dead' | 'expired';
   /**
    * Whether a real send was CONFIRMED. A preview-minted row (link generated but
    * never sent) stays `false`: its token is live and the poll still watches it,
@@ -198,6 +211,14 @@ export type Person = {
    * that don't need it.
    */
   recentlyUpdated?: boolean;
+  /**
+   * Epoch ms the contact last completed a friend-update REQUEST (mirrors
+   * `people.infoRequestAnsweredAt`). Independent of `infoUpdatedAt`: only the
+   * request paths (`applyInfoRequestAnswer` / `applyInfoRequestAnswerByToken`)
+   * stamp it, so the desktop "Recently updated" section can list request
+   * completions only. Undefined/null for callers that don't need it.
+   */
+  infoRequestAnsweredAt?: number | null;
 };
 
 /**

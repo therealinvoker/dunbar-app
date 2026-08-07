@@ -23,23 +23,54 @@
 
 import {
   applyInfoRequestAnswer,
+  expireStalePendingInfoRequests,
+  getPerson,
   getSetting,
-  listInfoRequests,
+  listInfoRequestsToPoll,
+  markInfoRequestDead,
+  markInfoRequestExpired,
+  markInfoRequestsChecked,
   setSetting,
 } from '@/data/repository';
-import type { InfoAnswers, InfoField } from '@/data/types';
+import type { InfoAnswers, InfoField, InfoRequest } from '@/data/types';
+import { getOrCreateAnonId } from '@/lib/analytics';
+import { firstNameOf } from '@/lib/broadcast';
 import {
   FRIEND_UPDATE_BASE_URL,
   MINT_API_SECRET,
   isFriendUpdateBackendConfigured,
 } from '@/lib/config';
 import { relayFetch } from '@/lib/shared-circles/relay-fetch';
+import { getUserDisplayName } from '@/hooks/use-user-display-name';
 
 /** Settings key holding the epoch-ms of the last successful pull (throttle cursor). */
 export const INFO_REQUESTS_LAST_PULL_KEY = 'info_requests_last_pull';
 
 /** Poll at most this often on foreground so we don't hammer the backend. */
 export const INFO_REQUESTS_PULL_THROTTLE_MS = 3 * 60 * 1000;
+
+/**
+ * How often {@link startInfoRequestAnswerPolling} re-invokes the (self-throttled)
+ * pull WHILE the app stays open. The foreground battery only fires on mount + a
+ * background→active transition, so an answer that lands while the user sits on an
+ * already-foreground app — the "send a test link, then watch for it to appear"
+ * flow — was never pulled until the app was backgrounded and brought back. This
+ * tick closes that gap; the pull's own {@link INFO_REQUESTS_PULL_THROTTLE_MS}
+ * cursor still bounds the real network rate, so a frequent tick is a cheap no-op.
+ */
+export const INFO_REQUESTS_POLL_INTERVAL_MS = 60 * 1000;
+
+/**
+ * Upper bound on how many tokens a single {@link pullInfoRequestAnswers} cycle
+ * hits the backend for. WHY 200: the real network cadence is gated by
+ * {@link INFO_REQUESTS_PULL_THROTTLE_MS} (~one batch per 3 min), so 200 requests
+ * per batch is ≈1.1 req/s sustained — gentle on both the Worker and the client —
+ * while still draining a 10k backlog in ~50 cycles (and age-out + terminal
+ * retirement shrink the set each pass, so steady state is far smaller). The batch
+ * is ordered oldest-checked-first (see {@link listInfoRequestsToPoll}) so a
+ * backlog larger than the cap rotates across cycles without starving any row.
+ */
+export const INFO_REQUESTS_MAX_POLL_PER_CYCLE = 200;
 
 /** Authenticated JSON headers for the backend calls. */
 function secretHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -138,6 +169,39 @@ export async function verifyInfoRequestRegistered(token: string): Promise<boolea
   }
 }
 
+/**
+ * Re-register a locally-`pending` request the backend has NO record of (its
+ * `/answer` returned 404 — the token was never minted, typically a legacy link
+ * created while the desktop build shipped an empty `MINT_API_SECRET`). Rebuilds
+ * the mint body from the stored row plus the current requester identity (display
+ * name + anon owner ref) and the friend's known name, then mints the SAME token
+ * — so the exact link the friend already holds becomes live if it lands. Returns
+ * the {@link MintResult}; `'failed'` when we can't even attempt it (no requester
+ * name yet) so the caller can retire the dead row. Never throws.
+ */
+async function remintInfoRequest(req: InfoRequest): Promise<MintResult> {
+  const requesterName = getUserDisplayName().trim();
+  // Mint requires a non-empty requester name (the backend 400s without one);
+  // if the user hasn't set theirs, the link is unrepairable → treat as failed.
+  if (!requesterName) return 'failed';
+  try {
+    const ownerRef = await getOrCreateAnonId().catch(() => '');
+    if (!ownerRef) return 'failed';
+    const person = await getPerson(req.personId).catch(() => undefined);
+    return await mintInfoRequest({
+      token: req.token,
+      ownerRef,
+      requesterName,
+      firstName: person ? firstNameOf(person.name) : undefined,
+      knownName: person?.name,
+      fields: req.fields,
+      expiresAt: req.expiresAt,
+    });
+  } catch {
+    return 'failed';
+  }
+}
+
 /** Delete the server-side copy of an answered request once the app has applied it. */
 async function purgeInfoRequest(token: string): Promise<void> {
   try {
@@ -154,11 +218,27 @@ async function purgeInfoRequest(token: string): Promise<void> {
 let inFlight = false;
 
 /**
- * Foreground hook: for each locally-pending info request, ask the backend
- * whether the friend has answered; if so, apply the answer (fills the person's
- * fields + reschedules birthday reminders when applicable) and purge the server
- * copy. Guarded by an in-flight flag and a settings-cursor throttle, and a
- * no-op when the backend is dormant. Best-effort throughout.
+ * Foreground hook: ask the backend whether the friend has answered, for a
+ * BOUNDED batch of locally-pending info requests; if so, apply the answer (fills
+ * the person's fields + reschedules birthday reminders when applicable) and purge
+ * the server copy.
+ *
+ * SCALE-HARDENING (so a backlog of 10,000s of ignored requests can't poll
+ * forever, one HTTPS call per token per cycle):
+ *   - AGE-OUT: a cheap pre-pass retires every pending row past its `expiresAt` as
+ *     `expired`, so timed-out links are never polled.
+ *   - PER-CYCLE CAP + FAIRNESS: at most {@link INFO_REQUESTS_MAX_POLL_PER_CYCLE}
+ *     rows are fetched, oldest-checked first, and each reached token is stamped
+ *     `checked_at`, so a large backlog drains across cycles without starving any
+ *     row.
+ *   - TERMINAL RETIREMENT: 410 → `expired`; 404 → re-mint (revive the friend's
+ *     existing link) or, failing that, `dead`. Both drop the row from the poll +
+ *     the "Waiting on…" badge rather than looping forever. A 200 `{pending}` is
+ *     the genuine not-answered-yet case and keeps polling; a 5xx is transient
+ *     (skip); a thrown transport error aborts the batch (TLS-flood breaker).
+ *
+ * Guarded by an in-flight flag and a settings-cursor throttle, and a no-op when
+ * the backend is dormant. Best-effort throughout.
  */
 export async function pullInfoRequestAnswers(): Promise<void> {
   if (inFlight) return;
@@ -170,17 +250,57 @@ export async function pullInfoRequestAnswers(): Promise<void> {
     if (!shouldPullInfoRequests(last, Date.now())) return;
     // Advance the cursor up front so an overlapping/next foreground doesn't
     // re-poll within the throttle window even if this run is slow.
-    await setSetting(INFO_REQUESTS_LAST_PULL_KEY, String(Date.now()));
+    const now = Date.now();
+    await setSetting(INFO_REQUESTS_LAST_PULL_KEY, String(now));
 
-    const pending = await listInfoRequests({ status: 'pending' });
-    for (const req of pending) {
+    // Age-out pre-pass (cheap + guarded): retire any pending row whose link has
+    // already expired, so we never spend a request on a timed-out token and the
+    // "Waiting on…" badge drops it. A no-op when nothing is stale.
+    await expireStalePendingInfoRequests(now);
+
+    // Bound the work per cycle: fetch at most INFO_REQUESTS_MAX_POLL_PER_CYCLE
+    // live pending rows, oldest-checked first. A backlog larger than the cap
+    // drains across successive cycles (each polled token is stamped `checked_at`
+    // below so it rotates to the back) without starving any row.
+    const batch = await listInfoRequestsToPoll(INFO_REQUESTS_MAX_POLL_PER_CYCLE, now);
+    // Tokens we actually reached this cycle — stamped as checked at the end so the
+    // round-robin advances even if a mid-batch transport failure cuts us short.
+    const checked: string[] = [];
+    for (const req of batch) {
       try {
         const res = await relayFetch(
           `${FRIEND_UPDATE_BASE_URL}/api/friend-update/${req.token}/answer`,
           { headers: secretHeaders() },
         );
-        // A non-OK HTTP response is per-request (e.g. that one token 404'd or
-        // expired) — skip it and keep polling the rest.
+        checked.push(req.token);
+        // 410 GONE — the backend says this token is EXPIRED (its link has timed
+        // out). Do NOT re-mint (the friend's link is genuinely dead of old age;
+        // re-minting would register a link they were never given). Retire it as
+        // `expired` so it stops polling and drops the "Waiting on…" badge.
+        if (res.status === 410) {
+          await markInfoRequestExpired(req.token);
+          continue;
+        }
+        // A 404 is CATEGORICALLY different from the not-answered-yet case: the
+        // backend returns `{status:'pending'}` with a 200 while it holds the
+        // (unanswered) request, and only 404s when it has NO record of the token
+        // at all — i.e. the link was never minted (a legacy link created while
+        // the desktop build shipped an empty secret). Left alone, such a row is
+        // re-polled every cycle forever (the endless-404 spam) and the link is
+        // dead for the friend. Try to REGISTER the same token so the friend's
+        // existing link comes alive; if that still can't land, RETIRE the row
+        // (`dead`) so it stops polling and drops the false "Waiting on…" badge.
+        if (res.status === 404) {
+          const reminted = await remintInfoRequest(req);
+          if (reminted === 'ok') continue; // repaired — next poll fetches its answer
+          // Double-check it isn't live via the public GET before giving up, so a
+          // transient mint failure can't retire a token that actually resolves.
+          if (await verifyInfoRequestRegistered(req.token)) continue;
+          await markInfoRequestDead(req.token);
+          continue;
+        }
+        // Any OTHER non-OK response is a transient per-request error (e.g. a 5xx)
+        // — skip it and keep polling the rest; the row stays pending for a retry.
         if (!res.ok) continue;
         const data: unknown = await res.json();
         const payload = data as { status?: string; answers?: InfoAnswers };
@@ -201,9 +321,42 @@ export async function pullInfoRequestAnswers(): Promise<void> {
         break;
       }
     }
+    // Advance the round-robin cursor for every token we reached this cycle.
+    await markInfoRequestsChecked(checked, now);
   } catch {
     // Best-effort background work — never surface an error here.
   } finally {
     inFlight = false;
   }
+}
+
+/**
+ * Keep pulling answers WHILE the app is open, not just on foreground transitions.
+ *
+ * WHY THIS EXISTS: the friend-update answer poll ({@link pullInfoRequestAnswers})
+ * is only invoked from the root layout's foreground battery, which runs on mount
+ * and on a background→active `AppState` transition. That silently drops the most
+ * common test flow: the user sends/previews a link, the friend fills it in
+ * seconds later, and the app has stayed focused the whole time — so no
+ * background→active event ever fires and the answer is never fetched (it just
+ * sits `received` on the backend + `pending` locally forever). Worse, if the user
+ * DOES flick back to the app within the 3-min throttle window, that one
+ * foreground is throttled out and — with no later foreground — never retried.
+ *
+ * This installs a periodic tick that re-invokes the SELF-THROTTLED, in-flight-
+ * guarded {@link pullInfoRequestAnswers}, so a completed link lands within one
+ * throttle window with the app merely open. The pull's own cursor still bounds
+ * the real network rate, so ticking often is a near-free no-op; when the backend
+ * is dormant the pull returns immediately. Returns a cleanup that stops the tick.
+ *
+ * `poll` is injectable for tests; production passes the real pull.
+ */
+export function startInfoRequestAnswerPolling(
+  intervalMs: number = INFO_REQUESTS_POLL_INTERVAL_MS,
+  poll: () => Promise<void> = pullInfoRequestAnswers,
+): () => void {
+  const id = setInterval(() => {
+    void poll();
+  }, intervalMs);
+  return () => clearInterval(id);
 }

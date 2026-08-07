@@ -417,9 +417,9 @@ const makeStyles = (c: Palette) =>
       justifyContent: 'center',
       paddingVertical: 12,
       paddingHorizontal: 14,
-      backgroundColor: c.surfaceAlt,
+      backgroundColor: c.surface,
       borderWidth: 1,
-      borderColor: c.border,
+      borderColor: c.borderStrong,
     },
     skipPressed: {
       opacity: 0.7,
@@ -427,6 +427,6 @@ const makeStyles = (c: Palette) =>
     skipLabel: {
       fontSize: 13,
       fontWeight: '600',
-      color: c.faint,
+      color: c.ink,
     },
   });

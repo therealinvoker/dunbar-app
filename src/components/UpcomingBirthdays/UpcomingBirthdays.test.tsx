@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 import { Linking, StyleSheet } from 'react-native';
 import * as SMS from 'expo-sms';
+import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { addTouchpoint, setCircleQuiet } from '@/data/repository';
@@ -123,6 +124,12 @@ const birthday = (over: Partial<UpcomingBirthdayContact> = {}): UpcomingBirthday
   daysUntil: 5,
   ...over,
 });
+
+/** Insets for the add-a-birthday picker, which reads them for its native modal. */
+const metrics: Metrics = {
+  frame: { x: 0, y: 0, width: 390, height: 844 },
+  insets: { top: 47, left: 0, right: 0, bottom: 34 },
+};
 
 let trees: TestRenderer.ReactTestRenderer[] = [];
 
@@ -474,6 +481,40 @@ describe('UpcomingBirthdays', () => {
     });
 
     expect(mockStartAssistant).toHaveBeenCalledWith({ presetFields: ['birthday'] });
+  });
+
+  // The manual counterpart to the Assistant footer: a header action that opens
+  // the friend type-ahead so a birthday can be attached without first navigating
+  // to that person's card. The picker's own behaviour has its own co-located test.
+  it('should open the add-a-birthday picker from the header Add action', () => {
+    const tree = render(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <UpcomingBirthdays birthdays={[birthday()]} />
+      </SafeAreaProvider>,
+    );
+
+    act(() => {
+      pressableByLabel(tree, 'Add a birthday for a friend').props.onPress();
+    });
+
+    const searchField = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Search your friends',
+    );
+    expect(searchField.length).toBeGreaterThan(0);
+  });
+
+  it('should keep the add-a-birthday picker unmounted until it is opened', () => {
+    const tree = render(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <UpcomingBirthdays birthdays={[birthday()]} />
+      </SafeAreaProvider>,
+    );
+
+    const searchField = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Search your friends',
+    );
+
+    expect(searchField).toEqual([]);
   });
 
   it('should label every interactive element for assistive technologies', () => {

@@ -17,6 +17,8 @@
  */
 
 import {
+  __resetRunawayBumpDetector,
+  __setRunawayBumpReporter,
   bumpVersion,
   getUserDataVersion,
   getVersion,
@@ -223,6 +225,7 @@ describe('store — per-device settings keys', () => {
       'cal_sync_through',
       'cal_backfill_through',
       'cal_last_import_diag',
+      'cal_birthday_events',
       'last_nudge_variant',
     ].filter(isDeviceLocalSettingKey);
     // Near-misses that must stay counted: one-shot flags a user action drives, and the contacts snapshot
@@ -237,7 +240,7 @@ describe('store — per-device settings keys', () => {
       'name_order',
     ].filter(isDeviceLocalSettingKey);
 
-    expect(deviceLocal).toHaveLength(8);
+    expect(deviceLocal).toHaveLength(9);
     expect(stillCounted).toEqual([]);
   });
 
@@ -320,6 +323,78 @@ describe('store — launch baseline for the digest gate', () => {
 
     expect(atLaunch).toBe(0);
     expect(live).toBeGreaterThan(atLaunch);
+  });
+});
+
+// A write → bumpVersion → re-render → write FEEDBACK LOOP silently pegs the renderer at ~100% CPU in a
+// production bundle (React strips its dev warnings). The store carries a pure, non-behavioral detector
+// that watches the bump RATE and, well above any legitimate burst, emits ONE throttled report with the
+// offending call stack so such a loop names itself in the launch logs. These pin its contract:
+//   - a runaway bump storm is reported (with a stack), so the culprit is nameable on the next relaunch;
+//   - a normal (even bursty) rate is NEVER reported, so healthy use stays silent;
+//   - repeated storms are throttled, so the loop can't drown the logs.
+// The "buggy version" this guards against is the loop itself: without the detector a runaway bump storm
+// produces NO signal at all (the failing state); with it, the storm is reported (the passing state).
+describe('store — runaway version-bump detector', () => {
+  beforeEach(() => {
+    __resetRunawayBumpDetector();
+  });
+
+  afterEach(() => {
+    // Restore the production reporter (console.warn) so no test's spy leaks into another.
+    __setRunawayBumpReporter((bumpsInWindow, stack) => {
+      // eslint-disable-next-line no-console
+      console.warn(`[store] Runaway version bumps: ${bumpsInWindow}\n${stack}`);
+    });
+  });
+
+  it('should report a runaway bump storm exactly once, with a call stack', () => {
+    const report = jest.fn();
+    __setRunawayBumpReporter(report);
+
+    // Simulate the loop: many synchronous bumps within a single ~1s window (fake timers pin Date.now).
+    for (let i = 0; i < 60; i += 1) bumpVersion();
+
+    expect(report).toHaveBeenCalledTimes(1);
+    const [bumpsInWindow, stack] = report.mock.calls[0];
+    expect(bumpsInWindow).toBeGreaterThan(30);
+    expect(typeof stack).toBe('string');
+    expect((stack as string).length).toBeGreaterThan(0);
+  });
+
+  it('should stay silent for a normal bump rate (a handful of bumps in a window)', () => {
+    const report = jest.fn();
+    __setRunawayBumpReporter(report);
+
+    for (let i = 0; i < 10; i += 1) bumpVersion();
+
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('should stay silent when bumps are spread across separate ~1s windows', () => {
+    const report = jest.fn();
+    __setRunawayBumpReporter(report);
+
+    // 20 bumps, then let the rolling window roll over, then 20 more: neither window crosses the threshold.
+    for (let i = 0; i < 20; i += 1) bumpVersion();
+    jest.advanceTimersByTime(1001);
+    for (let i = 0; i < 20; i += 1) bumpVersion();
+
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('should throttle repeated storms, then report again once the throttle window elapses', () => {
+    const report = jest.fn();
+    __setRunawayBumpReporter(report);
+
+    for (let i = 0; i < 60; i += 1) bumpVersion(); // first storm → 1 report
+    jest.advanceTimersByTime(1001); // roll the rate window, but stay inside the 5s warn throttle
+    for (let i = 0; i < 60; i += 1) bumpVersion(); // still throttled → no new report
+    expect(report).toHaveBeenCalledTimes(1);
+
+    jest.advanceTimersByTime(5001); // clear the warn throttle
+    for (let i = 0; i < 60; i += 1) bumpVersion(); // storm reported again
+    expect(report).toHaveBeenCalledTimes(2);
   });
 });
 

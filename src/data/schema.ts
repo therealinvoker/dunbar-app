@@ -140,6 +140,16 @@ export const people = sqliteTable('people', {
    */
   infoUpdatedAt: integer('info_updated_at'),
   /**
+   * Epoch ms the contact last completed a friend-update REQUEST (answered via a
+   * pending Assistant info-request link — `applyInfoRequestAnswer` /
+   * `applyInfoRequestAnswerByToken` ONLY). Independent of `infoUpdatedAt`: the
+   * tokenless shared-vCard path and the desktop avatar poll stamp
+   * `infoUpdatedAt` but NOT this. Backs the desktop Assistant "Recently updated"
+   * section so it lists only request completions. NULL for anyone who has never
+   * answered a request, and for legacy rows imported before this column existed.
+   */
+  infoRequestAnsweredAt: integer('info_request_answered_at'),
+  /**
    * Where the user physically was when they MANUALLY added this contact, captured
    * best-effort (device GPS) at add time — so "I added them while in Cannes" makes
    * them surface under a Cannes location search on the Where map. Raw coordinates
@@ -458,7 +468,7 @@ export const infoRequests = sqliteTable('info_requests', {
   fieldsJson: text('fields_json').notNull(),
   /** which composer the request was sent through */
   medium: text('medium').$type<'text' | 'email'>().notNull(),
-  status: text('status').$type<'pending' | 'received'>().notNull().default('pending'),
+  status: text('status').$type<'pending' | 'received' | 'dead' | 'expired'>().notNull().default('pending'),
   /**
    * Whether a real send was CONFIRMED (1) vs the row existing only because the
    * link was previewed (0). The token is minted + tracked at PREVIEW so a copied
@@ -474,6 +484,14 @@ export const infoRequests = sqliteTable('info_requests', {
   receivedAt: integer('received_at'),
   /** JSON-encoded map of the friend's submitted answers, once received; null while pending */
   answerJson: text('answer_json'),
+  /**
+   * epoch ms the answer poll last CHECKED this token with the backend; null until
+   * first checked. Drives round-robin fairness under the per-cycle poll cap: the
+   * poll orders pending rows by `checked_at ASC` (SQLite sorts NULL first), so a
+   * large backlog drains oldest-checked-first over successive cycles without ever
+   * starving a row. Not user-visible; updated without bumping the reactive store.
+   */
+  checkedAt: integer('checked_at'),
 });
 
 /**
