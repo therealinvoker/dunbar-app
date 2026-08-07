@@ -5,6 +5,7 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { DarkColors, LightColors } from '@/constants/theme';
 import type { Person } from '@/data/types';
+import type { RelationshipRow } from '@/data/schema';
 
 import Profile, {
   ADDRESS_SCROLL_ID,
@@ -33,7 +34,12 @@ jest.mock('@/components/PeoplePicker', () => ({
 // The user's imported people, read by the web branch (empty ⇒ guidance fallback)
 // AND by the top avatar to source the self person's photo.
 const mockPeopleList: Person[] = [];
-jest.mock('@/hooks/use-dunbar-data', () => ({ usePeople: () => mockPeopleList }));
+// The Household section reads the self person's own relationship rows off the same hook module.
+let mockRelationships: RelationshipRow[] = [];
+jest.mock('@/hooks/use-dunbar-data', () => ({
+  usePeople: () => mockPeopleList,
+  useRelationships: () => mockRelationships,
+}));
 
 // The designated self person id (drives which imported person backs the "You"
 // card and the Profile avatar's photo fallback). Empty ⇒ none designated.
@@ -80,6 +86,9 @@ const mockGetPerson = jest.fn();
 const mockCreateManualPerson = jest.fn();
 const mockSetCircle = jest.fn();
 const mockCreateInfoRequest = jest.fn();
+const mockLinkRelationship = jest.fn();
+const mockAddRelationship = jest.fn();
+const mockDeleteRelationship = jest.fn();
 jest.mock('@/data/repository', () => ({
   getSetting: (...args: unknown[]) => mockGetSetting(...args),
   setSetting: (...args: unknown[]) => mockSetSetting(...args),
@@ -87,6 +96,9 @@ jest.mock('@/data/repository', () => ({
   createManualPerson: (...args: unknown[]) => mockCreateManualPerson(...args),
   setCircle: (...args: unknown[]) => mockSetCircle(...args),
   createInfoRequest: (...args: unknown[]) => mockCreateInfoRequest(...args),
+  linkRelationship: (...args: unknown[]) => mockLinkRelationship(...args),
+  addRelationship: (...args: unknown[]) => mockAddRelationship(...args),
+  deleteRelationship: (...args: unknown[]) => mockDeleteRelationship(...args),
 }));
 
 // The Test button now opens a native composer (SMS preferred, else Mail) instead
@@ -186,6 +198,10 @@ const buttonByLabel = (tree: TestRenderer.ReactTestRenderer, label: string): Rea
   );
 
 beforeEach(() => {
+  mockRelationships = [];
+  mockLinkRelationship.mockReset();
+  mockAddRelationship.mockReset();
+  mockDeleteRelationship.mockReset();
   mockName.value = 'Alex Rivera';
   mockProfile.phone = '';
   mockProfile.email = '';
@@ -634,5 +650,99 @@ describe('Profile photo picker', () => {
 
     expect(mockPersistPhoto).not.toHaveBeenCalled();
     expect(mockSetImage).not.toHaveBeenCalled();
+  });
+});
+
+// The HOUSEHOLD section: the one place the user's own partner/children are editable when no
+// `/person/[id]` card backs the "You" card, and where the Assistant's pre-scan prompt sends them to
+// revisit their answer. Its rows are what dunbar-desktop reads back as the household.
+describe('Profile household', () => {
+  const makeRelationship = (over: Partial<RelationshipRow>): RelationshipRow =>
+    ({
+      id: 'rel_1',
+      personId: 'me',
+      name: 'Paola',
+      normalizedName: 'paola',
+      relationship: 'Partner/Spouse',
+      relatedPersonId: null,
+      birthdayMonth: null,
+      birthdayDay: null,
+      birthdayYear: null,
+      source: 'manual',
+      createdAt: 0,
+      ...over,
+    }) as RelationshipRow;
+
+  it('should offer to add a household member once a self person is designated', () => {
+    mockSelfPersonId.value = 'me';
+
+    const tree = render();
+    const addButton = buttonByLabel(tree, 'Add household member');
+
+    expect(addButton).toBeTruthy();
+  });
+
+  it('should ask the user to link their contact card before offering the household', () => {
+    mockSelfPersonId.value = '';
+
+    const tree = render();
+    const addButtons = tree.root.findAll(
+      (n) => n.props.accessibilityLabel === 'Add household member',
+    );
+
+    expect(addButtons).toEqual([]);
+  });
+
+  it('should show only partner/child rows, not every relative on the card', () => {
+    mockSelfPersonId.value = 'me';
+    mockRelationships = [
+      makeRelationship({ id: 'r_spouse', name: 'Paola', relationship: 'Partner/Spouse' }),
+      makeRelationship({ id: 'r_kid', name: 'Ellie', relationship: 'Child' }),
+      makeRelationship({ id: 'r_uncle', name: 'Rick Holmes', relationship: 'Aunt/Uncle' }),
+    ];
+
+    const tree = render();
+    // De-duplicated: one Pressable surfaces its label on several nodes of the rendered tree.
+    const removeLabels = [...new Set(tree.root
+      .findAll((n) => typeof n.props.accessibilityLabel === 'string'
+        && n.props.accessibilityLabel.endsWith(' from your household'))
+      .map((n) => n.props.accessibilityLabel as string))];
+
+    expect(removeLabels).toEqual([
+      'Remove Paola from your household',
+      'Remove Ellie from your household',
+    ]);
+  });
+
+  it('should LINK a picked person so the reciprocal row lands on their card too', () => {
+    mockSelfPersonId.value = 'me';
+    mockPeopleList.push(makePerson({ id: 'p_paola', name: 'Paola Velasquez Holmes' }));
+
+    const tree = render();
+    act(() => {
+      buttonByLabel(tree, 'Add household member').props.onPress();
+    });
+    act(() => {
+      buttonByLabel(tree, 'Link Paola Velasquez Holmes').props.onPress();
+    });
+    act(() => {
+      buttonByLabel(tree, 'Partner/Spouse').props.onPress();
+    });
+
+    expect(mockLinkRelationship.mock.calls).toEqual([['me', 'p_paola', 'Partner/Spouse']]);
+    expect(mockAddRelationship).not.toHaveBeenCalled();
+    mockPeopleList.length = 0;
+  });
+
+  it('should remove a household member from the user\u2019s own card', () => {
+    mockSelfPersonId.value = 'me';
+    mockRelationships = [makeRelationship({ id: 'r_spouse', name: 'Paola' })];
+
+    const tree = render();
+    act(() => {
+      buttonByLabel(tree, 'Remove Paola from your household').props.onPress();
+    });
+
+    expect(mockDeleteRelationship.mock.calls).toEqual([['r_spouse']]);
   });
 });

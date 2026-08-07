@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Linking, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
+import { FamilyMemberPicker, type FamilyMemberChoice } from '@/components/FamilyMemberPicker';
 import { Grabber } from '@/components/Grabber';
 import { PeoplePicker } from '@/components/PeoplePicker';
 import { Screen } from '@/components/Screen';
@@ -13,10 +14,13 @@ import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import {
+  addRelationship,
   createInfoRequest,
   createManualPerson,
+  deleteRelationship,
   getPerson,
   getSetting,
+  linkRelationship,
   setCircle,
   setSetting,
 } from '@/data/repository';
@@ -29,7 +33,7 @@ import { useEmailComposer } from '@/hooks/use-email-composer';
 import { setSelfPersonId, useSelfPersonId } from '@/hooks/use-self-person';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { useUserDisplayName } from '@/hooks/use-user-display-name';
-import { usePeople } from '@/hooks/use-dunbar-data';
+import { usePeople, useRelationships } from '@/hooks/use-dunbar-data';
 import {
   getUserProfile,
   linkMyContactCard,
@@ -47,6 +51,7 @@ import { persistContactPhoto } from '@/lib/avatar-storage';
 import { resolveProfileAvatarUri } from '@/lib/profile-avatar';
 import { formatBirthdayInput, parseBirthdayInput } from '@/lib/birthday-input';
 import { firstNameOf, personalize } from '@/lib/broadcast';
+import { isHouseholdLabel } from '@/lib/household';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { initialsFromName } from '@/lib/format';
 import {
@@ -130,6 +135,14 @@ export default function Profile() {
   const selfPersonId = useSelfPersonId();
   const selfPerson = people.find((p) => p.id === selfPersonId);
   const avatarPhotoUri = resolveProfileAvatarUri(profile.image, selfPerson?.photoUri);
+
+  // The user's own partner/children rows, so this screen can edit the household without needing a
+  // `/person/[id]` card to exist (see the Household section below). A linked row's display name
+  // comes from the live people list, exactly as the person card resolves it.
+  const relationships = useRelationships(selfPersonId ?? '');
+  const household = relationships.filter((r) => isHouseholdLabel(r.relationship));
+  const peopleById = new Map(people.map((p) => [p.id, p]));
+  const [householdAddOpen, setHouseholdAddOpen] = useState(false);
 
   const [nameDraft, setNameDraft] = useState(name);
   const [phoneDraft, setPhoneDraft] = useState(profile.phone);
@@ -279,6 +292,24 @@ export default function Profile() {
     setAddressDraft(filled.mailingAddress);
     setBirthdayDraft(filled.birthday);
     showSuccessToast('Contact card linked');
+  };
+
+  // Add a household member to the user's OWN card. A LINKED pick goes through linkRelationship so
+  // the reciprocal row lands on the other person's card too (and so the Assistant can recognise
+  // them); a typed name keeps the same free-text behaviour the person card has.
+  const addHouseholdMember = (choice: FamilyMemberChoice) => {
+    setHouseholdAddOpen(false);
+    if (!selfPersonId) return;
+    if (choice.relatedPersonId) {
+      void linkRelationship(selfPersonId, choice.relatedPersonId, choice.relationship);
+    } else {
+      void addRelationship(selfPersonId, {
+        name: choice.name,
+        relationship: choice.relationship,
+        birthday: choice.birthday,
+        source: 'manual',
+      });
+    }
   };
 
   const refreshContactCard = async () => {
@@ -568,6 +599,53 @@ export default function Profile() {
           ) : null}
         </View>
 
+        {/* HOUSEHOLD — the user's own partner/children, on their own card. This is the ONE place
+            the You card is editable when the user has no designated self person (the Circles You
+            card routes here rather than to `/person/[id]`), and it is where the Assistant's
+            pre-scan household prompt sends them to revisit their answer. The rows written here are
+            real links, so the Assistant can read them back and stop offering a spouse as some other
+            contact's relative. */}
+        <Eyebrow style={styles.sectionLabel}>Household</Eyebrow>
+        <View style={styles.fieldCard}>
+          {selfPersonId ? (
+            <>
+              {household.map((rel, i) => (
+                <View key={rel.id} style={[styles.fieldRow, i > 0 && styles.fieldDivider]}>
+                  <View style={styles.linkText}>
+                    <Title style={styles.linkTitle}>
+                      {peopleById.get(rel.relatedPersonId ?? '')?.name ?? rel.name}
+                    </Title>
+                    <Muted style={styles.linkSub}>{rel.relationship}</Muted>
+                  </View>
+                  <Pressable
+                    onPress={() => void deleteRelationship(rel.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${rel.name} from your household`}
+                    style={styles.linkAction}>
+                    <Body style={[styles.linkActionText, styles.linkActionDanger]}>Remove</Body>
+                  </Pressable>
+                </View>
+              ))}
+              <Pressable
+                onPress={() => setHouseholdAddOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Add household member"
+                style={[styles.fieldRow, household.length > 0 && styles.fieldDivider]}>
+                <View style={styles.linkText}>
+                  <Title style={styles.linkTitle}>＋ Household member</Title>
+                  <Muted style={styles.linkSub}>Your partner and your kids</Muted>
+                </View>
+              </Pressable>
+            </>
+          ) : (
+            <View style={styles.fieldRow}>
+              <Muted style={styles.linkSub}>
+                Link your contact card above first, so we know which person is you.
+              </Muted>
+            </View>
+          )}
+        </View>
+
         <Eyebrow style={styles.sectionLabel}>Assistant</Eyebrow>
         <Pressable
           onPress={runTestAssistant}
@@ -583,6 +661,13 @@ export default function Profile() {
             : 'Add your name first so the assistant can sign the request.'}
         </Muted>
       </Screen>
+      <FamilyMemberPicker
+        visible={householdAddOpen}
+        people={people}
+        excludePersonId={selfPersonId ?? ''}
+        onSubmit={addHouseholdMember}
+        onCancel={() => setHouseholdAddOpen(false)}
+      />
       {emailClientPicker}
     </View>
   );
