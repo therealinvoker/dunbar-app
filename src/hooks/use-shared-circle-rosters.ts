@@ -1,8 +1,16 @@
 /**
- * Loads the FULL pooled roster of one or more SHARED circles — every LIVE
+ * Loads the FULL pooled roster of one or more SHARED circles — every VISIBLE
  * contribution from every participant — so the concentric board can render a
  * shared circle's contents as cards in its column (not just the "Shared with …"
- * text indicator). Mirrors {@link useSharedCircleIndicators}: db-guarded (no
+ * text indicator).
+ *
+ * VISIBLE means two things, and both are applied here: the author has not
+ * withdrawn it, and no member has EVICTED it (see `evictions.ts` — an eviction
+ * is a peer's own row that names this contribution, so it can only ever be
+ * subtracted at read time, never written into the row it hides). Every surface
+ * that lists pooled contributions owes the same subtraction.
+ *
+ * Mirrors {@link useSharedCircleIndicators}: db-guarded (no
  * database → empty map, never a throw), reactive to the store version (a
  * contribute/withdraw bumps it — see saveSharedContribution — so cards appear
  * and disappear instantly) and refreshed on screen focus (so a background pull
@@ -18,9 +26,18 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { hasDatabase } from '@/data/db';
-import { listSharedCircleContributions, localContribIdOf } from '@/data/shared-circles';
+import {
+  listSharedCircleContributions,
+  listSharedCircleEvictions,
+  localContribIdOf,
+} from '@/data/shared-circles';
 import { getVersion, subscribe } from '@/data/store';
 import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
+import {
+  buildEvictionIndex,
+  isContributionEvicted,
+  latestEvictionFor,
+} from '@/lib/shared-circles/evictions';
 
 /** One pooled contribution, flattened for the board's card render + drag-out. */
 export type PooledContribution = {
@@ -45,6 +62,20 @@ export type PooledContribution = {
   photoThumb: string | null;
   /** true when contributed by the LOCAL user — the only contributions this device may withdraw. */
   mine: boolean;
+  /**
+   * The WIRE id `<contributorParticipantId>:<localContribId>` — what an EVICTION
+   * targets. Distinct from {@link id}, which is circle-scoped local storage.
+   */
+  wireId: string;
+  /** Who contributed this (the participant id behind {@link wireId}'s prefix). */
+  contributorId: string;
+  /**
+   * Set when this contact was previously REMOVED from the pool by a member and
+   * is only visible again because its contributor deliberately re-added it — the
+   * lightweight record that keeps a resurrection from being a mystery to either
+   * party. Absent for a contact that has never been removed.
+   */
+  wasRemovedBy?: string;
 };
 
 /** Map of shared-circle id → its live pooled roster (absent id = not loaded / empty). */
@@ -76,16 +107,35 @@ export function useSharedCircleRosters(
     const next: SharedCircleRosterMap = {};
     for (const id of ids) {
       const rows = await listSharedCircleContributions(id).catch(() => []);
-      next[id] = rows.map((r) => ({
-        id: r.id,
-        localContribId: r.contributorLocalPersonId ?? localContribIdOf(r.id),
-        name: r.name,
-        phone: r.phone ?? null,
-        email: r.email ?? null,
-        note: r.note ?? null,
-        photoThumb: r.photoThumb ?? null,
-        mine: r.contributorId === myId,
-      }));
+      // A contribution is in the pool iff its author has not withdrawn it (the
+      // query above already drops tombstones) AND no live eviction targets it.
+      // The eviction is a peer's OWN row naming this one; the contribution row
+      // itself is never touched, so the subtraction has to happen here, at
+      // every read. Indexed once per circle rather than scanned per card.
+      const evictions = await listSharedCircleEvictions(id).catch(() => []);
+      const byTarget = buildEvictionIndex(evictions);
+      next[id] = rows
+        .map((r) => {
+          const wireId = `${r.contributorId}:${localContribIdOf(r.id)}`;
+          const targeting = byTarget.get(wireId);
+          const facts = { wireId, reAddedAt: r.reAddedAt ?? null };
+          if (isContributionEvicted(facts, targeting)) return null;
+          const priorRemoval = latestEvictionFor(facts, targeting);
+          return {
+            id: r.id,
+            localContribId: r.contributorLocalPersonId ?? localContribIdOf(r.id),
+            name: r.name,
+            phone: r.phone ?? null,
+            email: r.email ?? null,
+            note: r.note ?? null,
+            photoThumb: r.photoThumb ?? null,
+            mine: r.contributorId === myId,
+            wireId,
+            contributorId: r.contributorId,
+            ...(priorRemoval ? { wasRemovedBy: priorRemoval.contributorId } : {}),
+          };
+        })
+        .filter((row): row is PooledContribution => row !== null);
     }
     if (activeRef.current) setMap(next);
   }, [idsKey]);

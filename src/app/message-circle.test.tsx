@@ -596,6 +596,8 @@ describe('MessageCircle shared-circle (pooled) broadcast', () => {
     email: null,
     note: null,
     photoThumb: null,
+    wireId: 'me:p1',
+    contributorId: 'me',
     mine: true,
     ...over,
   });

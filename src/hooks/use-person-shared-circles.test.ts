@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { createElement } from 'react';
+import { createElement, useState } from 'react';
 import { act, create } from 'react-test-renderer';
 
 import { bumpVersion } from '@/data/store';
@@ -30,10 +30,12 @@ jest.mock('@/data/repository', () => ({
 const mockListCircles = jest.fn();
 const mockGetContribution = jest.fn();
 const mockListMappings = jest.fn();
+const mockListEvictions = jest.fn();
 jest.mock('@/data/shared-circles', () => ({
   listSharedCircles: (...a: unknown[]) => mockListCircles(...a),
   getSharedCircleContribution: (...a: unknown[]) => mockGetContribution(...a),
   listLiveSharedCircleMappings: (...a: unknown[]) => mockListMappings(...a),
+  listSharedCircleEvictions: (circleId: string) => mockListEvictions(circleId),
 }));
 
 const mockSave = jest.fn();
@@ -99,6 +101,8 @@ beforeEach(() => {
     .mockImplementation(async (circleId: string) =>
       circleId === 'sc-a' ? { id: 'sc-a:me:p1', deleted: 0 } : null,
     );
+  // Nobody has removed anything by default; the eviction tests drive their own.
+  mockListEvictions.mockReset().mockResolvedValue([]);
   // Both registry circles are also mapped from a local circle — the ordinary joined case, which
   // must add no extra links. Tests that care drive an UNJOINED mapping explicitly.
   mockListMappings.mockReset().mockResolvedValue([
@@ -211,6 +215,72 @@ describe('usePersonSharedCircles', () => {
     expect(links.find((l) => l.sharedCircleId === 'sc-a')?.isMember).toBe(false);
   });
 
+  it('should treat a live contribution a peer has EVICTED as NOT a member, so the picker offers to add it back', async () => {
+    mockGetContribution.mockImplementation(async (circleId: string) =>
+      circleId === 'sc-a' ? { id: 'sc-a:me:p1', deleted: 0, reAddedAt: null } : null,
+    );
+    mockListEvictions.mockImplementation(async (circleId: string) =>
+      circleId === 'sc-a'
+        ? [
+            {
+              id: 'sc-a:peer:ev1',
+              sharedCircleId: 'sc-a',
+              contributorId: 'peer',
+              targetContributionId: 'me:p1',
+              updatedAt: 900,
+              revoked: 0,
+            },
+          ]
+        : [],
+    );
+
+    const handle = await renderPersonSharedCircles('p1');
+
+    const { links } = handle.current;
+
+    expect(links.find((l) => l.sharedCircleId === 'sc-a')?.isMember).toBe(false);
+  });
+
+  it("should count the person as a member again once their author's re-add out-ranks the eviction", async () => {
+    mockGetContribution.mockImplementation(async (circleId: string) =>
+      circleId === 'sc-a' ? { id: 'sc-a:me:p1', deleted: 0, reAddedAt: 1500 } : null,
+    );
+    mockListEvictions.mockImplementation(async (circleId: string) =>
+      circleId === 'sc-a'
+        ? [
+            {
+              id: 'sc-a:peer:ev1',
+              sharedCircleId: 'sc-a',
+              contributorId: 'peer',
+              targetContributionId: 'me:p1',
+              updatedAt: 900,
+              revoked: 0,
+            },
+          ]
+        : [],
+    );
+
+    const handle = await renderPersonSharedCircles('p1');
+
+    const { links } = handle.current;
+
+    expect(links.find((l) => l.sharedCircleId === 'sc-a')?.isMember).toBe(true);
+  });
+
+  it('should mark a toggle-on as a DELIBERATE add, which is what clears an eviction', async () => {
+    const handle = await renderPersonSharedCircles('p1');
+
+    await act(async () => {
+      handle.current.toggle('sc-b', true);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const [, , options] = mockSave.mock.calls[0];
+
+    expect(options).toEqual({ deliberateAdd: true });
+  });
+
   it('should contribute the person with ALL fields when toggled on', async () => {
     const handle = await renderPersonSharedCircles('p1');
 
@@ -275,6 +345,46 @@ describe('usePersonSharedCircles', () => {
     });
 
     expect(mockListCircles).toHaveBeenCalled();
+  });
+
+  // Callers can SWAP subjects mid-life: the Today deck resolves a card's pools only while its
+  // picker is open, so the id goes undefined → id. `ready` used to latch true, so the settled
+  // "nothing to resolve" answer for NO subject read as a settled "no shared circles" for the real
+  // one — and the picker flashed an empty state at someone who is in several pools.
+  it('should report not-ready again when the subject changes', async () => {
+    const handle = { current: {} as PersonSharedCircles };
+    let setPersonId!: (id: string | undefined) => void;
+    function Probe() {
+      const [personId, setId] = useState<string | undefined>(undefined);
+      setPersonId = setId;
+      handle.current = usePersonSharedCircles(personId);
+      return null;
+    }
+    await act(async () => {
+      create(createElement(Probe));
+      await Promise.resolve();
+    });
+
+    const withNoSubject = handle.current.ready;
+
+    act(() => {
+      setPersonId('p1');
+    });
+
+    const rightAfterSwap = handle.current.ready;
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const onceResolved = handle.current;
+
+    expect(withNoSubject).toBe(true);
+    expect(rightAfterSwap).toBe(false);
+    expect(onceResolved.ready).toBe(true);
+    expect(onceResolved.links).toHaveLength(2);
   });
 
   it('should be inert with no database (empty links, ready, no writes)', async () => {

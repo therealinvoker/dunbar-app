@@ -65,8 +65,10 @@ const mockRelay = relay as unknown as {
 import {
   applyDecodedOp,
   buildContributionOp,
+  buildEvictionOp,
   contributorIdOf,
   diffRoster,
+  isEvictionPayload,
   isTransientRejection,
   pullAndApply,
   refreshRoster,
@@ -192,8 +194,12 @@ describe('buildContributionOp + verifyAndDecodeOp roundtrip', () => {
 
     const result = verifyAndDecodeOp(circleId, { seq: 1, ...op }, circleKey, [alice.member]);
 
-    expect(result.ok).toBe(true);
-    if (result.ok) expect(result.decoded.payload.photoThumb).toBe(thumb);
+    const decodedThumb =
+      result.ok && !isEvictionPayload(result.decoded.payload)
+        ? result.decoded.payload.photoThumb
+        : null;
+
+    expect(decodedThumb).toBe(thumb);
   });
 });
 
@@ -254,6 +260,129 @@ describe('verifyAndDecodeOp rejections', () => {
     const result = verifyAndDecodeOp(circleId, { seq: 1, ...op }, wrongKey, [alice.member]);
 
     expect(result).toEqual({ ok: false, reason: 'undecryptable' });
+  });
+});
+
+describe('eviction ops', () => {
+  it("should admit Bob's eviction of Alice's contribution, because the eviction is Bob's OWN row", () => {
+    const alice = makeIdentity();
+    const bob = makeIdentity();
+    const op = buildEvictionOp(
+      circleId,
+      { localEvictionId: 'ev1', targetContributionId: `${alice.participantId}:l1`, updatedAt: 10 },
+      circleKey,
+      bob,
+    );
+
+    const result = verifyAndDecodeOp(circleId, { seq: 1, ...op }, circleKey, [bob.member]);
+
+    expect(result.ok).toBe(true);
+  });
+
+  it("should decode the eviction's target so the visibility rule knows what to hide", () => {
+    const alice = makeIdentity();
+    const bob = makeIdentity();
+    const op = buildEvictionOp(
+      circleId,
+      { localEvictionId: 'ev1', targetContributionId: `${alice.participantId}:l1`, updatedAt: 10 },
+      circleKey,
+      bob,
+    );
+
+    const result = verifyAndDecodeOp(circleId, { seq: 1, ...op }, circleKey, [bob.member]);
+    const decodedTarget =
+      result.ok && isEvictionPayload(result.decoded.payload)
+        ? result.decoded.payload.targetContributionId
+        : null;
+
+    expect(decodedTarget).toBe(`${alice.participantId}:l1`);
+  });
+
+  it('should namespace the eviction id to its SIGNER, never to the target it names', () => {
+    const alice = makeIdentity();
+    const bob = makeIdentity();
+    const op = buildEvictionOp(
+      circleId,
+      { localEvictionId: 'ev1', targetContributionId: `${alice.participantId}:l1`, updatedAt: 10 },
+      circleKey,
+      bob,
+    );
+
+    const result = verifyAndDecodeOp(circleId, { seq: 1, ...op }, circleKey, [bob.member]);
+    const owner = result.ok ? contributorIdOf(result.decoded.payload.id) : null;
+
+    expect(owner).toBe(bob.participantId);
+  });
+
+  it("should REJECT a forged eviction whose id claims another participant's namespace", () => {
+    const alice = makeIdentity();
+    const bob = makeIdentity();
+    // Bob signs correctly, but mints the eviction under ALICE's prefix — the
+    // exact bypass evictions must not open. The guard that rejects a forged
+    // CONTRIBUTION must bite identically here, with no exception for the kind.
+    const payload = {
+      kind: 'eviction' as const,
+      id: `${alice.participantId}:ev1`,
+      targetContributionId: `${alice.participantId}:l1`,
+      revoked: 0 as const,
+      updatedAt: 10,
+      name: '',
+      deleted: 1 as const,
+    };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { encryptPayload, signMessage } = require('@/lib/shared-circles/crypto');
+    const ciphertext = encryptPayload(payload, circleKey) as string;
+    const sig = signMessage(
+      relay.canonicalOp({ circleId, contributorId: bob.participantId, ciphertext }),
+      bob.secretKey,
+    ) as string;
+    const op: RelayOp = { seq: 1, contributorId: bob.participantId, ciphertext, sig };
+
+    const result = verifyAndDecodeOp(circleId, op, circleKey, [bob.member]);
+
+    expect(result).toEqual({ ok: false, reason: 'contributor-mismatch' });
+  });
+
+  it('should reject an eviction that names no target at all', () => {
+    const bob = makeIdentity();
+    const payload = {
+      kind: 'eviction' as const,
+      id: `${bob.participantId}:ev1`,
+      revoked: 0 as const,
+      updatedAt: 10,
+      name: '',
+      deleted: 1 as const,
+    };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { encryptPayload, signMessage } = require('@/lib/shared-circles/crypto');
+    const ciphertext = encryptPayload(payload, circleKey) as string;
+    const sig = signMessage(
+      relay.canonicalOp({ circleId, contributorId: bob.participantId, ciphertext }),
+      bob.secretKey,
+    ) as string;
+    const op: RelayOp = { seq: 1, contributorId: bob.participantId, ciphertext, sig };
+
+    const result = verifyAndDecodeOp(circleId, op, circleKey, [bob.member]);
+
+    expect(result).toEqual({ ok: false, reason: 'undecryptable' });
+  });
+
+  it('should carry an inert already-tombstoned shape so a client predating evictions can skip it', () => {
+    const alice = makeIdentity();
+    const bob = makeIdentity();
+    const op = buildEvictionOp(
+      circleId,
+      { localEvictionId: 'ev1', targetContributionId: `${alice.participantId}:l1`, updatedAt: 10 },
+      circleKey,
+      bob,
+    );
+
+    const result = verifyAndDecodeOp(circleId, { seq: 1, ...op }, circleKey, [bob.member]);
+    const legacyView = result.ok
+      ? { name: result.decoded.payload.name, deleted: result.decoded.payload.deleted }
+      : null;
+
+    expect(legacyView).toEqual({ name: '', deleted: 1 });
   });
 });
 
@@ -334,6 +463,49 @@ describe('applyDecodedOp', () => {
 
     expect(wrote).toBe(false);
     expect(mockStore.upsertSharedCircleContribution).not.toHaveBeenCalled();
+  });
+
+  // DELAYED DELIVERY SAFETY: the outbox retries an unsent op indefinitely, so a
+  // withdraw written offline can land an hour late. If its author has re-added
+  // the contact in the meantime, the stale tombstone must LOSE — it can never
+  // reach back and remove someone who is legitimately in the pool again.
+  it('should let a late-landing stale withdraw lose to a newer re-add by the same author', async () => {
+    mockStore.getSharedCircleContribution.mockResolvedValue({ updatedAt: 500, deleted: 0 });
+    const staleWithdraw = {
+      contributorId: alice.participantId,
+      payload: { ...decoded.payload, updatedAt: 200, deleted: 1 as const },
+    };
+
+    const wrote = await applyDecodedOp('circle-1', staleWithdraw);
+
+    expect(wrote).toBe(false);
+    expect(mockStore.upsertSharedCircleContribution).not.toHaveBeenCalled();
+  });
+
+  // The outbox re-posts an op it never saw acked, so a peer can legitimately
+  // receive the same op twice. Replays must write nothing (strict `>` LWW).
+  it('should treat a replayed identical op as a no-op', async () => {
+    mockStore.getSharedCircleContribution.mockResolvedValueOnce(null);
+    mockStore.getSharedCircleContribution.mockResolvedValueOnce({ updatedAt: 100 });
+
+    const first = await applyDecodedOp('circle-1', decoded);
+    const replay = await applyDecodedOp('circle-1', decoded);
+
+    expect(first).toBe(true);
+    expect(replay).toBe(false);
+  });
+
+  it('should carry the author’s re-add stamp so it can out-rank an earlier eviction everywhere', async () => {
+    mockStore.getSharedCircleContribution.mockResolvedValue(null);
+
+    await applyDecodedOp('circle-1', {
+      contributorId: alice.participantId,
+      payload: { ...decoded.payload, reAddedAt: 900 },
+    });
+
+    expect(mockStore.upsertSharedCircleContribution).toHaveBeenCalledWith(
+      expect.objectContaining({ reAddedAt: 900 }),
+    );
   });
 });
 

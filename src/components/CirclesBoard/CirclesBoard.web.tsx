@@ -250,10 +250,18 @@ type DragInfo = {
   sample?: boolean;
   /**
    * Set when the dragged card is a POOLED shared-circle contribution (not a
-   * personal-circle member). Its drop is a WITHDRAW from that pool (drag-out),
-   * never a personal-circle move — see `handleDrop`.
+   * personal-circle member). Its drop takes the contact OUT of that pool
+   * (drag-out) — a WITHDRAW for this device's own contribution, an EVICTION for
+   * a peer's — never a personal-circle move. See `handleDrop`.
    */
-  pooled?: { sharedCircleId: string; localContribId: string };
+  pooled?: {
+    sharedCircleId: string;
+    localContribId: string;
+    /** the WIRE id `<contributorParticipantId>:<localContribId>` — an eviction's target */
+    wireId: string;
+    /** whose contribution this is, which decides which of the two removals fires */
+    mine: boolean;
+  };
   /**
    * Viewport-center of the card when the drag began, so a drag-OUT that removes
    * the card (a pooled withdraw) can play a POOF puff there on release. Captured
@@ -336,6 +344,7 @@ export function CirclesBoard({
   sharedByCircle,
   sharedRosters,
   onWithdrawFromShared,
+  onRemoveFromSharedPool,
   onOpenSharedCircle,
   onOpenSharedContact,
   onNewContact,
@@ -917,11 +926,14 @@ export function CirclesBoard({
       setDragFrom(null);
       setOverKey(null);
       if (!d) return;
-      // A POOLED shared-circle card dragged OUT of its shared column WITHDRAWS
-      // that contribution (the card leaving the pool) — never a personal move and
-      // never a delete of any local person. Dropping back on the SAME column is a
-      // no-op. Only the local user's OWN pooled cards are draggable, so this only
-      // ever withdraws a contribution this device owns.
+      // A POOLED shared-circle card dragged OUT of its shared column takes that
+      // contact out of the pool — never a personal move and never a delete of any
+      // local person. Dropping back on the SAME column is a no-op.
+      //
+      // WHICH removal depends on whose contribution it is: your own is a
+      // WITHDRAW (a tombstone on your row), a peer's is an EVICTION (your own row
+      // naming theirs). Both leave every local `people` record alone, and an
+      // eviction additionally never writes the contributor's contribution row.
       if (d.pooled) {
         // The drop fires on the target column; `dragend` also fires on the source
         // and clears the trailing smoke, but stop it here too so the cloud never
@@ -935,10 +947,11 @@ export function CirclesBoard({
           triggerPoof(
             releasePoint && Number.isFinite(releasePoint.x) ? releasePoint : d.rect,
           );
-          void Promise.resolve(
-            onWithdrawFromShared?.(d.pooled.sharedCircleId, d.pooled.localContribId),
-          ).then(undefined, (err: unknown) => {
-            console.error('Failed to withdraw contact from a shared circle', err);
+          const removal = d.pooled.mine
+            ? onWithdrawFromShared?.(d.pooled.sharedCircleId, d.pooled.localContribId)
+            : onRemoveFromSharedPool?.(d.pooled.sharedCircleId, d.pooled.wireId);
+          void Promise.resolve(removal).then(undefined, (err: unknown) => {
+            console.error('Failed to remove contact from a shared circle', err);
           });
         }
         return;
@@ -980,6 +993,7 @@ export function CirclesBoard({
       canDrop,
       commitMove,
       onWithdrawFromShared,
+      onRemoveFromSharedPool,
       triggerPoof,
       stopPooledSmoke,
       groupKeySet,
@@ -3220,7 +3234,13 @@ function PooledCard({
 }) {
   const name = displayName(contribution.name);
   const meta = contribution.phone || contribution.email || 'Shared contact';
-  const draggable = contribution.mine;
+  // EVERY pooled card drags out, not just your own. Dragging your own off the
+  // column withdraws it (as it always has); dragging a PEER'S removes it from the
+  // pool via an eviction — this participant's own row naming that contribution,
+  // which never writes the contributor's row or their copy of the person. Peer
+  // cards used to be undraggable because there was no way to remove a contact
+  // somebody else contributed; there is now, and the affordance is the same one.
+  const draggable = true;
   // Show the real shared face. Resolved through the SAME `resolveStoredPhotoUri`
   // the personal `BoardCard` uses, so on web only a loadable inline `data:` image
   // survives; anything else → initials. `mine` cards prefer the local person's
@@ -3248,7 +3268,12 @@ function PooledCard({
                 from: circleKey,
                 name: contribution.name,
                 index: 0,
-                pooled: { sharedCircleId, localContribId: contribution.localContribId },
+                pooled: {
+                  sharedCircleId,
+                  localContribId: contribution.localContribId,
+                  wireId: contribution.wireId,
+                  mine: contribution.mine,
+                },
                 rect: box
                   ? { x: box.left + box.width / 2, y: box.top + box.height / 2 }
                   : undefined,

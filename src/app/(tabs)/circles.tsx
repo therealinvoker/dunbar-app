@@ -110,6 +110,7 @@ import { readActiveCircle, writeActiveCircle } from '@/lib/active-circle-memory'
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
 import { isSharedCircleRelayConfigured } from '@/lib/config';
 import { applyDragShareActions, decideDragShareActions } from '@/lib/shared-circles/auto-share';
+import { evictSharedContribution } from '@/lib/shared-circles/evictions';
 import {
   buildPooledDisplayPerson,
   dedupePooledContributions,
@@ -1748,6 +1749,14 @@ export default function Circles() {
           sharedRosters={sharedRosters}
           onWithdrawFromShared={(sharedCircleId, localContribId) =>
             applyDragShareActions({ withdraw: sharedCircleId }, localContribId)
+          }
+          // Dragging a PEER'S pooled card out removes their contact from the
+          // pool for everyone. It goes through evictions, not the withdraw path:
+          // this device writes its OWN eviction row naming their contribution,
+          // so their contribution row and their copy of the person are never
+          // touched (and neither is any local `people` row).
+          onRemoveFromSharedPool={(sharedCircleId, wireContributionId) =>
+            evictSharedContribution(sharedCircleId, wireContributionId)
           }
           onOpenSharedCircle={(id) =>
             router.push({ pathname: '/shared-circle/[id]', params: { id } })

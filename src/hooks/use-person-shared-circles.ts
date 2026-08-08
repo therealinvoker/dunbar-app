@@ -24,6 +24,7 @@ import { getPerson } from '@/data/repository';
 import {
   getSharedCircleContribution,
   listLiveSharedCircleMappings,
+  listSharedCircleEvictions,
   listSharedCircles,
 } from '@/data/shared-circles';
 import { resolveShareableAvatarThumb } from '@/lib/avatar-thumbnail';
@@ -35,6 +36,7 @@ import {
   withdrawSharedContribution,
 } from '@/lib/shared-circles/contributions';
 import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
+import { isContributionEvicted } from '@/lib/shared-circles/evictions';
 
 /** One shared circle plus whether the given person is currently linked to it by the local user. */
 export type PersonSharedCircleLink = {
@@ -67,13 +69,26 @@ export type PersonSharedCircles = {
   links: PersonSharedCircleLink[];
   /** Link (next=true) or unlink (next=false) the person to/from a shared circle. Optimistic. */
   toggle: (sharedCircleId: string, next: boolean) => void;
-  /** false until the first load resolves (or immediately, with no links, when there is no db). */
+  /**
+   * false until the first load resolves FOR THE CURRENT `personId` (or immediately, with no links,
+   * when there is no db). Callers that render an "in no shared circles" empty state must wait for
+   * this, or an unresolved load reads as a resolved "none".
+   */
   ready: boolean;
 };
+
+/** Stable empty result, so a caller reading through an unresolved subject doesn't re-render on identity. */
+const NO_LINKS: PersonSharedCircleLink[] = [];
 
 export function usePersonSharedCircles(personId: string | undefined): PersonSharedCircles {
   const [links, setLinks] = useState<PersonSharedCircleLink[]>([]);
   const [ready, setReady] = useState(false);
+  // Which subject `links`/`ready` actually describe. Callers may SWAP subjects mid-life — the
+  // Today deck resolves a card's pools only while its picker is open, so the id goes
+  // undefined → id — and the settled result for the previous subject must not read as a settled
+  // answer for the new one. Without this, opening a picker showed "you're not in any shared
+  // circles yet" for someone who is in several, until the real load landed a beat later.
+  const [resolvedFor, setResolvedFor] = useState<string | undefined>(personId);
   const activeRef = useRef(true);
   // Mirrors `links` for the toggle's not-joined guard, so reading the current
   // links there doesn't make the callback identity churn on every reload.
@@ -90,6 +105,7 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
       if (activeRef.current) {
         linksRef.current = [];
         setLinks([]);
+        setResolvedFor(personId);
         setReady(true);
       }
       return;
@@ -103,13 +119,24 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
     const mappedBySharedId = new Map(mappings.map((m) => [m.sharedCircleId, m]));
     const next: PersonSharedCircleLink[] = [];
     for (const circle of circles) {
+      const wireId = `${myId}:${personId}`;
       const row = myId
-        ? await getSharedCircleContribution(circle.id, `${myId}:${personId}`).catch(() => null)
+        ? await getSharedCircleContribution(circle.id, wireId).catch(() => null)
         : null;
+      // A contribution a peer has EVICTED is no longer in the pool, so this
+      // person is not currently shared into the circle — the picker must offer
+      // "+ Add" (which, being a deliberate re-add, clears the eviction) rather
+      // than "Remove" for a contact nobody can see. Same subtraction the board's
+      // roster applies; see `evictions.ts`.
+      const evictions = await listSharedCircleEvictions(circle.id).catch(() => []);
+      const evicted = isContributionEvicted(
+        { wireId, reAddedAt: row?.reAddedAt ?? null },
+        evictions,
+      );
       next.push({
         sharedCircleId: circle.id,
         name: circle.name,
-        isMember: !!row && !row.deleted,
+        isMember: !!row && !row.deleted && !evicted,
         localCircleKey: mappedBySharedId.get(circle.id)?.circleKey,
         onThisDevice: true,
       });
@@ -133,6 +160,7 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
     if (activeRef.current) {
       linksRef.current = next;
       setLinks(next);
+      setResolvedFor(personId);
       setReady(true);
     }
   }, [personId]);
@@ -191,7 +219,12 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
                 FULL_CONSENT,
                 Date.now(),
               );
-              if (change) await saveSharedContribution(sharedCircleId, change);
+              // Toggling a shared circle ON in a profile is a deliberate add,
+              // so it clears any eviction of this contribution — see
+              // `SaveContributionOptions.deliberateAdd`.
+              if (change) {
+                await saveSharedContribution(sharedCircleId, change, { deliberateAdd: true });
+              }
             }
           } else {
             await withdrawSharedContribution(sharedCircleId, personId);
@@ -205,5 +238,6 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
     [personId, reload],
   );
 
-  return { links, toggle, ready };
+  const settled = resolvedFor === personId;
+  return { links: settled ? links : NO_LINKS, toggle, ready: ready && settled };
 }

@@ -1,6 +1,6 @@
 /// <reference types="jest" />
 import { getPerson, getSetting } from '@/data/repository';
-import { getSharedCircleContribution } from '@/data/shared-circles';
+import { getSharedCircleContribution, listSharedCircleEvictions } from '@/data/shared-circles';
 import { resolveShareableAvatarThumb } from '@/lib/avatar-thumbnail';
 import {
   saveSharedContribution,
@@ -21,7 +21,12 @@ jest.mock('@/data/store', () => ({
   subscribe: () => () => {},
 }));
 jest.mock('@/data/repository', () => ({ getPerson: jest.fn(), getSetting: jest.fn() }));
-jest.mock('@/data/shared-circles', () => ({ getSharedCircleContribution: jest.fn() }));
+jest.mock('@/data/shared-circles', () => ({
+  getSharedCircleContribution: jest.fn(),
+  // No evictions in these scenarios; the idempotency guard subtracts them, so it
+  // just needs the accessor to resolve.
+  listSharedCircleEvictions: jest.fn(async () => []),
+}));
 // The avatar resolver is exercised in avatar-thumbnail.test.ts (inline pass-through
 // + file-ref→inline encode). Here it's mocked so these tests assert the WIRING:
 // auto-share hands it the person's photo uris and puts whatever it returns onto
@@ -37,6 +42,7 @@ jest.mock('@/lib/shared-circles/crypto', () => ({ getOrCreateParticipantIdentity
 const mockGetPerson = getPerson as jest.Mock;
 const mockGetSetting = getSetting as jest.Mock;
 const mockGetContribution = getSharedCircleContribution as jest.Mock;
+const mockListEvictions = listSharedCircleEvictions as jest.Mock;
 const mockSave = saveSharedContribution as jest.Mock;
 const mockWithdraw = withdrawSharedContribution as jest.Mock;
 const mockIdentity = getOrCreateParticipantIdentity as jest.Mock;
@@ -126,6 +132,7 @@ describe('applyDragShareActions', () => {
       photoFullUri: 'contact-avatars/ada.jpg',
     });
     mockGetContribution.mockResolvedValue(null);
+    mockListEvictions.mockResolvedValue([]);
     // Default: the file ref was encoded to a loadable inline thumbnail.
     mockResolveAvatar.mockResolvedValue('data:image/jpeg;base64,ENCODED');
     // saveSharedContribution reports whether it actually wrote (it bumps the store
@@ -190,6 +197,46 @@ describe('applyDragShareActions', () => {
     expect(res.contributed).toBe(true);
   });
 
+  it('should RE-CONTRIBUTE a live contribution a peer has evicted, rather than calling it already linked', async () => {
+    // Contribution ids are deterministic, so treating an evicted row as
+    // "already in the pool" would let one member's removal permanently bar its
+    // author from ever sharing that person again.
+    mockGetContribution.mockResolvedValue({ id: 'p-me:x', deleted: 0, name: 'Ada', reAddedAt: null });
+    mockListEvictions.mockResolvedValue([
+      {
+        id: 'sc-1:peer:ev1',
+        sharedCircleId: 'sc-1',
+        contributorId: 'peer',
+        targetContributionId: 'p-me:x',
+        updatedAt: 900,
+        revoked: 0,
+      },
+    ]);
+
+    const res = await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
+
+    expect(res.contributed).toBe(true);
+  });
+
+  it('should mark that re-contribute as a DELIBERATE add, which is what clears the eviction', async () => {
+    mockGetContribution.mockResolvedValue({ id: 'p-me:x', deleted: 0, name: 'Ada', reAddedAt: null });
+    mockListEvictions.mockResolvedValue([
+      {
+        id: 'sc-1:peer:ev1',
+        sharedCircleId: 'sc-1',
+        contributorId: 'peer',
+        targetContributionId: 'p-me:x',
+        updatedAt: 900,
+        revoked: 0,
+      },
+    ]);
+
+    await applyDragShareActions({ contribute: 'sc-1' }, 'x', 1000);
+
+    const [, , options] = mockSave.mock.calls[0];
+    expect(options).toEqual({ deliberateAdd: true });
+  });
+
   it('should withdraw the owner contribution on drag-out and report withdrawn', async () => {
     const res = await applyDragShareActions({ withdraw: 'sc-1' }, 'x', 2000);
 
@@ -223,6 +270,7 @@ describe('autoContributeToSharedCircle', () => {
       contactNote: 'met at PyCon',
     });
     mockGetContribution.mockResolvedValue(null);
+    mockListEvictions.mockResolvedValue([]);
   });
 
   it('should contribute the contact (all fields) when the circle is shared', async () => {

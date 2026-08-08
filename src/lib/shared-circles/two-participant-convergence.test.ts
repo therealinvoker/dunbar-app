@@ -40,7 +40,27 @@ type DeviceStore = {
   circles: Map<string, { id: string; name: string; circleKey: string; myRole: string }>;
   members: Map<string, LocalMember>;
   contributions: Map<string, LocalContribution>;
+  /** one member's removals of OTHER members' contributions — never a write to the target */
+  evictions: Map<string, LocalEviction>;
   cursors: Map<string, number>;
+  /** relay ops committed locally but not yet acked — the durable-delivery queue */
+  outbox: Map<string, LocalOutboxEntry>;
+};
+type LocalEviction = {
+  id: string;
+  sharedCircleId: string;
+  contributorId: string;
+  targetContributionId: string;
+  updatedAt: number;
+  revoked: 0 | 1;
+};
+type LocalOutboxEntry = {
+  id: string;
+  sharedCircleId: string;
+  kind: 'contribution' | 'eviction';
+  subjectId: string;
+  updatedAt: number;
+  createdAt: number;
 };
 type LocalMember = {
   sharedCircleId: string;
@@ -63,6 +83,8 @@ type LocalContribution = {
   updatedAt: number;
   deleted: 0 | 1;
   contributorLocalPersonId: string | null;
+  /** when the AUTHOR last deliberately (re-)added this contact — out-ranks an older eviction */
+  reAddedAt: number | null;
 };
 
 function emptyDevice(): DeviceStore {
@@ -71,7 +93,9 @@ function emptyDevice(): DeviceStore {
     circles: new Map(),
     members: new Map(),
     contributions: new Map(),
+    evictions: new Map(),
     cursors: new Map(),
+    outbox: new Map(),
   };
 }
 
@@ -117,6 +141,53 @@ jest.mock('@/data/shared-circles', () => ({
   upsertSharedCircleContribution: jest.fn(async (row: LocalContribution) => {
     mockWorld.active.contributions.set(row.id, row);
   }),
+  getSharedCircleContributionByRowId: jest.fn(
+    async (rowId: string) => mockWorld.active.contributions.get(rowId) ?? null,
+  ),
+  localContribIdOf: (rowId: string) => rowId.split(':').slice(2).join(':'),
+  // Evictions live in their OWN table. Nothing here ever writes a contribution
+  // row, which is what makes "B removed A's contact" and "A's row is untouched"
+  // both assertable in the same test.
+  upsertSharedCircleEviction: jest.fn(async (row: LocalEviction) => {
+    mockWorld.active.evictions.set(row.id, row);
+  }),
+  listSharedCircleEvictions: jest.fn(async (circleId: string) =>
+    [...mockWorld.active.evictions.values()].filter((row) => row.sharedCircleId === circleId),
+  ),
+  getSharedCircleEviction: jest.fn(
+    async (circleId: string, wireId: string) =>
+      mockWorld.active.evictions.get(`${circleId}:${wireId}`) ?? null,
+  ),
+  getSharedCircleEvictionByRowId: jest.fn(
+    async (rowId: string) => mockWorld.active.evictions.get(rowId) ?? null,
+  ),
+  // The per-device relay outbox — real behaviour, so the durable-delivery retry
+  // is exercised against the fake relay rather than stubbed out.
+  enqueueSharedCircleOp: jest.fn(
+    async (input: { sharedCircleId: string; kind: string; subjectId: string; updatedAt: number }) => {
+      const id = `${input.kind}:${input.subjectId}`;
+      const existing = mockWorld.active.outbox.get(id);
+      mockWorld.active.outbox.set(id, {
+        id,
+        sharedCircleId: input.sharedCircleId,
+        kind: input.kind as 'contribution' | 'eviction',
+        subjectId: input.subjectId,
+        updatedAt: input.updatedAt,
+        createdAt: existing?.createdAt ?? input.updatedAt,
+      });
+    },
+  ),
+  listSharedCircleOutbox: jest.fn(async (circleId: string) =>
+    [...mockWorld.active.outbox.values()]
+      .filter((row) => row.sharedCircleId === circleId)
+      .sort((a, b) => a.createdAt - b.createdAt),
+  ),
+  clearSharedCircleOutboxEntry: jest.fn(async (id: string, updatedAt: number) => {
+    if (mockWorld.active.outbox.get(id)?.updatedAt === updatedAt) mockWorld.active.outbox.delete(id);
+  }),
+  dropSharedCircleOutboxEntry: jest.fn(async (id: string) => {
+    mockWorld.active.outbox.delete(id);
+  }),
   // Imported by `contributions.ts` at module load (only the orphan prune uses
   // them); present so the module resolves.
   listSharedCircleRegistryIds: jest.fn(async () => [...mockWorld.active.circles.keys()]),
@@ -125,8 +196,19 @@ jest.mock('@/data/shared-circles', () => ({
 }));
 
 /* eslint-disable import/first */
-import { FULL_CONSENT, buildConsentedContribution, saveSharedContribution } from './contributions';
+import {
+  FULL_CONSENT,
+  buildConsentedContribution,
+  saveSharedContribution,
+  withdrawSharedContribution,
+} from './contributions';
 import { getOrCreateParticipantIdentity, toBase64 } from './crypto';
+import {
+  evictSharedContribution,
+  isContributionEvicted,
+  restoreEvictedContribution,
+} from './evictions';
+import { flushPendingOps } from './outbox';
 import { pullAndApply, resetSharedCirclePullThrottleForTests } from './sync';
 
 // --- The fake relay --------------------------------------------------------
@@ -137,6 +219,8 @@ type RelayState = {
   ops: { seq: number; contributorId: string; ciphertext: string; sig: string }[];
   /** Force `GET /members` to fail, standing in for an unreachable/blocked relay. */
   membersReachable: boolean;
+  /** Force `POST /ops` to fail, standing in for writing while offline. */
+  opsWritable: boolean;
   /** Mirrors the worker's `OPS_PAGE_LIMIT`, lowered so a test can span pages. */
   opsPageLimit: number;
 };
@@ -178,6 +262,7 @@ async function fakeRelayFetch(input: string, init?: RequestInit): Promise<Respon
   }
 
   if (url.pathname === `/api/circle/${CIRCLE_ID}/ops` && method === 'POST') {
+    if (!relay.opsWritable) return jsonResponse({ error: 'unavailable' }, 503);
     const body = JSON.parse(String(init?.body ?? '{}')) as {
       contributorId: string;
       ciphertext: string;
@@ -212,15 +297,43 @@ async function participantIdOf(device: 'A' | 'B'): Promise<string> {
   });
 }
 
-/** The names a device would render as pooled cards — live rows only, as the board does. */
+/**
+ * The names a device would render as pooled cards. Applies the SAME two-part
+ * visibility rule the board's roster does: not withdrawn by its author, and not
+ * hidden by a live eviction.
+ */
 function pooledNames(device: 'A' | 'B'): string[] {
+  const evictions = [...mockWorld[device].evictions.values()].filter(
+    (e) => e.sharedCircleId === CIRCLE_ID,
+  );
   return [...mockWorld[device].contributions.values()]
     .filter((c) => c.sharedCircleId === CIRCLE_ID && c.deleted === 0)
+    .filter((c) => !isContributionEvicted({ wireId: wireIdOf(c), reAddedAt: c.reAddedAt }, evictions))
     .map((c) => c.name)
     .sort();
 }
 
-/** Contribute a contact through the REAL local-write + publish path. */
+/** PURE: the WIRE id `<contributorId>:<localContribId>` an eviction targets. */
+function wireIdOf(row: LocalContribution): string {
+  return `${row.contributorId}:${row.id.split(':').slice(2).join(':')}`;
+}
+
+/** Remove a PEER's contribution from the pool through the real eviction path. */
+async function evict(device: 'A' | 'B', targetWireId: string, at: number): Promise<void> {
+  await on(device, () => evictSharedContribution(CIRCLE_ID, targetWireId, at));
+}
+
+/** Take back this device's own eviction. */
+async function unevict(device: 'A' | 'B', targetWireId: string, at: number): Promise<void> {
+  await on(device, () => restoreEvictedContribution(CIRCLE_ID, targetWireId, at));
+}
+
+/**
+ * Contribute a contact through the REAL local-write + publish path, as a
+ * DELIBERATE add — what a drag onto the shared column or the profile toggle
+ * does. That intent is what stamps `reAddedAt`, so re-running this on an evicted
+ * contact is the resurrection path.
+ */
 async function contribute(device: 'A' | 'B', name: string, at: number): Promise<void> {
   await on(device, async () => {
     const change = buildConsentedContribution(
@@ -228,14 +341,24 @@ async function contribute(device: 'A' | 'B', name: string, at: number): Promise<
       FULL_CONSENT,
       at,
     );
-    await saveSharedContribution(CIRCLE_ID, change!);
+    await saveSharedContribution(CIRCLE_ID, change!, { deliberateAdd: true });
   });
+}
+
+/** Withdraw a contact through the REAL local-write + publish path. */
+async function withdraw(device: 'A' | 'B', name: string, at: number): Promise<void> {
+  await on(device, () => withdrawSharedContribution(CIRCLE_ID, `local-${name.toLowerCase()}`, at));
 }
 
 /** A pull always re-arms the per-circle throttle first: both devices share one circle id. */
 async function pull(device: 'A' | 'B'): Promise<number> {
   resetSharedCirclePullThrottleForTests();
   return on(device, () => pullAndApply(CIRCLE_ID));
+}
+
+/** One scheduler tick's worth of PUSH for a device — what retries an unsent op. */
+async function flush(device: 'A' | 'B'): Promise<number> {
+  return on(device, () => flushPendingOps(CIRCLE_ID));
 }
 
 /**
@@ -299,7 +422,13 @@ beforeEach(() => {
   mockWorld.A = emptyDevice();
   mockWorld.B = emptyDevice();
   mockWorld.active = mockWorld.A;
-  relay = { members: new Map(), ops: [], membersReachable: true, opsPageLimit: 500 };
+  relay = {
+    members: new Map(),
+    ops: [],
+    membersReachable: true,
+    opsWritable: true,
+    opsPageLimit: 500,
+  };
   resetSharedCirclePullThrottleForTests();
   (globalThis as { fetch: unknown }).fetch = jest.fn(fakeRelayFetch);
 });
@@ -478,5 +607,303 @@ describe('an ejected member stays ejected', () => {
 
     expect(pooledNames('A')).toEqual(['Charles']);
     expect(mockWorld.A.cursors.get(CIRCLE_ID)).toBe(2);
+  });
+});
+
+describe('a change made while offline still reaches the other member', () => {
+  it('should publish nothing while the relay is unwritable, then deliver it on a later tick', async () => {
+    // THE BUG: the publish was best-effort and unrecorded, so a withdraw made
+    // offline was applied locally and never reached a single peer, indefinitely
+    // — while the confirmation copy promised it had reached everyone.
+    await seedOwnedAndJoined();
+    await pull('B');
+    relay.opsWritable = false;
+    const opsBefore = relay.ops.length;
+
+    await withdraw('A', 'Charles', 300);
+
+    const appendedWhileOffline = relay.ops.length - opsBefore;
+    expect(appendedWhileOffline).toBe(0);
+
+    relay.opsWritable = true;
+    await flush('A');
+    await pull('B');
+
+    expect(pooledNames('B')).toEqual([]);
+  });
+
+  it('should coalesce several offline edits into ONE op carrying the final state', async () => {
+    await seedOwnedAndJoined();
+    relay.opsWritable = false;
+
+    await contribute('A', 'Ida', 300);
+    await on('A', async () => {
+      const edited = buildConsentedContribution(
+        { localContribId: 'local-ida', name: 'Ida Lovelace', phone: '555', email: null, note: null },
+        FULL_CONSENT,
+        400,
+      );
+      await saveSharedContribution(CIRCLE_ID, edited!);
+      const again = buildConsentedContribution(
+        { localContribId: 'local-ida', name: 'Ida B. Lovelace', phone: '555', email: null, note: null },
+        FULL_CONSENT,
+        500,
+      );
+      await saveSharedContribution(CIRCLE_ID, again!);
+    });
+
+    relay.opsWritable = true;
+    const opsBefore = relay.ops.length;
+    await flush('A');
+    await pull('B');
+
+    const appended = relay.ops.length - opsBefore;
+    expect(appended).toBe(1);
+    expect(pooledNames('B')).toEqual(['Charles', 'Ida B. Lovelace']);
+  });
+
+  it('should clear the pending state on a successful publish so nothing republishes forever', async () => {
+    await seedOwnedAndJoined();
+
+    await contribute('A', 'Ida', 300);
+    const opsAfterFirstSend = relay.ops.length;
+    await flush('A');
+    await flush('A');
+
+    expect(relay.ops.length).toBe(opsAfterFirstSend);
+  });
+
+  it('should never let a delayed withdraw remove a contact its author has since re-added', async () => {
+    // The retry is indefinite, so a withdraw can land an hour late. LWW orders by
+    // `updatedAt`, and the flush re-reads the CURRENT row — so the send that
+    // finally lands carries the re-add, not the stale tombstone.
+    await seedOwnedAndJoined();
+    relay.opsWritable = false;
+    await withdraw('A', 'Charles', 300);
+
+    await on('A', async () => {
+      const readd = buildConsentedContribution(
+        { localContribId: 'local-charles', name: 'Charles', phone: null, email: null, note: null },
+        FULL_CONSENT,
+        400,
+      );
+      await saveSharedContribution(CIRCLE_ID, readd!);
+    });
+
+    relay.opsWritable = true;
+    await flush('A');
+    await pull('B');
+
+    expect(pooledNames('B')).toEqual(['Charles']);
+  });
+});
+
+describe('any member can remove a contact another member contributed', () => {
+  it("should take Ada's contact out of the pool for BOTH members when Grace removes it", async () => {
+    const { adaId } = await seedOwnedAndJoined();
+    await pull('B');
+
+    await evict('B', `${adaId}:local-charles`, 300);
+    await pull('A');
+
+    const visibleToAda = pooledNames('A');
+    expect(visibleToAda).toEqual([]);
+  });
+
+  it('should take it out of the pool for the member who removed it too', async () => {
+    const { adaId } = await seedOwnedAndJoined();
+    await pull('B');
+
+    await evict('B', `${adaId}:local-charles`, 300);
+
+    const visibleToGrace = pooledNames('B');
+    expect(visibleToGrace).toEqual([]);
+  });
+
+  it('should reach a THIRD member who only learns about the removal from the op log', async () => {
+    // Carol joins after the fact and replays the whole log from seq 0 — the
+    // eviction has to converge for someone who never saw the contact live.
+    const { adaId } = await seedOwnedAndJoined();
+    await pull('B');
+    await evict('B', `${adaId}:local-charles`, 300);
+
+    mockWorld.A.cursors.set(CIRCLE_ID, 0);
+    mockWorld.A.contributions.clear();
+    mockWorld.A.evictions.clear();
+    await pull('A');
+
+    const visibleAfterReplay = pooledNames('A');
+    expect(visibleAfterReplay).toEqual([]);
+  });
+
+  it("should NEVER write the contributor's own contribution row", async () => {
+    // The whole point of an eviction being the evictor's own row: A's data is
+    // byte-for-byte what it was, and only the pooled VIEW subtracts it.
+    const { adaId } = await seedOwnedAndJoined();
+    await pull('B');
+    const rowBefore = { ...mockWorld.A.contributions.get(`${CIRCLE_ID}:${adaId}:local-charles`)! };
+
+    await evict('B', `${adaId}:local-charles`, 300);
+    await pull('A');
+
+    const rowAfter = mockWorld.A.contributions.get(`${CIRCLE_ID}:${adaId}:local-charles`);
+    expect(rowAfter).toEqual(rowBefore);
+  });
+
+  it('should still be a LIVE (never tombstoned) row underneath the removal', async () => {
+    const { adaId } = await seedOwnedAndJoined();
+    await pull('B');
+
+    await evict('B', `${adaId}:local-charles`, 300);
+    await pull('A');
+
+    const deletedFlag = mockWorld.A.contributions.get(`${CIRCLE_ID}:${adaId}:local-charles`)?.deleted;
+    expect(deletedFlag).toBe(0);
+  });
+
+  it('should write the eviction in the EVICTOR\u2019s own id namespace, so the ownership guard admits it', async () => {
+    const { adaId, graceId } = await seedOwnedAndJoined();
+    await pull('B');
+
+    await evict('B', `${adaId}:local-charles`, 300);
+
+    const evictionRow = [...mockWorld.B.evictions.values()][0];
+    expect(evictionRow.id.startsWith(`${CIRCLE_ID}:${graceId}:`)).toBe(true);
+  });
+
+  it('should restore the contact everywhere when the evictor takes their removal back', async () => {
+    const { adaId } = await seedOwnedAndJoined();
+    await pull('B');
+    await evict('B', `${adaId}:local-charles`, 300);
+    await pull('A');
+
+    await unevict('B', `${adaId}:local-charles`, 400);
+    await pull('A');
+
+    const visibleAgain = pooledNames('A');
+    expect(visibleAgain).toEqual(['Charles']);
+  });
+
+  it('should let the contributor bring the contact back by deliberately RE-ADDING it', async () => {
+    // Contribution ids are deterministic, so without the resurrection rule one
+    // eviction would bar Ada from ever sharing Charles again — a griefing vector
+    // now that any member can evict.
+    const { adaId } = await seedOwnedAndJoined();
+    await pull('B');
+    await evict('B', `${adaId}:local-charles`, 300);
+    await pull('A');
+
+    await contribute('A', 'Charles', 400);
+    await pull('B');
+
+    const visibleToGrace = pooledNames('B');
+    expect(visibleToGrace).toEqual(['Charles']);
+  });
+
+  it('should NOT bring it back on a plain edit, which is not a deliberate re-add', async () => {
+    // An edit and a re-add produce the identical row diff, so intent has to come
+    // from the caller. A write that merely propagates changed FIELDS leaves the
+    // re-add stamp alone, and the eviction keeps out-ranking it.
+    const { adaId } = await seedOwnedAndJoined();
+    await pull('B');
+    await evict('B', `${adaId}:local-charles`, 300);
+    await pull('A');
+
+    await on('A', async () => {
+      const edited = buildConsentedContribution(
+        { localContribId: 'local-charles', name: 'Charles Babbage', phone: '5551234', email: null, note: null },
+        FULL_CONSENT,
+        400,
+      );
+      await saveSharedContribution(CIRCLE_ID, edited!);
+    });
+    await pull('B');
+
+    const stillRemoved = pooledNames('B');
+    expect(stillRemoved).toEqual([]);
+  });
+
+  it('should carry the author\u2019s re-add stamp to peers, so they agree on what is visible', async () => {
+    // The stamp is what every device compares the eviction against, so it has to
+    // travel in the op — a peer computing visibility from a null stamp would keep
+    // the contact hidden forever while its author sees it back in the pool.
+    const { adaId } = await seedOwnedAndJoined();
+    await pull('B');
+    await evict('B', `${adaId}:local-charles`, 300);
+    await pull('A');
+
+    await contribute('A', 'Charles', 400);
+    await pull('B');
+
+    const stampOnGracesDevice = mockWorld.B.contributions.get(
+      `${CIRCLE_ID}:${adaId}:local-charles`,
+    )?.reAddedAt;
+    expect(stampOnGracesDevice).toBe(400);
+  });
+
+  it('should be idempotent under a full replay of the op log', async () => {
+    const { adaId } = await seedOwnedAndJoined();
+    await pull('B');
+    await evict('B', `${adaId}:local-charles`, 300);
+    await pull('A');
+
+    mockWorld.A.cursors.set(CIRCLE_ID, 0);
+    const appliedOnReplay = await pull('A');
+
+    // Every replayed op loses its own strict-`>` LWW comparison, eviction
+    // included, so a re-pull writes nothing at all.
+    expect(appliedOnReplay).toBe(0);
+  });
+
+  it('should converge to the same state regardless of the order the ops arrive in', async () => {
+    // Ada re-adds at 400 AFTER Grace's eviction at 300, but Ada's op reaches
+    // Grace's device first. Ordering is by `updatedAt`, not by arrival, so the
+    // later re-add wins either way.
+    const { adaId } = await seedOwnedAndJoined();
+    await pull('B');
+    await evict('B', `${adaId}:local-charles`, 300);
+    await pull('A');
+    await contribute('A', 'Charles', 400);
+
+    mockWorld.B.cursors.set(CIRCLE_ID, 0);
+    mockWorld.B.contributions.clear();
+    mockWorld.B.evictions.clear();
+    await pull('B');
+
+    const converged = pooledNames('B');
+    expect(converged).toEqual(['Charles']);
+  });
+
+  it('should deliver an eviction made OFFLINE on a later tick, inheriting the durable retry', async () => {
+    const { adaId } = await seedOwnedAndJoined();
+    await pull('B');
+    relay.opsWritable = false;
+
+    await evict('B', `${adaId}:local-charles`, 300);
+    await pull('A');
+
+    const stillVisibleToAda = pooledNames('A');
+    expect(stillVisibleToAda).toEqual(['Charles']);
+
+    relay.opsWritable = true;
+    await flush('B');
+    await pull('A');
+
+    const removedAfterRetry = pooledNames('A');
+    expect(removedAfterRetry).toEqual([]);
+  });
+
+  it('should reuse ONE eviction row across an evict \u2192 un-evict \u2192 evict cycle', async () => {
+    // A fresh row per removal would leave the earlier LIVE rows hiding the
+    // contact forever, so un-evicting would silently stop working.
+    const { adaId } = await seedOwnedAndJoined();
+    await pull('B');
+
+    await evict('B', `${adaId}:local-charles`, 300);
+    await unevict('B', `${adaId}:local-charles`, 400);
+    await evict('B', `${adaId}:local-charles`, 500);
+
+    const rowCount = mockWorld.B.evictions.size;
+    expect(rowCount).toBe(1);
   });
 });

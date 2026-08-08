@@ -42,6 +42,8 @@ const makePooled = (
   email: null,
   note: null,
   photoThumb: null,
+  wireId: id.split(':').slice(1).join(':') || id,
+  contributorId: id.split(':')[1] ?? 'me',
   mine: true,
   ...extra,
 });

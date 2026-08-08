@@ -337,7 +337,9 @@ export function ShareCircleView({
         FULL_CONSENT,
         now,
       );
-      if (change) await saveSharedContribution(targetId, change);
+      // Picking people on the Share screen is a deliberate add — see
+      // `SaveContributionOptions.deliberateAdd`.
+      if (change) await saveSharedContribution(targetId, change, { deliberateAdd: true });
     }
 
     // Mint the invite EAGERLY (not deferred to send/deliver): the copy button,

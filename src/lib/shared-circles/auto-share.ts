@@ -15,8 +15,9 @@
  */
 
 import { getPerson, getSetting } from '@/data/repository';
-import { getSharedCircleContribution } from '@/data/shared-circles';
+import { getSharedCircleContribution, listSharedCircleEvictions } from '@/data/shared-circles';
 import { resolveShareableAvatarThumb } from '@/lib/avatar-thumbnail';
+import { isContributionEvicted } from '@/lib/shared-circles/evictions';
 import {
   buildConsentedContribution,
   FULL_CONSENT,
@@ -99,13 +100,22 @@ export async function applyDragShareActions(
       // Idempotency is scoped to THIS shared circle (Case B): the same person can
       // live in several shared circles, so a live row in one must not suppress a
       // contribute to another.
-      const existing = await getSharedCircleContribution(
-        actions.contribute,
-        `${identity.participantId}:${personId}`,
-      );
+      const wireId = `${identity.participantId}:${personId}`;
+      const existing = await getSharedCircleContribution(actions.contribute, wireId);
       // Idempotent: a live (non-tombstoned) contribution means it's already in
       // the pool. A withdrawn one is fine to re-contribute (the drag re-added it).
-      if (existing && !existing.deleted) {
+      //
+      // …and so is an EVICTED one, which is why the check subtracts evictions
+      // rather than reading `deleted` alone. Contribution ids are deterministic,
+      // so treating an evicted row as "already linked" would let one member's
+      // removal permanently bar its author from ever re-sharing that person. This
+      // drag IS the deliberate re-add that clears it (see `resolveReAddStamp`).
+      const evictions = await listSharedCircleEvictions(actions.contribute);
+      const evicted = isContributionEvicted(
+        { wireId, reAddedAt: existing?.reAddedAt ?? null },
+        evictions,
+      );
+      if (existing && !existing.deleted && !evicted) {
         result.alreadyLinked = true;
         return result;
       }
@@ -131,7 +141,14 @@ export async function applyDragShareActions(
         FULL_CONSENT,
         now,
       );
-      if (change) result.contributed = await saveSharedContribution(actions.contribute, change);
+      // A drag onto a shared column (or the profile toggle routed here) is the
+      // user DELIBERATELY putting this contact in the pool, so it stamps the
+      // re-add that clears any earlier eviction of the same contribution.
+      if (change) {
+        result.contributed = await saveSharedContribution(actions.contribute, change, {
+          deliberateAdd: true,
+        });
+      }
     }
   } catch {
     // Best-effort: a drag must never fail because the pool write did.

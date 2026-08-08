@@ -23,10 +23,12 @@ jest.mock('expo-router', () => {
 });
 
 const mockListContributions = jest.fn();
+const mockListEvictions = jest.fn();
 jest.mock('@/data/shared-circles', () => ({
   listSharedCircleContributions: (...a: unknown[]) => mockListContributions(...a),
   // Real-shaped: the local half is everything from the 3rd colon-part onward.
   localContribIdOf: (rowId: string) => rowId.split(':').slice(2).join(':'),
+  listSharedCircleEvictions: (circleId: string) => mockListEvictions(circleId),
 }));
 
 const mockIdentity = jest.fn();
@@ -53,6 +55,7 @@ async function renderRosters(ids: readonly string[]): Promise<{ current: SharedC
 beforeEach(() => {
   dbHolder.hasDatabase = true;
   mockIdentity.mockReset().mockResolvedValue({ participantId: 'me' });
+  mockListEvictions.mockReset().mockResolvedValue([]);
   mockListContributions.mockReset().mockResolvedValue([
     {
       id: 'sc-1:me:p1',
@@ -135,5 +138,91 @@ describe('useSharedCircleRosters', () => {
 
     expect(handle.current).toEqual({});
     expect(mockListContributions).not.toHaveBeenCalled();
+  });
+
+  it('should expose the WIRE id an eviction targets, which is not the local row id', async () => {
+    const handle = await renderRosters(['sc-1']);
+
+    const roster = handle.current['sc-1'];
+
+    expect(roster[1].wireId).toBe('peer:x9');
+  });
+});
+
+describe('useSharedCircleRosters visibility under evictions', () => {
+  const eviction = (over: Record<string, unknown> = {}) => ({
+    id: 'sc-1:me:ev1',
+    sharedCircleId: 'sc-1',
+    contributorId: 'me',
+    targetContributionId: 'peer:x9',
+    updatedAt: 500,
+    revoked: 0,
+    ...over,
+  });
+
+  it('should subtract a contribution a member has evicted, without touching its row', async () => {
+    mockListEvictions.mockResolvedValue([eviction()]);
+
+    const handle = await renderRosters(['sc-1']);
+    const names = handle.current['sc-1'].map((row) => row.name);
+
+    expect(names).toEqual(['Ada Lovelace']);
+  });
+
+  it('should show it again once the eviction is revoked', async () => {
+    mockListEvictions.mockResolvedValue([eviction({ revoked: 1 })]);
+
+    const handle = await renderRosters(['sc-1']);
+    const names = handle.current['sc-1'].map((row) => row.name);
+
+    expect(names).toEqual(['Ada Lovelace', 'Grace Hopper']);
+  });
+
+  it("should show it again when the contributor's re-add out-ranks the eviction", async () => {
+    mockListContributions.mockResolvedValue([
+      {
+        id: 'sc-1:peer:x9',
+        sharedCircleId: 'sc-1',
+        contributorId: 'peer',
+        contributorLocalPersonId: 'x9',
+        name: 'Grace Hopper',
+        phone: null,
+        email: null,
+        note: null,
+        photoThumb: null,
+        deleted: 0,
+        reAddedAt: 900,
+      },
+    ]);
+    mockListEvictions.mockResolvedValue([eviction()]);
+
+    const handle = await renderRosters(['sc-1']);
+    const names = handle.current['sc-1'].map((row) => row.name);
+
+    expect(names).toEqual(['Grace Hopper']);
+  });
+
+  it('should record WHO removed a resurrected contact, so its return is not a mystery', async () => {
+    mockListContributions.mockResolvedValue([
+      {
+        id: 'sc-1:peer:x9',
+        sharedCircleId: 'sc-1',
+        contributorId: 'peer',
+        contributorLocalPersonId: 'x9',
+        name: 'Grace Hopper',
+        phone: null,
+        email: null,
+        note: null,
+        photoThumb: null,
+        deleted: 0,
+        reAddedAt: 900,
+      },
+    ]);
+    mockListEvictions.mockResolvedValue([eviction()]);
+
+    const handle = await renderRosters(['sc-1']);
+    const { wasRemovedBy } = handle.current['sc-1'][0];
+
+    expect(wasRemovedBy).toBe('me');
   });
 });

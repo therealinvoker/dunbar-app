@@ -162,6 +162,21 @@ export type CirclesBoardProps = {
    */
   onWithdrawFromShared?: (sharedCircleId: string, localContribId: string) => void | Promise<unknown>;
   /**
+   * Remove a PEER'S pooled contribution when its card is dragged OUT of the
+   * shared column — the peer counterpart of {@link onWithdrawFromShared}, and the
+   * same action the shared-contact detail screen's "Remove from this shared
+   * circle" offers. Takes the WIRE contribution id
+   * (`<contributorParticipantId>:<localContribId>`) because that is what an
+   * EVICTION targets. Writes only this participant's own eviction row: the
+   * contributor's contribution row, their copy of the person, and every local
+   * `people` record are untouched. Absent → peer pooled cards can be dragged but
+   * releasing them off-column does nothing.
+   */
+  onRemoveFromSharedPool?: (
+    sharedCircleId: string,
+    wireContributionId: string,
+  ) => void | Promise<unknown>;
+  /**
    * Open a shared circle's pooled-detail view (`/shared-circle/[id]`) — used by
    * the header's "Shared with …" indicator so a tap jumps to the pool. Optional;
    * absent → the indicator is a non-interactive badge.

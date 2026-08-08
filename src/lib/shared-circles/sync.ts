@@ -35,10 +35,12 @@ import {
   getOpCursor,
   getSharedCircle,
   getSharedCircleContribution,
+  getSharedCircleEviction,
   listSharedCircleMembers,
   setOpCursor,
   sharedContributionRowId,
   upsertSharedCircleContribution,
+  upsertSharedCircleEviction,
   upsertSharedCircleMember,
 } from '@/data/shared-circles';
 import {
@@ -121,6 +123,14 @@ export type ContributionOpPayload = {
   updatedAt: number;
   /** 0 = live, 1 = tombstoned (withdrawn). */
   deleted: 0 | 1;
+  /**
+   * When the AUTHOR last DELIBERATELY (re-)added this contact to the pool (null
+   * = never). Every member needs the same value because it is what decides
+   * whether a peer's earlier EVICTION still hides this contribution — see
+   * {@link import('@/lib/shared-circles/evictions').isContributionEvicted}.
+   * Older clients simply ignore the field.
+   */
+  reAddedAt?: number | null;
 };
 
 /** A local contribution change the caller wants to publish as an op. */
@@ -134,7 +144,60 @@ export type LocalContributionChange = {
   photoThumb?: string | null;
   updatedAt: number;
   deleted?: boolean;
+  /** see {@link ContributionOpPayload.reAddedAt} — stamped only by a deliberate re-add */
+  reAddedAt?: number | null;
 };
+
+/**
+ * The decrypted EVICTION payload — one member's request that a contribution
+ * CONTRIBUTED BY SOMEONE ELSE leave the shared pool.
+ *
+ * THE SECURITY SHAPE: the eviction's own `id` is minted in the EVICTOR's
+ * namespace (`<evictorParticipantId>:<uuid>`), and it merely NAMES the
+ * contribution it hides in {@link targetContributionId}. So the existing
+ * "signer must equal the id prefix" check in {@link verifyAndDecodeOp} admits it
+ * WITHOUT being relaxed, nobody ever writes into another participant's id space,
+ * and the relay — which only checks the signature against the contributor's
+ * registered key — needs no change at all.
+ *
+ * FORWARD COMPATIBILITY: `name` and `deleted` are not eviction concepts. They
+ * are here so a client that predates this op kind decodes the payload as an
+ * ordinary, already-tombstoned contribution under an id that collides with
+ * nothing, applies it as an inert row, and moves its cursor on. Without them an
+ * older client would try to write a contribution with no name and stall its own
+ * pull. The eviction's real live/withdrawn state is {@link revoked}.
+ */
+export type EvictionOpPayload = {
+  kind: 'eviction';
+  /** `<evictorParticipantId>:<uuid>` */
+  id: string;
+  /** the WIRE id `<authorParticipantId>:<localContribId>` of the contribution to hide */
+  targetContributionId: string;
+  /** 0 = the removal stands, 1 = the evictor took it back (the contact returns) */
+  revoked: 0 | 1;
+  updatedAt: number;
+  /** ALWAYS `''` — see the forward-compatibility note above */
+  name: string;
+  /** ALWAYS 1 — see the forward-compatibility note above */
+  deleted: 1;
+};
+
+/** A local eviction change the caller wants to publish as an op. */
+export type LocalEvictionChange = {
+  /** the eviction's own local id, NOT namespaced (`<uuid>`) */
+  localEvictionId: string;
+  targetContributionId: string;
+  updatedAt: number;
+  revoked?: boolean;
+};
+
+/** Either decrypted op body. Discriminated by the `kind` field, absent on a contribution. */
+export type AnyOpPayload = ContributionOpPayload | EvictionOpPayload;
+
+/** PURE: whether a decoded payload is an eviction rather than a contribution. */
+export function isEvictionPayload(payload: AnyOpPayload): payload is EvictionOpPayload {
+  return (payload as EvictionOpPayload).kind === 'eviction';
+}
 
 /** The identity fields {@link buildContributionOp} needs (from crypto's identity). */
 export type SigningIdentity = {
@@ -171,7 +234,43 @@ export function buildContributionOp(
     photoThumb: change.photoThumb ?? null,
     updatedAt: change.updatedAt,
     deleted: change.deleted ? 1 : 0,
+    reAddedAt: change.reAddedAt ?? null,
   };
+  return sealOp(sharedCircleId, payload, circleKey, identity);
+}
+
+/**
+ * PURE: build a signed + encrypted EVICTION op. Identical machinery to
+ * {@link buildContributionOp} — same circle key, same {@link canonicalOp}
+ * signature parts — and, critically, the same id rule: the payload id is
+ * `<signer>:<localEvictionId>`, so the receive-side ownership check passes with
+ * no exception carved out for this op kind.
+ */
+export function buildEvictionOp(
+  sharedCircleId: string,
+  change: LocalEvictionChange,
+  circleKey: Uint8Array,
+  identity: SigningIdentity,
+): OpPayload {
+  const payload: EvictionOpPayload = {
+    kind: 'eviction',
+    id: `${identity.participantId}:${change.localEvictionId}`,
+    targetContributionId: change.targetContributionId,
+    revoked: change.revoked ? 1 : 0,
+    updatedAt: change.updatedAt,
+    name: '',
+    deleted: 1,
+  };
+  return sealOp(sharedCircleId, payload, circleKey, identity);
+}
+
+/** Encrypt a payload under the circle key and sign the canonical op parts over it. */
+function sealOp(
+  sharedCircleId: string,
+  payload: AnyOpPayload,
+  circleKey: Uint8Array,
+  identity: SigningIdentity,
+): OpPayload {
   const ciphertext = encryptPayload(payload, circleKey);
   const sig = signMessage(
     canonicalOp({ circleId: sharedCircleId, contributorId: identity.participantId, ciphertext }),
@@ -187,7 +286,7 @@ export type OpRejectionReason =
   | 'undecryptable'
   | 'contributor-mismatch';
 
-export type DecodedOp = { contributorId: string; payload: ContributionOpPayload };
+export type DecodedOp = { contributorId: string; payload: AnyOpPayload };
 export type VerifyResult =
   | { ok: true; decoded: DecodedOp }
   | { ok: false; reason: OpRejectionReason };
@@ -200,8 +299,13 @@ export type VerifyResult =
  *     `sharedCircleId` + `contributorId` + `ciphertext`) verifies against THAT
  *     member's public key,
  *  3. the ciphertext decrypts under the circle key,
- *  4. the decoded contribution is OWNED by the signer — its id prefix equals the
+ *  4. the decoded row is OWNED by the signer — its id prefix equals the
  *     `contributorId` — so a member can never mutate another member's row.
+ *
+ * Step 4 applies UNCHANGED to both op kinds. An EVICTION is a row of the
+ * evictor's own that merely names its target, so removing a peer's contact
+ * needs no exception here: a forged eviction claiming someone else's id prefix
+ * is rejected `contributor-mismatch` exactly like a forged contribution.
  */
 export function verifyAndDecodeOp(
   sharedCircleId: string,
@@ -228,8 +332,14 @@ export function verifyAndDecodeOp(
     return { ok: false, reason: 'bad-signature' };
   }
 
-  const payload = decryptPayload<ContributionOpPayload>(op.ciphertext, circleKey);
+  const payload = decryptPayload<AnyOpPayload>(op.ciphertext, circleKey);
   if (!payload || typeof payload.id !== 'string' || typeof payload.updatedAt !== 'number') {
+    return { ok: false, reason: 'undecryptable' };
+  }
+  // An eviction with no target names nothing and could only ever be applied as a
+  // row that hides an undefined contribution — treat it as corrupt, not as a
+  // contribution, since its `kind` already claims otherwise.
+  if (isEvictionPayload(payload) && typeof payload.targetContributionId !== 'string') {
     return { ok: false, reason: 'undecryptable' };
   }
 
@@ -255,15 +365,33 @@ export function resolveContributionWrite(
 }
 
 /**
- * Apply a decoded op to the contributions store under LWW. Reads the current row
- * and upserts only when {@link resolveContributionWrite} says the incoming op is
+ * Apply a decoded op to the local store under LWW. Reads the current row and
+ * upserts only when {@link resolveContributionWrite} says the incoming op is
  * newer. Returns whether a write happened. Best-effort (no throw on no-db).
+ *
+ * Both op kinds land in their OWN table and converge by the same rule, so an
+ * eviction can never write over the contribution it hides — the target's row is
+ * left byte-for-byte untouched and only the pooled VIEW subtracts it (see
+ * `evictions.ts`).
  */
 export async function applyDecodedOp(
   sharedCircleId: string,
   decoded: DecodedOp,
 ): Promise<boolean> {
   const { payload, contributorId } = decoded;
+  if (isEvictionPayload(payload)) {
+    const existingEviction = await getSharedCircleEviction(sharedCircleId, payload.id);
+    if (!resolveContributionWrite(existingEviction, payload)) return false;
+    await upsertSharedCircleEviction({
+      id: sharedContributionRowId(sharedCircleId, payload.id),
+      sharedCircleId,
+      contributorId,
+      targetContributionId: payload.targetContributionId,
+      updatedAt: payload.updatedAt,
+      revoked: payload.revoked ? 1 : 0,
+    });
+    return true;
+  }
   // The op payload carries the per-circle WIRE id (`<participantId>:<localContribId>`);
   // the LOCAL row is keyed circle-scoped so the same person across two circles is
   // two distinct rows. `sharedCircleId` comes from the relay route we pulled from.
@@ -283,6 +411,11 @@ export async function applyDecodedOp(
     // Preserve the existing local-person link (author-only field); a peer's op
     // never carries it, so keep whatever this device already knew.
     contributorLocalPersonId: existing?.contributorLocalPersonId ?? null,
+    // The author's re-add stamp DOES travel: it is what lets their deliberate
+    // re-add out-rank an earlier eviction on every member's device. An op from a
+    // client that predates the field reads null — "no re-add on record" — which
+    // is exactly how those rows behaved before evictions existed.
+    reAddedAt: payload.reAddedAt ?? null,
   });
   return true;
 }
@@ -487,6 +620,34 @@ export async function publishContributionChange(
     return null;
   }
   const op = buildContributionOp(sharedCircleId, change, circleKey, {
+    participantId: identity.participantId,
+    secretKey: identity.secretKey,
+  });
+  const result = await postOps(sharedCircleId, op);
+  return result?.seq ?? null;
+}
+
+/**
+ * Publish a local eviction change (removing — or restoring — a contribution
+ * contributed by someone else). Same best-effort contract as
+ * {@link publishContributionChange}: the assigned `seq` on success, else `null`,
+ * which is what makes the outbox hold the entry and retry.
+ */
+export async function publishEvictionChange(
+  sharedCircleId: string,
+  change: LocalEvictionChange,
+): Promise<number | null> {
+  const circle = await getSharedCircle(sharedCircleId);
+  if (!circle) return null;
+  const identity = await getOrCreateParticipantIdentity();
+  if (!identity) return null;
+  let circleKey: Uint8Array;
+  try {
+    circleKey = fromBase64(circle.circleKey);
+  } catch {
+    return null;
+  }
+  const op = buildEvictionOp(sharedCircleId, change, circleKey, {
     participantId: identity.participantId,
     secretKey: identity.secretKey,
   });

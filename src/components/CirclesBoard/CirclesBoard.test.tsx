@@ -2903,6 +2903,8 @@ const makePooled = (
   email: null,
   note: null,
   photoThumb: null,
+  wireId: id.split(':').slice(1).join(':') || id,
+  contributorId: id.split(':')[1] ?? 'me',
   mine: true,
   ...extra,
 });
@@ -3074,6 +3076,50 @@ describe('CirclesBoard (web) — pooled shared-circle roster in the column', () 
     expect(onMove).not.toHaveBeenCalled();
   });
 
+  it("should REMOVE FROM THE POOL (not withdraw) when a PEER's pooled card is dragged out", () => {
+    // Any member can take a peer's contact out of the shared pool. It routes to
+    // the eviction path, never the withdraw one — a withdraw would mean writing
+    // the contributor's own row, which is exactly what must never happen.
+    const onWithdrawFromShared = jest.fn();
+    const onRemoveFromSharedPool = jest.fn();
+    const tree = renderWeb(
+      makeProps({
+        onWithdrawFromShared,
+        onRemoveFromSharedPool,
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [makePooled('sc-1:peer:vc2', 'Jennah Dohms', { localContribId: 'vc2', mine: false })],
+        },
+      }),
+    );
+
+    act(() => {
+      byAria(tree, 'Open shared contact Jennah Dohms')[0].props.onDragStart(fakeDragEvent());
+    });
+    const innerColumn = byAria(tree, 'Inner circle')[0];
+    act(() => {
+      innerColumn.props.onDrop(fakeDragEvent());
+    });
+
+    expect(onRemoveFromSharedPool).toHaveBeenCalledWith('sc-1', 'peer:vc2');
+    expect(onWithdrawFromShared).not.toHaveBeenCalled();
+  });
+
+  it("should make a PEER's pooled card draggable, since removing it is now possible", () => {
+    const tree = renderWeb(
+      makeProps({
+        sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
+        sharedRosters: {
+          'sc-1': [makePooled('sc-1:peer:vc2', 'Jennah Dohms', { localContribId: 'vc2', mine: false })],
+        },
+      }),
+    );
+
+    const { draggable } = byAria(tree, 'Open shared contact Jennah Dohms')[0].props;
+
+    expect(draggable).toBe(true);
+  });
+
   it('should render the shared avatar image on a pooled card when it carries one', () => {
     const thumb = 'data:image/jpeg;base64,AAAA';
     const tree = renderWeb(
@@ -3214,7 +3260,11 @@ describe('CirclesBoard (web) — pooled shared-circle roster in the column', () 
     expect(order).toEqual(['Charlie', 'Bob', 'ada']);
   });
 
-  it('should NOT make a peer’s pooled card draggable (you can only withdraw your own)', () => {
+  it('should still make a peer’s pooled card draggable, so any member can remove it from the pool', () => {
+    // This used to assert the OPPOSITE: peer cards were undraggable because a
+    // contact somebody else contributed could not be removed by anyone. It can
+    // now — via an eviction, which never writes the contributor's row — so the
+    // affordance is the same drag-out your own contribution already had.
     const tree = renderWeb(
       makeProps({
         sharedByCircle: { close: { sharedCircleId: 'sc-1', withNames: [] } },
@@ -3226,7 +3276,7 @@ describe('CirclesBoard (web) — pooled shared-circle roster in the column', () 
 
     const pooledCard = byAria(tree, 'Open shared contact Grace Hopper')[0];
 
-    expect(pooledCard.props.draggable).toBe(false);
+    expect(pooledCard.props.draggable).toBe(true);
   });
 
   it('should open the CONTACT (not the pool) when a pooled card is tapped', () => {
