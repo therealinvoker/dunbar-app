@@ -643,6 +643,85 @@ export const sharedCircleContributions = sqliteTable('shared_circle_contribution
   deleted: integer('deleted').notNull().default(0),
   /** the contributor's OWN local person id — meaningful only to them; null otherwise */
   contributorLocalPersonId: text('contributor_local_person_id'),
+  /**
+   * When the AUTHOR last DELIBERATELY (re-)added this contact to the pool, as
+   * opposed to editing a contribution that was already in it. Null = never
+   * re-added (the ordinary case). It rides the op payload, so every member reads
+   * the same value, and it is the ONLY thing that can out-rank a peer's
+   * {@link sharedCircleEvictions} row — see `lib/shared-circles/evictions.ts`.
+   * Keeping the signal on the AUTHOR's own row (rather than letting a re-add
+   * tombstone the evictor's row) is what preserves "only a row's own author may
+   * mutate it" while still making removal reversible by the contributor.
+   */
+  reAddedAt: integer('re_added_at'),
+});
+
+/**
+ * EVICTIONS — one member's request that a contribution CONTRIBUTED BY SOMEONE
+ * ELSE leave the shared pool. Any member may remove any pooled contact (the
+ * product rule), but nobody may write into another participant's id namespace,
+ * so an eviction is a row of the EVICTOR's own: its `id` is
+ * `<sharedCircleId>:<evictorParticipantId>:<uuid>` and it merely NAMES the
+ * contribution it hides in {@link targetContributionId}. The author's
+ * contribution row — and their local `people` record — are never touched.
+ *
+ * On the wire an eviction is an ordinary signed + encrypted op, so
+ * `verifyAndDecodeOp`'s existing signer-equals-id-prefix check admits it
+ * unchanged and the relay needs no modification at all.
+ *
+ * Like a contribution, an eviction is a tombstone-able, last-writer-wins row:
+ * `revoked = 1` un-evicts, and `updatedAt` orders concurrent writes.
+ */
+export const sharedCircleEvictions = sqliteTable('shared_circle_evictions', {
+  /** `<sharedCircleId>:<evictorParticipantId>:<uuid>` — always in the EVICTOR's namespace */
+  id: text('id').primaryKey(),
+  sharedCircleId: text('shared_circle_id').notNull(),
+  /** participantId of the member who asked for the removal (and alone may edit this row) */
+  contributorId: text('contributor_id').notNull(),
+  /** the WIRE id `<authorParticipantId>:<localContribId>` of the contribution being removed */
+  targetContributionId: text('target_contribution_id').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+  /** 1 = the eviction itself was withdrawn (un-evict); the contact returns to the pool */
+  revoked: integer('revoked').notNull().default(0),
+});
+
+/**
+ * PER-DEVICE OUTBOX of relay ops this device has committed LOCALLY but has not
+ * yet had acknowledged by the relay — the durable half of "a change you make
+ * offline still reaches everyone".
+ *
+ * A local add / edit / withdraw / eviction writes its own table row first (so
+ * the UI reflects it instantly) and then tries to publish. That publish is
+ * best-effort: a dormant or unreachable relay returns `null` and, before this
+ * table existed, NOTHING recorded the failure and nothing ever retried — the
+ * pull loop only ever pulls. The change stayed on the device forever while the
+ * confirmation copy told the user it had reached everyone.
+ *
+ * An OUTBOX rather than a `published_at` column on each table, for three
+ * reasons: it is op-KIND agnostic (contributions and evictions enqueue
+ * identically, and a future kind costs nothing), it keeps this per-device retry
+ * bookkeeping out of `shared_circle_contributions` — a table that crosses the
+ * phone↔desktop full-DB wire, where a "have I pushed this?" flag has no coherent
+ * meaning — and, housed in its own table, it can be classified in
+ * `BOOKKEEPING_TABLES` by table NAME so its writes never dirty the sync digest.
+ *
+ * COALESCING is structural: {@link id} is `<kind>:<subjectId>`, so N offline
+ * edits of the same subject collapse to ONE pending entry, and the flush
+ * re-reads the CURRENT row at send time — so exactly one op carrying the FINAL
+ * state is published, which is precisely what last-writer-wins wants.
+ */
+export const sharedCircleOutbox = sqliteTable('shared_circle_outbox', {
+  /** `<kind>:<subjectId>` — deterministic, so repeated edits coalesce onto one entry */
+  id: text('id').primaryKey(),
+  sharedCircleId: text('shared_circle_id').notNull(),
+  /** which store {@link subjectId} points into — `contribution` | `eviction` */
+  kind: text('kind').$type<'contribution' | 'eviction'>().notNull(),
+  /** the circle-scoped LOCAL row id of the record to re-read and publish */
+  subjectId: text('subject_id').notNull(),
+  /** the subject's `updatedAt` when it was enqueued — the ack is only cleared against THIS value */
+  updatedAt: integer('updated_at').notNull(),
+  /** first enqueue time, so the oldest unsent op is retried first */
+  createdAt: integer('created_at').notNull(),
 });
 
 /**
@@ -759,6 +838,10 @@ export type SharedCircleMemberRow = typeof sharedCircleMembers.$inferSelect;
 export type SharedCircleMemberInsert = typeof sharedCircleMembers.$inferInsert;
 export type SharedCircleContributionRow = typeof sharedCircleContributions.$inferSelect;
 export type SharedCircleContributionInsert = typeof sharedCircleContributions.$inferInsert;
+export type SharedCircleEvictionRow = typeof sharedCircleEvictions.$inferSelect;
+export type SharedCircleEvictionInsert = typeof sharedCircleEvictions.$inferInsert;
+export type SharedCircleOutboxRow = typeof sharedCircleOutbox.$inferSelect;
+export type SharedCircleOutboxInsert = typeof sharedCircleOutbox.$inferInsert;
 export type GroupCircleRow = typeof groupCircles.$inferSelect;
 export type GroupCircleInsert = typeof groupCircles.$inferInsert;
 export type GroupCircleMemberRow = typeof groupCircleMembers.$inferSelect;

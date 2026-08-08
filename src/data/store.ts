@@ -26,6 +26,12 @@ const BOOKKEEPING_TABLES = new Set([
   // a late-delivered iOS change event outlasted once the credit had drained ("phantom +N on an idle
   // foreground"). A genuine `shared_circles` edit (rename, roster) is a DIFFERENT table and still counts.
   'shared_circle_op_cursors',
+  // The per-device relay OUTBOX (see `shared_circle_outbox` in `data/schema.ts`). Enqueue/clear
+  // shadows a write to a table that DOES count (`shared_circle_contributions` /
+  // `shared_circle_evictions`), so counting it again would double-report one user edit — and the
+  // retry-driven clear that lands minutes later, once the relay answers, carries no user change at
+  // all. Same reasoning, and the same table-name classification, as the op cursor above.
+  'shared_circle_outbox',
 ]);
 
 /**

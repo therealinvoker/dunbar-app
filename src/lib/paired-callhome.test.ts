@@ -96,6 +96,15 @@ beforeEach(() => {
   mockStore.userDataVersion = 0;
 });
 
+// sql.js databases live in ONE emscripten heap shared by every test in the file,
+// and it is not grown on demand — leaking a database per case eventually aborts
+// the whole run with `Aborted(OOM)` inside an unrelated test, which reads as a
+// mystery failure whenever the schema grows.
+afterEach(() => {
+  mockDb.client?.closeSync();
+  mockDb.client = null;
+});
+
 const emptySnapshot = (): DbSnapshot => ({
   people: [],
   suppressed: [],

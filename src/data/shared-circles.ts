@@ -16,9 +16,12 @@ import * as schema from '@/data/schema';
 import type {
   SharedCircleContributionInsert,
   SharedCircleContributionRow,
+  SharedCircleEvictionInsert,
+  SharedCircleEvictionRow,
   SharedCircleInsert,
   SharedCircleMemberInsert,
   SharedCircleMemberRow,
+  SharedCircleOutboxRow,
   SharedCircleRow,
 } from '@/data/schema';
 
@@ -278,10 +281,18 @@ export async function deleteSharedCircleLocal(id: string): Promise<void> {
   db.delete(schema.sharedCircleContributions)
     .where(eq(schema.sharedCircleContributions.sharedCircleId, id))
     .run();
+  db.delete(schema.sharedCircleEvictions)
+    .where(eq(schema.sharedCircleEvictions.sharedCircleId, id))
+    .run();
   db.delete(schema.sharedCircleMembers)
     .where(eq(schema.sharedCircleMembers.sharedCircleId, id))
     .run();
   db.delete(schema.sharedCircles).where(eq(schema.sharedCircles.id, id)).run();
+  // Nothing left to publish for a circle this device has torn down: the registry row that holds the
+  // content key is gone, so every queued op for it is permanently unsendable.
+  db.delete(schema.sharedCircleOutbox)
+    .where(eq(schema.sharedCircleOutbox.sharedCircleId, id))
+    .run();
   // Drop the per-device consumption watermark too, so a later re-join re-pulls the whole op log from 0
   // (the registry row is gone, so there is nothing left to key a stale cursor to).
   db.delete(schema.sharedCircleOpCursors)
@@ -490,6 +501,7 @@ export async function upsertSharedCircleContribution(
         updatedAt: input.updatedAt,
         deleted: input.deleted ?? 0,
         contributorLocalPersonId: input.contributorLocalPersonId ?? null,
+        reAddedAt: input.reAddedAt ?? null,
       },
     })
     .run();
@@ -552,4 +564,174 @@ export async function getSharedCircleContribution(
     .where(eq(schema.sharedCircleContributions.id, id))
     .get();
   return row ?? null;
+}
+
+/** One contribution by its circle-scoped LOCAL row id, or `null`. DB-guarded. */
+export async function getSharedCircleContributionByRowId(
+  rowId: string,
+): Promise<SharedCircleContributionRow | null> {
+  if (!db) return null;
+  const row = db
+    .select()
+    .from(schema.sharedCircleContributions)
+    .where(eq(schema.sharedCircleContributions.id, rowId))
+    .get();
+  return row ?? null;
+}
+
+// --- Evictions (removals of ANOTHER member's pooled contact) ---------------
+
+/**
+ * Insert or update an eviction, keyed by its circle-scoped
+ * `<sharedCircleId>:<evictorParticipantId>:<uuid>` id. As with
+ * {@link upsertSharedCircleContribution}, the ownership rule (only the evictor's
+ * own signed ops may mutate their eviction) is enforced upstream in `sync.ts`;
+ * this accessor is the low-level write.
+ */
+export async function upsertSharedCircleEviction(
+  input: SharedCircleEvictionInsert,
+): Promise<void> {
+  if (!db) return;
+  db.insert(schema.sharedCircleEvictions)
+    .values(input)
+    .onConflictDoUpdate({
+      target: schema.sharedCircleEvictions.id,
+      set: {
+        sharedCircleId: input.sharedCircleId,
+        contributorId: input.contributorId,
+        targetContributionId: input.targetContributionId,
+        updatedAt: input.updatedAt,
+        revoked: input.revoked ?? 0,
+      },
+    })
+    .run();
+}
+
+/**
+ * Every eviction row in a circle, INCLUDING revoked (un-evicted) ones — the
+ * caller needs both to decide visibility, and a revoked row is exactly what
+ * records that a removal happened and was undone. DB-guarded → [].
+ */
+export async function listSharedCircleEvictions(
+  sharedCircleId: string,
+): Promise<SharedCircleEvictionRow[]> {
+  if (!db) return [];
+  return db
+    .select()
+    .from(schema.sharedCircleEvictions)
+    .where(eq(schema.sharedCircleEvictions.sharedCircleId, sharedCircleId))
+    .orderBy(asc(schema.sharedCircleEvictions.updatedAt))
+    .all();
+}
+
+/**
+ * One eviction by its WIRE id (`<evictorParticipantId>:<uuid>`) within a circle,
+ * or `null`. Mirrors {@link getSharedCircleContribution}: the caller holds the
+ * wire id from an op payload and the circle-scoped row key is derived here.
+ */
+export async function getSharedCircleEviction(
+  sharedCircleId: string,
+  wireEvictionId: string,
+): Promise<SharedCircleEvictionRow | null> {
+  return getSharedCircleEvictionByRowId(sharedContributionRowId(sharedCircleId, wireEvictionId));
+}
+
+/** One eviction by its circle-scoped LOCAL row id, or `null`. DB-guarded. */
+export async function getSharedCircleEvictionByRowId(
+  rowId: string,
+): Promise<SharedCircleEvictionRow | null> {
+  if (!db) return null;
+  const row = db
+    .select()
+    .from(schema.sharedCircleEvictions)
+    .where(eq(schema.sharedCircleEvictions.id, rowId))
+    .get();
+  return row ?? null;
+}
+
+// --- Outbox (unacknowledged relay ops) -------------------------------------
+
+/** Which store an outbox entry's `subjectId` points into. */
+export type OutboxKind = 'contribution' | 'eviction';
+
+/** PURE: the deterministic outbox id for a subject, so repeated edits coalesce onto one entry. */
+export function outboxEntryId(kind: OutboxKind, subjectId: string): string {
+  return `${kind}:${subjectId}`;
+}
+
+/**
+ * Record that a locally-committed op still owes the relay a successful publish.
+ * Idempotent per subject (see {@link outboxEntryId}): re-enqueuing the same
+ * subject REPLACES the pending entry's `updatedAt` rather than adding a second
+ * one, so N offline edits cost one send of the final state. `createdAt` is kept
+ * from the FIRST enqueue so the flush can drain oldest-first.
+ */
+export async function enqueueSharedCircleOp(input: {
+  sharedCircleId: string;
+  kind: OutboxKind;
+  subjectId: string;
+  updatedAt: number;
+  now?: number;
+}): Promise<void> {
+  if (!db) return;
+  const now = input.now ?? Date.now();
+  db.insert(schema.sharedCircleOutbox)
+    .values({
+      id: outboxEntryId(input.kind, input.subjectId),
+      sharedCircleId: input.sharedCircleId,
+      kind: input.kind,
+      subjectId: input.subjectId,
+      updatedAt: input.updatedAt,
+      createdAt: now,
+    })
+    .onConflictDoUpdate({
+      target: schema.sharedCircleOutbox.id,
+      set: { updatedAt: input.updatedAt },
+    })
+    .run();
+}
+
+/** Every op still awaiting a relay ack for one circle, oldest enqueue first. DB-guarded → []. */
+export async function listSharedCircleOutbox(
+  sharedCircleId: string,
+): Promise<SharedCircleOutboxRow[]> {
+  if (!db) return [];
+  return db
+    .select()
+    .from(schema.sharedCircleOutbox)
+    .where(eq(schema.sharedCircleOutbox.sharedCircleId, sharedCircleId))
+    .orderBy(asc(schema.sharedCircleOutbox.createdAt))
+    .all();
+}
+
+/**
+ * Clear an outbox entry once the relay has ACKED the state that was actually
+ * sent. Conditional on `updatedAt` so an edit made WHILE the publish was in
+ * flight is never dropped: that edit re-enqueued the same id with a newer
+ * stamp, this delete matches nothing, and the newer state goes out on the next
+ * flush. Idempotent + DB-guarded.
+ */
+export async function clearSharedCircleOutboxEntry(
+  id: string,
+  publishedUpdatedAt: number,
+): Promise<void> {
+  if (!db) return;
+  db.delete(schema.sharedCircleOutbox)
+    .where(
+      and(
+        eq(schema.sharedCircleOutbox.id, id),
+        eq(schema.sharedCircleOutbox.updatedAt, publishedUpdatedAt),
+      ),
+    )
+    .run();
+}
+
+/**
+ * Drop an outbox entry outright — for an op that can NEVER be published (its
+ * subject row or its circle registry is gone), which would otherwise sit at the
+ * head of the queue forever. Idempotent + DB-guarded.
+ */
+export async function dropSharedCircleOutboxEntry(id: string): Promise<void> {
+  if (!db) return;
+  db.delete(schema.sharedCircleOutbox).where(eq(schema.sharedCircleOutbox.id, id)).run();
 }

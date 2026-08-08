@@ -251,6 +251,14 @@ export function createSchema(): void {
   // "never checked" and are drained first). Additive + nullable, so older installs
   // just gain the column and cost nothing at launch.
   ensureColumn('info_requests', 'checked_at', 'INTEGER');
+  // When the contributor last DELIBERATELY (re-)added this contact to the pool —
+  // as opposed to merely editing a contribution that was already in it. Nullable
+  // and net-new: every pre-existing row reads NULL ("no re-add on record"), which
+  // the eviction visibility rule treats as oldest, so nothing changes for a pool
+  // with no evictions. It is what lets an author's deliberate re-add out-rank a
+  // peer's earlier eviction WITHOUT either side writing into the other's id
+  // namespace (see `isContributionEvicted` in `lib/shared-circles/evictions.ts`).
+  ensureColumn('shared_circle_contributions', 're_added_at', 'INTEGER');
   // Contact avatars used to be stored as absolute document-directory paths,
   // which rot when iOS reassigns the app container UUID and are meaningless on
   // a second device after a QR sync. Normalize them to the relative reference
@@ -298,5 +306,7 @@ DROP TABLE IF EXISTS paired_desktop;
 DROP TABLE IF EXISTS shared_circles;
 DROP TABLE IF EXISTS shared_circle_members;
 DROP TABLE IF EXISTS shared_circle_contributions;
+DROP TABLE IF EXISTS shared_circle_evictions;
+DROP TABLE IF EXISTS shared_circle_outbox;
 `);
 }

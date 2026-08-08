@@ -261,11 +261,35 @@ CREATE TABLE IF NOT EXISTS shared_circle_contributions (
   photo_thumb TEXT,
   updated_at INTEGER NOT NULL,
   deleted INTEGER NOT NULL DEFAULT 0,
-  contributor_local_person_id TEXT
+  contributor_local_person_id TEXT,
+  re_added_at INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS shared_circle_contributions_circle_idx ON shared_circle_contributions (shared_circle_id);
 CREATE INDEX IF NOT EXISTS shared_circle_contributions_contributor_idx ON shared_circle_contributions (contributor_id);
+
+CREATE TABLE IF NOT EXISTS shared_circle_evictions (
+  id TEXT PRIMARY KEY NOT NULL,
+  shared_circle_id TEXT NOT NULL,
+  contributor_id TEXT NOT NULL,
+  target_contribution_id TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  revoked INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS shared_circle_evictions_circle_idx ON shared_circle_evictions (shared_circle_id);
+CREATE INDEX IF NOT EXISTS shared_circle_evictions_target_idx ON shared_circle_evictions (target_contribution_id);
+
+CREATE TABLE IF NOT EXISTS shared_circle_outbox (
+  id TEXT PRIMARY KEY NOT NULL,
+  shared_circle_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  subject_id TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS shared_circle_outbox_circle_idx ON shared_circle_outbox (shared_circle_id);
 
 CREATE TABLE IF NOT EXISTS shared_circle_op_cursors (
   shared_circle_id TEXT PRIMARY KEY NOT NULL,

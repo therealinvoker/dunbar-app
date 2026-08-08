@@ -4,10 +4,12 @@ jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 const mockUpsert = jest.fn();
 const mockGet = jest.fn();
 const mockGetCircle = jest.fn();
+const mockEnqueue = jest.fn();
 jest.mock('@/data/shared-circles', () => ({
   upsertSharedCircleContribution: (...args: unknown[]) => mockUpsert(...args),
   getSharedCircleContribution: (...args: unknown[]) => mockGet(...args),
   getSharedCircle: (...args: unknown[]) => mockGetCircle(...args),
+  enqueueSharedCircleOp: (...args: unknown[]) => mockEnqueue(...args),
   sharedContributionRowId: (sharedCircleId: string, wireId: string) =>
     `${sharedCircleId}:${wireId}`,
 }));
@@ -17,9 +19,12 @@ jest.mock('@/lib/shared-circles/crypto', () => ({
   getOrCreateParticipantIdentity: (...args: unknown[]) => mockGetIdentity(...args),
 }));
 
-const mockPublish = jest.fn();
-jest.mock('@/lib/shared-circles/sync', () => ({
-  publishContributionChange: (...args: unknown[]) => mockPublish(...args),
+// Publishing now goes through the durable outbox rather than a bare best-effort
+// call, so what this module owes the relay is asserted at the ENQUEUE, and the
+// retry semantics themselves live in `outbox.test.ts`.
+const mockFlush = jest.fn();
+jest.mock('@/lib/shared-circles/outbox', () => ({
+  flushPendingOps: (...args: unknown[]) => mockFlush(...args),
 }));
 
 // The store-version bump is the reactivity the board + indicators + pooled view
@@ -147,7 +152,8 @@ describe('saveSharedContribution', () => {
     // A registered shared circle exists by default so the orphan guard passes;
     // the orphan-specific tests below override this to `null`.
     mockGetCircle.mockReset().mockResolvedValue({ id: 'circle-1', circleKey: 'k', myRole: 'owner' });
-    mockPublish.mockReset().mockResolvedValue(1);
+    mockEnqueue.mockReset().mockResolvedValue(undefined);
+    mockFlush.mockReset().mockResolvedValue(1);
     mockBumpVersion.mockReset();
     mockGetIdentity.mockReset().mockResolvedValue({
       participantId: 'pid-abc',
@@ -175,7 +181,41 @@ describe('saveSharedContribution', () => {
     expect(row.email).toBeNull();
     expect(row.note).toBeNull();
     expect(row.deleted).toBe(0);
-    expect(mockPublish).toHaveBeenCalledWith('circle-1', change);
+    expect(mockEnqueue).toHaveBeenCalledWith({
+      sharedCircleId: 'circle-1',
+      kind: 'contribution',
+      subjectId: 'circle-1:pid-abc:p1',
+      updatedAt: NOW,
+    });
+  });
+
+  // THE BUG THIS CLOSES: the publish was fire-and-forget, so a write made while
+  // the relay was dormant/unreachable was applied locally and never reached a
+  // peer — with nothing recording that it was owed and nothing ever retrying.
+  it('should record the op as owed BEFORE attempting to send it', async () => {
+    const order: string[] = [];
+    mockEnqueue.mockImplementation(async () => {
+      order.push('enqueue');
+    });
+    mockFlush.mockImplementation(async () => {
+      order.push('flush');
+      return 0;
+    });
+    const change = buildConsentedContribution(source, { name: true, phone: false, email: false, note: false }, NOW);
+
+    await saveSharedContribution('circle-1', change!);
+
+    expect(order).toEqual(['enqueue', 'flush']);
+  });
+
+  it('should still report success when the immediate send fails, leaving the op owed', async () => {
+    mockFlush.mockResolvedValue(0);
+    const change = buildConsentedContribution(source, { name: true, phone: false, email: false, note: false }, NOW);
+
+    const ok = await saveSharedContribution('circle-1', change!);
+
+    expect(ok).toBe(true);
+    expect(mockEnqueue).toHaveBeenCalledTimes(1);
   });
 
   it('should persist the shared avatar thumbnail on the local row', async () => {
@@ -208,7 +248,7 @@ describe('saveSharedContribution', () => {
 
     expect(ok).toBe(false);
     expect(mockUpsert).not.toHaveBeenCalled();
-    expect(mockPublish).not.toHaveBeenCalled();
+    expect(mockEnqueue).not.toHaveBeenCalled();
     expect(mockBumpVersion).not.toHaveBeenCalled();
   });
 
@@ -225,7 +265,7 @@ describe('saveSharedContribution', () => {
 
     expect(ok).toBe(false);
     expect(mockUpsert).not.toHaveBeenCalled();
-    expect(mockPublish).not.toHaveBeenCalled();
+    expect(mockEnqueue).not.toHaveBeenCalled();
     expect(mockBumpVersion).not.toHaveBeenCalled();
   });
 
@@ -248,7 +288,9 @@ describe('withdrawSharedContribution', () => {
   beforeEach(() => {
     mockUpsert.mockReset().mockResolvedValue(undefined);
     mockGet.mockReset().mockResolvedValue({ id: 'circle-1:pid-abc:p1', name: 'Sam Rivera' });
-    mockPublish.mockReset().mockResolvedValue(2);
+    mockGetCircle.mockReset().mockResolvedValue({ id: 'circle-1', circleKey: 'k', myRole: 'owner' });
+    mockEnqueue.mockReset().mockResolvedValue(undefined);
+    mockFlush.mockReset().mockResolvedValue(1);
     mockBumpVersion.mockReset();
     mockGetIdentity.mockReset().mockResolvedValue({
       participantId: 'pid-abc',
@@ -267,9 +309,22 @@ describe('withdrawSharedContribution', () => {
     expect(row.phone).toBeNull();
     expect(row.email).toBeNull();
     expect(row.note).toBeNull();
-    const [, change] = mockPublish.mock.calls[0] as [string, { deleted?: boolean; updatedAt: number }];
-    expect(change.deleted).toBe(true);
-    expect(change.updatedAt).toBe(NOW);
+    expect(row.updatedAt).toBe(NOW);
+  });
+
+  // Withdrawing while offline is the case the confirmation copy over-promised:
+  // the tombstone landed locally and, before the outbox, was owed to nobody.
+  it('should leave the tombstone owed to the relay when the immediate send fails', async () => {
+    mockFlush.mockResolvedValue(0);
+
+    await withdrawSharedContribution('circle-1', 'p1', NOW);
+
+    expect(mockEnqueue).toHaveBeenCalledWith({
+      sharedCircleId: 'circle-1',
+      kind: 'contribution',
+      subjectId: 'circle-1:pid-abc:p1',
+      updatedAt: NOW,
+    });
   });
 
   it('should scope the tombstone to the circle passed (Case B)', async () => {

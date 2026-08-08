@@ -20,6 +20,11 @@ jest.mock('@/lib/shared-circles/sync', () => ({
   pullAndApply: (...args: unknown[]) => mockPullAndApply(...args),
 }));
 
+const mockFlush = jest.fn();
+jest.mock('@/lib/shared-circles/outbox', () => ({
+  flushPendingOps: (...args: unknown[]) => mockFlush(...args),
+}));
+
 import {
   pullSharedCircles,
   SHARED_CIRCLE_POLL_INTERVAL_MS,
@@ -31,6 +36,7 @@ describe('pullSharedCircles', () => {
     mockConfigured = false;
     mockListSharedCircles.mockReset().mockResolvedValue([]);
     mockPullAndApply.mockReset().mockResolvedValue(0);
+    mockFlush.mockReset().mockResolvedValue(0);
   });
 
   it('should no-op without listing circles when the relay is dormant', async () => {
@@ -39,6 +45,27 @@ describe('pullSharedCircles', () => {
     expect(applied).toBe(0);
     expect(mockListSharedCircles).not.toHaveBeenCalled();
     expect(mockPullAndApply).not.toHaveBeenCalled();
+    expect(mockFlush).not.toHaveBeenCalled();
+  });
+
+  // The pass used to PULL ONLY, which is what made a change written while
+  // offline silently permanent: nothing ever re-attempted its publish.
+  it('should flush each circle’s unsent ops before pulling it', async () => {
+    mockConfigured = true;
+    mockListSharedCircles.mockResolvedValue([{ id: 'c1' }, { id: 'c2' }]);
+    const order: string[] = [];
+    mockFlush.mockImplementation(async (id: string) => {
+      order.push(`flush:${id}`);
+      return 0;
+    });
+    mockPullAndApply.mockImplementation(async (id: string) => {
+      order.push(`pull:${id}`);
+      return 0;
+    });
+
+    await pullSharedCircles();
+
+    expect(order).toEqual(['flush:c1', 'pull:c1', 'flush:c2', 'pull:c2']);
   });
 
   it('should pull every joined circle and sum the applied ops when configured', async () => {

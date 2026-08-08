@@ -17,6 +17,7 @@
  */
 
 import {
+  enqueueSharedCircleOp,
   getSharedCircle,
   getSharedCircleContribution,
   listLiveSharedCircleMappingTargets,
@@ -27,7 +28,8 @@ import {
 } from '@/data/shared-circles';
 import { bumpVersion } from '@/data/store';
 import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
-import { type LocalContributionChange, publishContributionChange } from '@/lib/shared-circles/sync';
+import { flushPendingOps } from '@/lib/shared-circles/outbox';
+import type { LocalContributionChange } from '@/lib/shared-circles/sync';
 
 /** Which fields of a contact the contributor has explicitly agreed to share. */
 export type ContributionConsent = {
@@ -117,20 +119,76 @@ export function buildConsentedContribution(
   };
 }
 
+/** How a caller of {@link saveSharedContribution} wants the write treated. */
+export type SaveContributionOptions = {
+  /**
+   * TRUE when the user DELIBERATELY put this contact into the pool — dragging
+   * them onto a shared column, toggling the circle on in their profile, or
+   * picking them on the Share screen. It is what stamps `reAddedAt`, which is in
+   * turn what lets the add out-rank a peer's earlier EVICTION of the same
+   * contribution (see `evictions.ts`).
+   *
+   * Defaults to FALSE, so a write that merely propagates changed FIELDS is not
+   * mistaken for a re-add and cannot silently undo somebody's removal. That
+   * default is deliberately the conservative one: a missed stamp leaves a
+   * contact out of the pool until its author re-adds them, whereas a spurious
+   * one cancels a removal nobody asked to cancel.
+   */
+  deliberateAdd?: boolean;
+};
+
+/**
+ * PURE: the `reAddedAt` stamp a contribution write should carry — the field that
+ * lets an author's DELIBERATE re-add out-rank a peer's earlier eviction.
+ *
+ * "A re-add clears a removal, a plain edit does not" is a statement about
+ * INTENT, and intent is not recoverable from the row: an edit of an evicted
+ * contact and a re-add of one produce the identical diff. So it comes from the
+ * caller, and everything else preserves whatever stamp was already there.
+ *
+ * An explicit `change.reAddedAt` always wins — the sync/replay paths carry the
+ * author's ORIGINAL stamp, and recomputing it would re-date their decision.
+ */
+export function resolveReAddStamp(
+  existing: { reAddedAt?: number | null } | null,
+  change: LocalContributionChange,
+  deliberateAdd: boolean,
+): number | null {
+  if (change.reAddedAt !== undefined) return change.reAddedAt;
+  const previous = existing?.reAddedAt ?? null;
+  // A withdraw is the opposite of a re-add and must never stamp one, whatever
+  // the caller claims — otherwise the author's own tombstone would out-rank a
+  // peer's eviction and un-hide the contact on the way out.
+  if (change.deleted) return previous;
+  return deliberateAdd ? change.updatedAt : previous;
+}
+
 /**
  * Persist a contribution locally (circle-scoped
  * `<sharedCircleId>:<participantId>:<localContribId>`) and publish it as a
  * signed + encrypted op. Best-effort: returns `false` (no write) when there is
  * no device identity (no database / web export). The local row is written FIRST
  * so the pooled display reflects the contribution immediately even if the relay
- * push is dormant/offline; the sync loop will (re)publish convergence-safely via
- * last-writer-wins. The circle-scoped id lets the SAME person be contributed to
- * many shared circles as distinct rows (Case B); the WIRE op identity is
- * unchanged (`<participantId>:<localContribId>`, resolved per-circle by route).
+ * push is dormant/offline.
+ *
+ * DELIVERY IS DURABLE, not fire-and-forget. The write is ENQUEUED into the
+ * relay outbox before the publish is attempted, so a push that fails (dormant
+ * relay, offline, crashed mid-flight) is retried on the existing 60s scheduler
+ * tick and on every app foreground until the relay actually ACKs it — see
+ * `flushPendingOps` in `outbox.ts`. This comment used to claim "the sync loop
+ * will (re)publish convergence-safely" when no such loop existed; the flush is
+ * what finally makes that true. Re-publishing is convergence-safe because the
+ * flush sends the CURRENT row and peers resolve by last-writer-wins on
+ * `updatedAt`, so a late send can never undo something newer.
+ *
+ * The circle-scoped id lets the SAME person be contributed to many shared
+ * circles as distinct rows (Case B); the WIRE op identity is unchanged
+ * (`<participantId>:<localContribId>`, resolved per-circle by route).
  */
 export async function saveSharedContribution(
   sharedCircleId: string,
   change: LocalContributionChange,
+  options: SaveContributionOptions = {},
 ): Promise<boolean> {
   const identity = await getOrCreateParticipantIdentity();
   if (!identity) return false;
@@ -151,10 +209,10 @@ export async function saveSharedContribution(
     const circle = await getSharedCircle(sharedCircleId);
     if (!circle) return false;
   }
-  const id = sharedContributionRowId(
-    sharedCircleId,
-    `${identity.participantId}:${change.localContribId}`,
-  );
+  const wireId = `${identity.participantId}:${change.localContribId}`;
+  const id = sharedContributionRowId(sharedCircleId, wireId);
+  const existing = await getSharedCircleContribution(sharedCircleId, wireId);
+  const reAddedAt = resolveReAddStamp(existing, change, options.deliberateAdd === true);
   await upsertSharedCircleContribution({
     id,
     sharedCircleId,
@@ -170,6 +228,7 @@ export async function saveSharedContribution(
     updatedAt: change.updatedAt,
     deleted: change.deleted ? 1 : 0,
     contributorLocalPersonId: change.localContribId,
+    reAddedAt,
   });
   // Bump the store version the instant the LOCAL row lands (before the async
   // relay push) so every version-reactive subscriber — the board, the per-column
@@ -180,7 +239,18 @@ export async function saveSharedContribution(
   // reflect without a manual refresh. It is the single shared refresh trigger for
   // BOTH the board drag path and the profile "Shared circles" toggle.
   bumpVersion();
-  await publishContributionChange(sharedCircleId, change);
+  // DURABILITY BEFORE DELIVERY: record that this row owes the relay a publish
+  // BEFORE trying to send it, so a push that never happens (dormant relay,
+  // offline, killed mid-flight) is still owed and still retried. The flush then
+  // attempts the send immediately, so the online path is as prompt as the old
+  // direct `publishContributionChange` call — it just no longer forgets.
+  await enqueueSharedCircleOp({
+    sharedCircleId,
+    kind: 'contribution',
+    subjectId: id,
+    updatedAt: change.updatedAt,
+  });
+  await flushPendingOps(sharedCircleId);
   return true;
 }
 
@@ -287,6 +357,9 @@ export async function pruneOrphanedSharedContributions(now: number = Date.now())
       updatedAt: now,
       deleted: 1,
       contributorLocalPersonId: row.contributorLocalPersonId ?? null,
+      // Preserve the author's re-add stamp: this heal is bookkeeping, not a
+      // statement about whether they ever deliberately re-added the contact.
+      reAddedAt: row.reAddedAt ?? null,
     });
   }
   // Refresh version-reactive subscribers (the pool/board) now the orphans are gone.

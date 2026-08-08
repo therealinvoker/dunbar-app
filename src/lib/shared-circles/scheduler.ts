@@ -1,10 +1,15 @@
 /**
- * Foreground orchestrator for the SHARED (pooled) circles pull loop — the
+ * Foreground orchestrator for the SHARED (pooled) circles sync loop — the
  * throttled, best-effort scheduler that mirrors `pullInfoRequestAnswers` in
  * `info-request-sync.ts`. It iterates every shared circle this device has
- * joined and hands each to the Phase 0 {@link pullAndApply}, which already
- * owns the per-circle throttle, signature verification, decryption, LWW apply,
- * and op-cursor advance.
+ * joined and hands each to {@link flushPendingOps} (push whatever this device
+ * still owes the relay) and then to the Phase 0 {@link pullAndApply}, which
+ * already owns the per-circle throttle, signature verification, decryption, LWW
+ * apply, and op-cursor advance.
+ *
+ * The pass used to PULL ONLY, which is what made an offline write silently
+ * permanent: the local row landed, the one best-effort push failed, and no code
+ * path ever looked at it again. The flush is that missing leg.
  *
  * Gating + safety (identical discipline to `info-request-sync.ts`):
  *  - The whole path is DORMANT until `isSharedCircleRelayConfigured()` is true,
@@ -21,6 +26,7 @@
 
 import { listSharedCircles } from '@/data/shared-circles';
 import { isSharedCircleRelayConfigured } from '@/lib/config';
+import { flushPendingOps } from '@/lib/shared-circles/outbox';
 import { pullAndApply } from '@/lib/shared-circles/sync';
 
 /**
@@ -44,11 +50,24 @@ export const SHARED_CIRCLE_POLL_INTERVAL_MS = 60 * 1000;
 let inFlight = false;
 
 /**
- * Foreground hook: pull + apply new ops for every joined shared circle. A no-op
- * when the relay is dormant, guarded by an in-flight flag, and best-effort
- * throughout (per-circle failures are isolated inside {@link pullAndApply} and
- * never abort the pass). Returns the total number of ops applied across all
+ * Foreground hook: PUSH anything this device still owes the relay, then pull +
+ * apply new ops, for every joined shared circle. A no-op when the relay is
+ * dormant, guarded by an in-flight flag, and best-effort throughout (per-circle
+ * failures are isolated inside {@link flushPendingOps} / {@link pullAndApply}
+ * and never abort the pass). Returns the total number of ops applied across all
  * circles, so a caller/test can assert progress.
+ *
+ * THE FLUSH RIDES THIS PASS DELIBERATELY, rather than on a timer of its own: it
+ * is the same "the app is awake, reconcile with the relay" moment, it is already
+ * invoked from BOTH the 60s tick and the root layout's foreground battery, and a
+ * second independent timer would double the wake-ups for no gain. It also runs
+ * BEFORE the pull so a change made while offline reaches peers at the earliest
+ * possible moment, and so this device's own echo comes back in the same pass.
+ *
+ * Unlike the pull, the flush is NOT throttled by
+ * {@link SHARED_CIRCLE_PULL_THROTTLE_MS} — an unsent withdraw should not wait
+ * out a three-minute read window — but it costs one indexed read per circle and
+ * issues no network at all when the outbox is empty, which is the steady state.
  */
 export async function pullSharedCircles(): Promise<number> {
   if (inFlight) return 0;
@@ -58,8 +77,9 @@ export async function pullSharedCircles(): Promise<number> {
     const circles = await listSharedCircles();
     let applied = 0;
     for (const circle of circles) {
-      // `pullAndApply` is self-throttled + never throws; a slow/failed circle
-      // can't stall the rest of the pass.
+      // Both are self-guarding + never throw; a slow/failed circle can't stall
+      // the rest of the pass.
+      await flushPendingOps(circle.id);
       applied += await pullAndApply(circle.id);
     }
     return applied;

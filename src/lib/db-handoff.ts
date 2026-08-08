@@ -814,10 +814,16 @@ export async function fetchFullDbBytes(
 // peer, and must survive a full-DB replace that swaps in the peer's bytes. Preserved LOCAL-WINS with the
 // registry so a full-DB adopt keeps THIS device's cursors rather than the peer's; a circle newly adopted
 // from the peer simply has no cursor row here, so `getOpCursor` reads 0 and re-pulls the whole op log.
+// `shared_circle_outbox` is this device's queue of relay ops it has committed locally but not yet had
+// ACKED (see the table's docs in `data/schema.ts`). It is per-device by construction — the peer never
+// owed those sends — and losing it to a byte-swap would silently strip the retry from every change made
+// while offline, re-opening the exact non-propagation the outbox exists to close. Preserved LOCAL-WINS
+// with the registry, and idempotent on a self round-trip.
 const RELAY_REGISTRY_TABLES = [
   'shared_circles',
   'shared_circle_members',
   'shared_circle_op_cursors',
+  'shared_circle_outbox',
 ] as const;
 
 // The pooled-contribution rows (`shared_circle_contributions`) are ALSO device-local for full-DB sync
@@ -832,8 +838,19 @@ const RELAY_REGISTRY_TABLES = [
 // OTHER side genuinely holds a NEWER tombstone/edit for it, never merely because it lacks the row.
 const SHARED_CONTRIB_TABLE = 'shared_circle_contributions' as const;
 
+// `shared_circle_evictions` — one member's removal of a contribution ANOTHER member contributed — is
+// relay data of exactly the same kind as a contribution: it rides no JSON snapshot, it changes over
+// time, and it is tombstone-able. So it gets the same ROW-LEVEL last-writer-wins union rather than the
+// registry's local-wins replace: both devices' evictions survive a byte-swap, and a newer un-evict from
+// the peer is never clobbered by an older local eviction. Without this a full-DB replace would resurrect
+// contacts every member had already removed from the pool.
+const SHARED_EVICTION_TABLE = 'shared_circle_evictions' as const;
+
+/** Relay tables merged row-by-row under last-writer-wins (rather than restored local-wins). */
+const LWW_PRESERVED_TABLES = [SHARED_CONTRIB_TABLE, SHARED_EVICTION_TABLE] as const;
+
 /** Relay/contribution tables snapshotted before a full-DB replace so the swap can't silently wipe them. */
-const PRESERVED_TABLES = [...RELAY_REGISTRY_TABLES, SHARED_CONTRIB_TABLE] as const;
+const PRESERVED_TABLES = [...RELAY_REGISTRY_TABLES, ...LWW_PRESERVED_TABLES] as const;
 
 /**
  * Pseudo-table under which this device's per-device `settings` rows are carried in a
@@ -850,6 +867,42 @@ const PRESERVED_TABLES = [...RELAY_REGISTRY_TABLES, SHARED_CONTRIB_TABLE] as con
 const DEVICE_LOCAL_SETTINGS_KEY = '__device_local_settings' as const;
 
 type RegistrySnapshot = Record<string, Record<string, unknown>[]>;
+
+/**
+ * Bring a freshly-installed PEER database forward far enough to accept this device's preserved rows.
+ * Only the relay-side additions matter here — everything else is re-applied by `createSchema()` on the
+ * reload that follows — and every statement is an idempotent no-op against an up-to-date peer.
+ * Best-effort per statement so an unexpected failure degrades to "that row can't be restored" rather
+ * than "nothing can".
+ */
+function ensureSchemaForRestore(handle: { runSync: (sql: string, params?: unknown[]) => unknown }): void {
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS shared_circle_outbox (
+       id TEXT PRIMARY KEY NOT NULL,
+       shared_circle_id TEXT NOT NULL,
+       kind TEXT NOT NULL,
+       subject_id TEXT NOT NULL,
+       updated_at INTEGER NOT NULL,
+       created_at INTEGER NOT NULL
+     )`,
+    `CREATE TABLE IF NOT EXISTS shared_circle_evictions (
+       id TEXT PRIMARY KEY NOT NULL,
+       shared_circle_id TEXT NOT NULL,
+       contributor_id TEXT NOT NULL,
+       target_contribution_id TEXT NOT NULL,
+       updated_at INTEGER NOT NULL,
+       revoked INTEGER NOT NULL DEFAULT 0
+     )`,
+    'ALTER TABLE shared_circle_contributions ADD COLUMN re_added_at INTEGER',
+  ];
+  for (const sql of statements) {
+    try {
+      handle.runSync(sql);
+    } catch {
+      // Already present (the ALTER is the common case) — nothing to do.
+    }
+  }
+}
 
 /** Read this device's relay-only registry + contribution rows before the swap drops them. [] per table on any error. */
 function snapshotRelayRegistry(): RegistrySnapshot {
@@ -889,7 +942,7 @@ function snapshotRelayRegistry(): RegistrySnapshot {
  */
 function restoreRelayRegistry(snapshot: RegistrySnapshot): void {
   const hasRegistry = RELAY_REGISTRY_TABLES.some((t) => (snapshot[t]?.length ?? 0) > 0);
-  const hasContribs = (snapshot[SHARED_CONTRIB_TABLE]?.length ?? 0) > 0;
+  const hasContribs = LWW_PRESERVED_TABLES.some((t) => (snapshot[t]?.length ?? 0) > 0);
   const hasDeviceLocal = (snapshot[DEVICE_LOCAL_SETTINGS_KEY]?.length ?? 0) > 0;
   // Reopen ONLY when there's something to preserve — the common (no shared circles) path never pays
   // for a reopen. Contributions count too: a device can hold pooled rows even without a registry row. So do
@@ -904,15 +957,26 @@ function restoreRelayRegistry(snapshot: RegistrySnapshot): void {
       closeSync?: () => void;
     };
     try {
+      // SCHEMA-FORWARD FIRST. This runs on the PEER's freshly-installed bytes, BEFORE the reload
+      // re-runs `createSchema()`, so a peer on an older build can hand us a DB that simply has no
+      // `shared_circle_outbox` table and no `shared_circle_contributions.re_added_at` column. Without
+      // this the very first restore INSERT would throw and abort the whole preservation — taking the
+      // contribution union down with it, which is precisely the data loss this function exists to
+      // prevent. Both statements are idempotent no-ops on an up-to-date peer.
+      ensureSchemaForRestore(fresh);
       for (const table of RELAY_REGISTRY_TABLES) {
         for (const row of snapshot[table] ?? []) {
           const cols = Object.keys(row);
           if (cols.length === 0) continue;
           const placeholders = cols.map(() => '?').join(', ');
-          fresh.runSync(
-            `INSERT OR REPLACE INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})`,
-            cols.map((c) => row[c]),
-          );
+          try {
+            fresh.runSync(
+              `INSERT OR REPLACE INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})`,
+              cols.map((c) => row[c]),
+            );
+          } catch {
+            // Best-effort per row — one unrestorable row must not abort adopting the peer's DB.
+          }
         }
       }
       // SHARED→PERSONAL CONVERSION: bump `updated_at` on the circles whose shared mapping is about to
@@ -959,6 +1023,11 @@ function restoreRelayRegistry(snapshot: RegistrySnapshot): void {
       // idempotent (equal stamps → no-op). Runs LAST so a restored registry is already in place.
       for (const row of snapshot[SHARED_CONTRIB_TABLE] ?? []) {
         upsertContributionRowLww(fresh, row);
+      }
+      // Evictions ride the same rule (see SHARED_EVICTION_TABLE) but need no id canonicalization —
+      // they were minted circle-scoped from the start.
+      for (const row of snapshot[SHARED_EVICTION_TABLE] ?? []) {
+        upsertRelayRowLww(fresh, SHARED_EVICTION_TABLE, row, String(row.id ?? ''));
       }
       // Put THIS device's per-device cursors back and drop the peer's. Not a local-wins union like the
       // registry: a peer's cursor is not the same state seen from another device, it is a reading of a source
@@ -1008,14 +1077,31 @@ function upsertContributionRowLww(
   const circleId = typeof row.shared_circle_id === 'string' ? row.shared_circle_id : '';
   const rawId = String(row.id);
   const scopedId = circleId && !rawId.startsWith(`${circleId}:`) ? `${circleId}:${rawId}` : rawId;
+  upsertRelayRowLww(handle, SHARED_CONTRIB_TABLE, row, scopedId);
+}
+
+/**
+ * The table-agnostic core of {@link upsertContributionRowLww}: INSERT `row` into `table` under the
+ * given `id`, and on a collision overwrite ONLY when the incoming `updated_at` is strictly newer.
+ * Shared by the pooled contributions and the evictions that hide them, both of which converge on the
+ * same rule. Best-effort per row (a missing `id`/`updated_at`, or a thrown `runSync`, is swallowed).
+ */
+function upsertRelayRowLww(
+  handle: { runSync: (sql: string, params?: unknown[]) => unknown },
+  table: string,
+  row: Record<string, unknown>,
+  id: string,
+): void {
+  const cols = Object.keys(row);
+  if (cols.length === 0 || !cols.includes('updated_at') || !cols.includes('id') || !id) return;
   const placeholders = cols.map(() => '?').join(', ');
   const updates = cols.filter((c) => c !== 'id').map((c) => `${c} = excluded.${c}`).join(', ');
   try {
     handle.runSync(
-      `INSERT INTO ${SHARED_CONTRIB_TABLE} (${cols.join(', ')}) VALUES (${placeholders}) ` +
+      `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders}) ` +
         `ON CONFLICT(id) DO UPDATE SET ${updates} ` +
-        `WHERE excluded.updated_at > ${SHARED_CONTRIB_TABLE}.updated_at`,
-      cols.map((c) => (c === 'id' ? scopedId : row[c])),
+        `WHERE excluded.updated_at > ${table}.updated_at`,
+      cols.map((c) => (c === 'id' ? id : row[c])),
     );
   } catch {
     // Best-effort per row — one malformed row must not abort the rest.
