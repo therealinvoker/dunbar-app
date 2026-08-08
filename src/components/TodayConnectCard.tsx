@@ -11,7 +11,7 @@ import Animated, {
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
-import { CirclePicker } from '@/components/CirclePicker';
+import { PersonCirclePicker } from '@/components/PersonCirclePicker';
 import { Pill } from '@/components/Pill';
 import { RhythmBar } from '@/components/RhythmBar';
 import { Body, Muted, Title } from '@/components/Text';
@@ -20,6 +20,7 @@ import { setCircle } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useFirstRunWiggle } from '@/hooks/use-first-run-wiggle';
 import { useDisplayName } from '@/hooks/use-name-order';
+import { usePersonSharedCircles } from '@/hooks/use-person-shared-circles';
 import { type ReachChannel, useReachOut } from '@/hooks/use-reach-out';
 import { useCircleMap, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
@@ -97,6 +98,16 @@ export const TodayConnectCard = memo(function TodayConnectCard({
   const [pickerVisible, setPickerVisible] = useState(false);
   // First-run "tap me" nudge on the circle pill — hints it opens the picker.
   const circleWiggle = useFirstRunWiggle();
+  // The SHARED (pooled) circles this device belongs to, so Today's picker manages ALL circle
+  // membership exactly as the person card's does — personal and shared in one place.
+  //
+  // Resolved ONLY while the picker is open. The Today pager mounts every card the user has paged
+  // through and never unmounts one (see `mountPagesUpTo`), so an unconditional lookup would run a
+  // per-person shared-circle resolution for the whole deck on every store bump. Passing no id
+  // keeps the hook inert; `ready` reports false until the real load lands for THIS person, so the
+  // picker withholds its shared section rather than flashing "no shared circles".
+  const { links: sharedCircleLinks, toggle: toggleSharedCircle, ready: sharedCirclesReady } =
+    usePersonSharedCircles(pickerVisible ? person.id : undefined);
 
   // Hold the success state, then fade (with a subtle scale) so the card leaves
   // gracefully instead of blinking out. The deck drops the card from its list
@@ -252,12 +263,15 @@ export const TodayConnectCard = memo(function TodayConnectCard({
         )}
 
         {dialog}
-        <CirclePicker
+        <PersonCirclePicker
           visible={pickerVisible}
           name={displayName(person.name)}
           current={person.circle}
+          currentLabel={circle.label}
           onSelect={handleSelectCircle}
           onCancel={() => setPickerVisible(false)}
+          sharedCircles={sharedCirclesReady ? sharedCircleLinks : undefined}
+          onToggleShared={toggleSharedCircle}
         />
       </Card>
     </Animated.View>

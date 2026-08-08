@@ -7,6 +7,7 @@ import {
   personalCircleExcludeKeys,
   pickerListMaxHeight,
   pickerTitle,
+  sharedCircleDisplayName,
   sharedRowAccessibilityLabel,
   sharedRowActionLabel,
 } from './CirclePicker';
@@ -539,6 +540,88 @@ describe('CirclePicker layout', () => {
     });
 
     expect(onCancel).toHaveBeenCalled();
+  });
+});
+
+// A registry row can carry a blank name (a relay row that arrived before its metadata). The person
+// card's Circle-row pills already degrade those to the generic word; the picker rendered an empty
+// title and an accessibility label opening on the separator.
+describe('sharedCircleDisplayName', () => {
+  it('should keep a real name as-is', () => {
+    const named = sharedCircleDisplayName('Book club');
+
+    expect(named).toBe('Book club');
+  });
+
+  it('should fall back to the generic name for a blank or whitespace-only one', () => {
+    const blank = sharedCircleDisplayName('');
+    const whitespace = sharedCircleDisplayName('   ');
+    const absent = sharedCircleDisplayName(undefined);
+
+    // The same fallback `sharedCirclePills` makes, so a nameless pool reads identically wherever
+    // it surfaces.
+    expect(blank).toBe('Shared');
+    expect(whitespace).toBe('Shared');
+    expect(absent).toBe('Shared');
+  });
+
+  it('should trim a padded name rather than rendering the padding', () => {
+    const padded = sharedCircleDisplayName('  Book club  ');
+
+    expect(padded).toBe('Book club');
+  });
+});
+
+describe('CirclePicker nameless shared circles', () => {
+  it('should name a blank-named pool in the row and its accessibility label', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={[{ sharedCircleId: 'sc-d', name: '   ', isMember: false }]}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    const row = tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.includes('Tap to add'),
+    )[0];
+
+    expect(row.props.accessibilityLabel).toBe(
+      "Shared shared circle. Tap to add Ada to it. Their own circle won't change.",
+    );
+    expect(hasChildText(row, 'Shared')).toBe(true);
+  });
+
+  it('should name a blank-named pool that is not on this device', () => {
+    const tree = render(
+      <CirclePicker
+        visible
+        name="Ada"
+        current="inner"
+        onSelect={jest.fn()}
+        onCancel={jest.fn()}
+        sharedCircles={[
+          { sharedCircleId: 'sc-d', name: '', isMember: false, onThisDevice: false },
+        ]}
+        onToggleShared={jest.fn()}
+      />,
+    );
+
+    const row = tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.includes('not on this device yet'),
+    )[0];
+
+    expect(row.props.accessibilityLabel).toBe(
+      'Shared. Shared, but not on this device yet — join it before you can add anyone in.',
+    );
   });
 });
 

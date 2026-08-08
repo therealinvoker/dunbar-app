@@ -97,6 +97,19 @@ export function pickerListMaxHeight(viewportHeight: number): number {
 }
 
 /**
+ * PURE: what a shared circle is CALLED in the picker.
+ *
+ * A registry row can carry a blank or whitespace-only name (a relay row that arrived before its
+ * metadata, or a circle created with an empty label), which rendered as an empty row title and an
+ * accessibility label opening on the separator. Falling back to the generic word is the same
+ * degradation the person card's Circle-row pills make (`sharedCirclePills`), so a nameless pool
+ * reads identically wherever it surfaces.
+ */
+export function sharedCircleDisplayName(name: string | undefined): string {
+  return name?.trim() || 'Shared';
+}
+
+/**
  * PURE: what the shared row's trailing action reads.
  *
  * Both directions NAME their action, because the two look identical otherwise and a row with no
@@ -247,6 +260,7 @@ export function CirclePicker({
             ) : null}
             {sharedCircles.map((link) => {
               const selected = link.isMember;
+              const circleName = sharedCircleDisplayName(link.name);
               // A circle that's shared but never joined here has no key to publish under, so it
               // reads as an explanation instead of a toggle (the shared-circle detail screen makes
               // the same "Not on this device yet" degradation).
@@ -255,12 +269,12 @@ export function CirclePicker({
                   <View
                     key={link.sharedCircleId}
                     accessibilityState={{ disabled: true }}
-                    accessibilityLabel={sharedRowAccessibilityLabel(who, link.name, false, false)}
+                    accessibilityLabel={sharedRowAccessibilityLabel(who, circleName, false, false)}
                     style={[styles.sharedRow, styles.sharedRowInert]}>
                     <View style={[styles.sharedDot, { backgroundColor: c.faint }]} />
                     <View style={styles.sharedText}>
                       <Title style={styles.sharedName} numberOfLines={1}>
-                        {link.name}
+                        {circleName}
                       </Title>
                     </View>
                     <Muted style={styles.sharedNote}>Not on this device yet</Muted>
@@ -273,7 +287,7 @@ export function CirclePicker({
                   onPress={() => onToggleShared?.(link.sharedCircleId, !selected)}
                   accessibilityRole="button"
                   accessibilityState={{ selected }}
-                  accessibilityLabel={sharedRowAccessibilityLabel(who, link.name, selected, true)}
+                  accessibilityLabel={sharedRowAccessibilityLabel(who, circleName, selected, true)}
                   style={[styles.sharedRow, selected && styles.sharedRowActive]}>
                   {/* Wear the mapped local circle's RING color when there is one. The shared row
                       now stands in for the personal row we dropped above, so painting it the
@@ -290,7 +304,7 @@ export function CirclePicker({
                   />
                   <View style={styles.sharedText}>
                     <Title style={styles.sharedName} numberOfLines={1}>
-                      {link.name}
+                      {circleName}
                     </Title>
                   </View>
                   {/* BOTH directions name their action. The add direction has always been wired,

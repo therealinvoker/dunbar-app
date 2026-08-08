@@ -17,7 +17,6 @@ import { Avatar, normalizePhotoUri } from '@/components/Avatar';
 import { BrandLogo } from '@/components/BrandLogo';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
-import { CirclePicker } from '@/components/CirclePicker';
 import { ConversationSection } from '@/components/ConversationSection';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ContactsWritebackPrompt } from '@/components/ContactsWritebackPrompt';
@@ -26,6 +25,7 @@ import { FamilyMemberPicker, type FamilyMemberChoice } from '@/components/Family
 import { Grabber } from '@/components/Grabber';
 import { InputDialog } from '@/components/InputDialog';
 import { Pill } from '@/components/Pill';
+import { PersonCirclePicker } from '@/components/PersonCirclePicker';
 import { PrimaryEmailPicker } from '@/components/PrimaryEmailPicker';
 import { type CircleKey, Fonts, type Palette, Radius, Spacing } from '@/constants/theme';
 import { RelationshipLabelPicker } from '@/components/RelationshipLabelPicker';
@@ -174,25 +174,6 @@ export function circleRowLabel(circleLabel: string, sharedNames: readonly string
 }
 
 /**
- * PURE: whether the circle picker should be on screen.
- *
- * Toggling a shared pool no longer dismisses the picker, so `pickerOpen` stays true straight
- * through the "Stop sharing?" confirmation — cancelling it lands the user back where they were
- * instead of forcing a reopen. On iOS two sibling `<Modal>`s can't present at once, so there the
- * picker yields the screen while the confirmation is up and comes straight back when it resolves,
- * either way. Web renders both as plain overlays and has no such limit, so the picker just stays
- * put underneath.
- */
-export function circlePickerVisible(
-  pickerOpen: boolean,
-  confirmOpen: boolean,
-  isNative: boolean,
-): boolean {
-  if (!pickerOpen) return false;
-  return !(isNative && confirmOpen);
-}
-
-/**
  * PURE: the case-insensitive identity key for an email address — the normalized
  * form when parseable, else a trimmed/lowercased fallback. Used to dedupe and
  * reconcile the optimistic extra-email list against the store (parallels the
@@ -334,10 +315,6 @@ export default function PersonDetail() {
 
   const [pickerVisible, setPickerVisible] = useState(false);
   const [confirmHide, setConfirmHide] = useState(false);
-  // The shared circle whose pooled contribution is pending a "stop sharing" confirmation. Held
-  // here (not inside the picker) because a nested Modal-in-Modal doesn't present reliably on iOS:
-  // the picker closes first, then this dialog takes over.
-  const [pendingUnshare, setPendingUnshare] = useState<PersonSharedCircleLink | null>(null);
   // Optimistic circle selection: reflect the tapped circle immediately, before
   // the DB write + store round-trip lands, so the highlighted segment doesn't
   // lag behind the tap. `lastCircle` tracks the last authoritative value so we
@@ -537,33 +514,6 @@ export default function PersonDetail() {
     if (key === selectedCircle) return;
     setPendingCircle(key);
     void setCircle(person.id, key).catch(() => setPendingCircle(null));
-  };
-
-  // Shared-circle membership is a COPY into a pool, not a move: contributing is instant, but
-  // WITHDRAWING pulls the friend off every other member's list, so it goes through the same
-  // confirmation the destructive "Remove from Dunbar" action uses. The write only happens on
-  // confirm.
-  //
-  // Neither direction closes the picker. Shared membership is a multi-select toggle — a friend can
-  // be in several pools — so dismissing after every tap forced a reopen per pool. `pickerVisible`
-  // stays true right through the confirmation; see `circlePickerVisible` for how the iOS
-  // two-modal constraint is handled without actually closing it.
-  const handleToggleSharedCircle = (sharedCircleId: string, next: boolean) => {
-    if (next) {
-      toggleSharedCircle(sharedCircleId, true);
-      return;
-    }
-    const link = sharedCircleLinks.find((l) => l.sharedCircleId === sharedCircleId);
-    if (!link) return;
-    setPendingUnshare(link);
-  };
-
-  // Confirmed: withdraw ONLY the pooled contribution. The friend's personal circle is untouched —
-  // no `setCircle` here — mirroring the copy-not-move semantics of contributing them.
-  const confirmUnshare = () => {
-    const link = pendingUnshare;
-    setPendingUnshare(null);
-    if (link) toggleSharedCircle(link.sharedCircleId, false);
   };
 
   const startEditNote = () => {
@@ -1573,24 +1523,17 @@ export default function PersonDetail() {
         onDontAskAgain={onWritebackDontAskAgain}
       />
 
-      <CirclePicker
-        visible={circlePickerVisible(pickerVisible, pendingUnshare != null, Platform.OS !== 'web')}
+      {/* Personal AND shared circle membership in one place, with the destructive withdraw
+          guarded by its own confirmation (see `PersonCirclePicker`). */}
+      <PersonCirclePicker
+        visible={pickerVisible}
         name={displayName(person.name)}
         current={selectedCircle}
+        currentLabel={selectedMeta.label}
         onSelect={handleSelectCircle}
         onCancel={() => setPickerVisible(false)}
         sharedCircles={sharedCircleLinks}
-        onToggleShared={handleToggleSharedCircle}
-      />
-
-      <ConfirmDialog
-        visible={pendingUnshare != null}
-        title={`Stop sharing ${displayName(person.name)}?`}
-        message={`They'll be removed from the ${pendingUnshare?.name ?? ''} shared circle for everyone in it. ${displayName(person.name)} stays in your ${selectedMeta.label} circle and nothing on their card changes.`}
-        confirmLabel="Stop sharing"
-        destructive
-        onCancel={() => setPendingUnshare(null)}
-        onConfirm={confirmUnshare}
+        onToggleShared={toggleSharedCircle}
       />
 
       <InputDialog

@@ -13,7 +13,7 @@ import type { InfoRequest, Person } from '@/data/types';
 import { CONTACTS_WRITEBACK_PROMPT_SEEN_KEY } from '@/lib/contacts-writeback-prompt';
 import { formatPhonePretty } from '@/lib/format';
 
-import PersonDetail, { circlePickerVisible } from './[id]';
+import PersonDetail from './[id]';
 
 // No worklets runtime under Jest — stub the tiny reanimated surface the screen
 // and the wiggle hook touch. `Animated.View` is a transparent passthrough so
@@ -623,19 +623,6 @@ describe('PersonDetail shared circles in the picker', () => {
     expect(mockToggleSharedCircle).toHaveBeenCalledWith('sc-a', false);
     expect(mockSetCircle).not.toHaveBeenCalled();
     expect(circleRow(tree).props.accessibilityLabel).toContain('Circle: Inner');
-  });
-
-  // The render tests below run on the native platform, where the picker has to yield the screen to
-  // the confirmation (iOS won't present two sibling Modals). Web has no such limit and is only
-  // reachable through the helper.
-  it('should leave the picker up under the confirmation on web, and only yield on native', () => {
-    const onWeb = circlePickerVisible(true, true, false);
-    const onNative = circlePickerVisible(true, true, true);
-    const closed = circlePickerVisible(false, false, false);
-
-    expect(onWeb).toBe(true);
-    expect(onNative).toBe(false);
-    expect(closed).toBe(false);
   });
 
   // Shared membership is a multi-select toggle — a friend can sit in several pools — so dismissing
