@@ -4,6 +4,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { AppState, InteractionManager, Platform, type AppStateStatus } from 'react-native';
 
 import { FOREGROUND_SYNC_MIN_INTERVAL_MS, usePairedCallHome } from './use-paired-call-home';
+import { markSyncSuccess, resetSyncRecencyForTests } from '@/lib/sync-recency';
 
 // `runPairedCallHome` reaches for the LAN server + shared stores; mock the whole orchestration so this
 // test only asserts the TRIGGER contract (when/how often it fires), not the sync itself.
@@ -68,6 +69,10 @@ describe('usePairedCallHome', () => {
     mockResetSyncUnreachable.mockClear();
     mockRouter = { push: mockPush };
     appStateListener = null;
+
+    // The shared "last successful sync" signal is module-scoped and survives between tests; reset it so
+    // each case starts from a cold signal (as if freshly relaunched), never inside a stale grace window.
+    resetSyncRecencyForTests();
 
     // The hook seeds `useRef(AppState.currentState)` and later calls `.match()` on it; jest-expo leaves
     // `currentState` unset, so pin it to a realistic foreground value.
@@ -230,6 +235,48 @@ describe('usePairedCallHome', () => {
       const callCount = mockRunPairedCallHome.mock.calls.length;
 
       expect(callCount).toBe(1);
+    });
+
+    it('should NOT immediately re-probe on the foreground right after a fresh pair recorded a successful sync', async () => {
+      // The false-negative fix (requirement 1): a pairing/converge completes off this hook (import.tsx),
+      // recording a success into the SHARED recency signal. The very next foreground must be throttled
+      // out — the phone must not re-probe a Mac it JUST synced with, whose single-threaded LAN server may
+      // still be finishing the heavy post-pairing merge (which is what times out the ~3s probe).
+      jest.useFakeTimers();
+      jest.setSystemTime(1_000);
+      mountHost(true);
+      await flushSync();
+
+      markSyncSuccess(1_000); // import.tsx completed a pairing/converge just now
+
+      jest.setSystemTime(6_000);
+      foreground();
+      await flushSync();
+
+      const callCount = mockRunPairedCallHome.mock.calls.length;
+
+      expect(callCount).toBe(1);
+    });
+
+    it('should STILL re-sync within the grace window after a fresh pair when there are pending local edits', async () => {
+      // The upload guarantee: recording a pairing success must not swallow a genuine local edit made
+      // afterwards. A moved store version past the success version falls out of the grace and still syncs.
+      mockRunPairedCallHome.mockResolvedValue({ status: 'unchanged' });
+      jest.useFakeTimers();
+      jest.setSystemTime(1_000);
+      mockGetVersion.mockReturnValue(5);
+      mountHost(true);
+      await flushSync();
+
+      markSyncSuccess(1_000, 5); // a pairing recorded success at version 5
+      mockGetVersion.mockReturnValue(6); // a local edit landed since
+      jest.setSystemTime(6_000);
+      foreground();
+      await flushSync();
+
+      const callCount = mockRunPairedCallHome.mock.calls.length;
+
+      expect(callCount).toBe(2);
     });
 
     it('should re-sync on a foreground once the interval has elapsed', async () => {

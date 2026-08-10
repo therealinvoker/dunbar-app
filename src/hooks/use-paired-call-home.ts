@@ -5,6 +5,7 @@ import { AppState, InteractionManager, Platform } from 'react-native';
 import { getVersion } from '@/data/store';
 import { noteSyncUnreachable, resetSyncUnreachable } from '@/hooks/use-sync-unreachable';
 import { runPairedCallHome, type ReviewCoords } from '@/lib/paired-callhome';
+import { markSyncSuccess, withinPostSyncGraceAndSettled } from '@/lib/sync-recency';
 
 /**
  * MINIMUM interval between FOREGROUND-triggered syncs. The design is "sync on load and on foreground",
@@ -97,10 +98,16 @@ export function usePairedCallHome(ready: boolean): void {
             outcome.status === 'decided' ||
             outcome.status === 'unreachable'
           ) {
-            // Reaching the Mac settles the problem the notice describes: take it down and clear its
-            // cooldown so a LATER failure is reported promptly rather than throttled. An unreachable pass
-            // must NOT reset it — that failure stands until a pass actually connects.
-            if (outcome.status !== 'unreachable') resetSyncUnreachable();
+            if (outcome.status !== 'unreachable') {
+              // Reaching the Mac settles the problem the notice describes: take it down and clear its
+              // cooldown so a LATER failure is reported promptly rather than throttled. An unreachable
+              // pass must NOT reset it — that failure stands until a pass actually connects.
+              resetSyncUnreachable();
+              // Record a KNOWN-successful sync into the shared signal `import.tsx` and the notice also
+              // read, so a probe that fails in a busy window right after this (e.g. a big post-pairing
+              // converge) can't surface a false "couldn't reach your Mac". NEVER armed on 'unreachable'.
+              markSyncSuccess(Date.now(), getVersion());
+            }
             lastSyncAt.current = Date.now();
             // Captured AFTER the pass resolves (any auto-apply commit already bumped the version), so it
             // reflects the just-merged state — a later foreground only reads "pending local edits" once
@@ -117,6 +124,14 @@ export function usePairedCallHome(ready: boolean): void {
     //      carry to the Mac even within the throttle window (never let the throttle swallow an upload).
     // Before the first successful pass (`lastSyncVersion === null`) we always sync.
     const foregroundDueForSync = () => {
+      // A KNOWN-successful sync happened very recently — e.g. a just-finished pairing/converge the Mac
+      // may still be busy applying — so the Mac is provably present. Don't immediately re-probe it inside
+      // the grace window (which would time out on the busy Mac and surface a false unreachable warning).
+      // This reads the SAME shared signal `import.tsx` arms on a fresh pair, so a pairing done off this
+      // hook still throttles the very next foreground. The check is skipped when there are unpushed local
+      // edits since that success, so the grace can never swallow an upload.
+      if (withinPostSyncGraceAndSettled(getVersion())) return false;
+
       const sinceLastSync = Date.now() - lastSyncAt.current;
       if (sinceLastSync >= FOREGROUND_SYNC_MIN_INTERVAL_MS) return true;
       return lastSyncVersion.current === null || getVersion() !== lastSyncVersion.current;

@@ -985,7 +985,10 @@ describe('paired call-home digest probe — real store + real apply (production 
 
     // PASS 3 — the Mac is back. The memo survived the blip, so this pass offers the digest and settles on
     // the cheap probe. Before the fix `knownDigest` was `undefined` here and `transfers` climbed to 2.
-    const third = await runPairedCallHome(makeDeps(computeSync));
+    // Placed past the 2-min dormant backoff (`DESKTOP_UNREACHABLE_BACKOFF_MS`) armed by the unreachable
+    // PASS 2 so this idle foreground actually re-probes instead of being short-circuited — an in-window
+    // re-attempt is deliberately backed off (see `paired-callhome.test.ts`'s dedicated backoff cases).
+    const third = await runPairedCallHome({ ...makeDeps(computeSync), now: () => 5000 + 3 * 60_000 });
 
     expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
     expect(third).toEqual({ status: 'unchanged' });

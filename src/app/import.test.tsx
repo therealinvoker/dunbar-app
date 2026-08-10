@@ -76,6 +76,14 @@ jest.mock('@/lib/paired-callhome', () => ({
   seedMergedDigestForFreshPair: (...args: unknown[]) => mockSeedMergedDigestForFreshPair(...args),
 }));
 
+// A completed pairing records "we just synced successfully" into the shared recency signal so the very
+// next paired call-home doesn't re-probe (and falsely warn about) a Mac still finishing this converge.
+// Mock it so the wiring is assertable without pulling the shared module's state across route tests.
+const mockMarkSyncSuccess = jest.fn();
+jest.mock('@/lib/sync-recency', () => ({
+  markSyncSuccess: (...args: unknown[]) => mockMarkSyncSuccess(...args),
+}));
+
 /** A local/merged snapshot pair with a known row-count delta. */
 const snapshot = (people: number, circles: number, touchpoints: number) => ({
   people: new Array(people).fill({}),
@@ -196,6 +204,7 @@ describe('ImportFromMac route', () => {
     mockRecordDeviceSync.mockResolvedValue(undefined);
     mockWritePairedDesktop.mockClear();
     mockSeedMergedDigestForFreshPair.mockClear();
+    mockMarkSyncSuccess.mockClear();
     mockParams = {};
     // Default: run the deferred (post-paint) commit + converge synchronously within the same act().
     runFramesSync();
@@ -283,6 +292,22 @@ describe('ImportFromMac route', () => {
     await renderScreen();
 
     expect(mockSeedMergedDigestForFreshPair).toHaveBeenCalledWith('abc-123');
+  });
+
+  it('should record a successful sync after a fresh pair so the next call-home does not falsely warn', async () => {
+    // The false-negative fix: a completed pairing/converge marks "we just synced" into the shared recency
+    // signal. Without it, the immediate post-pairing call-home would probe the Mac while it is still busy
+    // applying this converge, time out, and show a false "Couldn't reach your Mac".
+    mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
+    mockComputeDeviceSync.mockResolvedValue({
+      result: { conflicts: [], stats: emptyStats, merged: { people: [] } },
+      local: { people: [] },
+      remote: { people: [] },
+    });
+
+    await renderScreen();
+
+    expect(mockMarkSyncSuccess).toHaveBeenCalledTimes(1);
   });
 
   it('should land on a single final "combined" screen after a no-conflict sync', async () => {

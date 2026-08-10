@@ -21,6 +21,7 @@ import {
 } from '@/lib/db-handoff';
 import { parseHostsParam } from '@/lib/full-db-wire';
 import { seedMergedDigestForFreshPair } from '@/lib/paired-callhome';
+import { markSyncSuccess } from '@/lib/sync-recency';
 import { writePairedDesktop } from '@/lib/paired-desktop';
 import { CIRCLE_RESOLUTION_ALL } from '@/lib/db-merge';
 import type { CircleConflict, CircleResolution, DbSnapshot, MergeResult, MergeStats, SyncSide } from '@/lib/db-merge';
@@ -261,6 +262,13 @@ export default function ImportFromMac() {
       // can take the cheap `/sync-digest.json` fast path instead of a full seeding pull. Must follow
       // `persistPairing` (the persisted write is guarded by `isPaired()`).
       seedProbeDigest();
+      // Record "we just synced successfully" into the SHARED signal the call-home hook + unreachable
+      // notice read. This is the key fix for the false "Couldn't reach your Mac" right after pairing: the
+      // Mac's single-threaded LAN server is still finishing this converge's heavy merge, so a call-home
+      // fired seconds later can't answer the ~3s probe. Marking success here throttles that immediate
+      // re-probe (foregroundDueForSync) and suppresses the false notice for the grace window — we KNOW
+      // the Mac is there, we literally just synced with it.
+      markSyncSuccess();
       // Record the sync in Settings ▸ Import history — only once the union is actually committed, so
       // success only, exactly one row per user-initiated sync, and never the peer's converge leg.
       // Deltas are measured against the PRE-merge local snapshot. Fire-and-forget and self-contained.

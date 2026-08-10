@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
+import { withinPostSyncGrace } from '@/lib/sync-recency';
+
 /**
  * Don't nag on EVERY open when the Mac is simply asleep or off: raise the "couldn't reach your Mac"
  * notice at most once per this window. Deliberately the same cadence as the throttled info pill this
@@ -50,6 +52,12 @@ function getSnapshot(): SyncUnreachableNotice | null {
  * `now` is injectable for deterministic tests.
  */
 export function noteSyncUnreachable(retry: () => void, now: number = Date.now()): void {
+  // FALSE-NEGATIVE GUARD: if a sync SUCCEEDED very recently (e.g. a pairing/converge that pulled +
+  // hydrated thousands of rows), the Mac is provably present — its single-threaded LAN server is just
+  // still busy finishing that merge, so a probe fired in this window can time out even though we JUST
+  // reached it. Swallow the notice strictly inside the post-success grace. A genuine unreachable case
+  // (no recent successful sync) has `lastSuccessfulSyncAt === 0`, so it still warns exactly as before.
+  if (withinPostSyncGrace(now)) return;
   if (lastRaisedAt !== null && now - lastRaisedAt < SYNC_UNREACHABLE_COOLDOWN_MS) return;
   lastRaisedAt = now;
   notice = { id: nextId++, retry };
