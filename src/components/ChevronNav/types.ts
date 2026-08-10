@@ -1,9 +1,10 @@
 import type { Palette } from '@/constants/theme';
 
 /**
- * Props for the shared desktop-web edge chevron — the circular ‹ / › control
- * that pages a full-bleed horizontal carousel (the Circles column board and the
- * Today deck) one item at a time. WEB ONLY: the native sibling renders nothing.
+ * Props for the shared desktop-web edge chevron — the tall rounded-rectangle
+ * ‹ / › control that pages a full-bleed horizontal carousel (the Circles column
+ * board and the Today deck) one item at a time. WEB ONLY: the native sibling
+ * renders nothing.
  */
 export type ChevronNavProps = {
   /** `prev` = ‹ pinned to the left edge; `next` = › pinned to the right edge. */

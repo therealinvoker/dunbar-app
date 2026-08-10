@@ -491,4 +491,17 @@ describe('TodayCarousel (web)', () => {
     expect(prev).toHaveLength(1);
     expect(next).toHaveLength(1);
   });
+
+  it('should wear the shared tall rounded-rectangle chevrons (consistent with the Circles board)', () => {
+    const tree = renderWeb(makeProps({ activeIndex: 1, count: 4, canGrowPastEnd: true }));
+
+    // The deck shares the Circles board's tall look: 40×60, borderRadius 10,
+    // 30px glyph.
+    const nextStyle = byAria(tree, 'Next card')[0].props.style;
+
+    expect(nextStyle.width).toBe(40);
+    expect(nextStyle.height).toBe(60);
+    expect(nextStyle.borderRadius).toBe(10);
+    expect(nextStyle.fontSize).toBe(30);
+  });
 });

@@ -121,4 +121,29 @@ describe('ChevronNav (web)', () => {
 
     expect(button).toBeDefined();
   });
+
+  it('should render the tall rounded-rectangle dimensions (40×60, radius 10, 30px glyph)', () => {
+    const tree = renderWeb(
+      <ChevronNavWeb direction="next" colors={colors} disabled={false} onClick={jest.fn()} />,
+    );
+
+    const style = byAria(tree, 'Next')[0].props.style;
+
+    expect(style.width).toBe(40);
+    expect(style.height).toBe(60);
+    expect(style.borderRadius).toBe(10);
+    expect(style.fontSize).toBe(30);
+    expect(style.lineHeight).toBe('30px');
+  });
+
+  it('should use an inverted fill (ink background, surface glyph) so it flips with the theme', () => {
+    const tree = renderWeb(
+      <ChevronNavWeb direction="next" colors={colors} disabled={false} onClick={jest.fn()} />,
+    );
+
+    const style = byAria(tree, 'Next')[0].props.style;
+
+    expect(style.background).toBe(colors.ink);
+    expect(style.color).toBe(colors.surface);
+  });
 });

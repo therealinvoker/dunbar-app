@@ -1152,10 +1152,17 @@ describe('CirclesBoard (web)', () => {
 
     // Both chevrons render with their a11y labels; at the start Next is active and
     // Previous is disabled (no wrap).
+    // The chevrons wear the shared tall rounded-rectangle look (40×60,
+    // borderRadius 10, 30px glyph).
+    const nextStyle = next.props.style;
+
     expect(prev).toBeDefined();
     expect(next).toBeDefined();
     expect(next.props.disabled).toBe(false);
     expect(prev.props.disabled).toBe(true);
+    expect(nextStyle.height).toBe(60);
+    expect(nextStyle.borderRadius).toBe(10);
+    expect(nextStyle.fontSize).toBe(30);
 
     act(() => {
       next.props.onClick();
