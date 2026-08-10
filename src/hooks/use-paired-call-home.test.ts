@@ -266,7 +266,10 @@ describe('usePairedCallHome', () => {
       expect(callCount).toBe(2);
     });
 
-    it('should NOT arm the throttle after an unreachable pass, so the next foreground retries', async () => {
+    it('should ARM the throttle after an unreachable pass so an idle foreground within the window does not re-run the walk', async () => {
+      // Complement to the module's dormant backoff: a normally-off Mac must stop re-running the ~38s
+      // reachability walk on every open. The old code left the refs untouched here and re-paid it each
+      // foreground; now an idle within-window re-entry is throttled out.
       mockRunPairedCallHome.mockResolvedValue({ status: 'unreachable' });
       jest.useFakeTimers();
       jest.setSystemTime(0);
@@ -274,6 +277,42 @@ describe('usePairedCallHome', () => {
       await flushSync();
 
       jest.setSystemTime(5_000);
+      foreground();
+      await flushSync();
+
+      const callCount = mockRunPairedCallHome.mock.calls.length;
+
+      expect(callCount).toBe(1);
+    });
+
+    it('should STILL retry within the window after an unreachable pass when there are pending local edits', async () => {
+      // The escape hatch: a moved store version means there is something to push, so the pass must fire
+      // even inside the backoff window — an offline stretch can never swallow an upload.
+      mockRunPairedCallHome.mockResolvedValue({ status: 'unreachable' });
+      mockGetVersion.mockReturnValue(0);
+      jest.useFakeTimers();
+      jest.setSystemTime(0);
+      mountHost(true);
+      await flushSync();
+
+      mockGetVersion.mockReturnValue(1); // a local edit landed since the unreachable pass
+      jest.setSystemTime(5_000);
+      foreground();
+      await flushSync();
+
+      const callCount = mockRunPairedCallHome.mock.calls.length;
+
+      expect(callCount).toBe(2);
+    });
+
+    it('should retry after an unreachable pass once the window has fully elapsed', async () => {
+      mockRunPairedCallHome.mockResolvedValue({ status: 'unreachable' });
+      jest.useFakeTimers();
+      jest.setSystemTime(0);
+      mountHost(true);
+      await flushSync();
+
+      jest.setSystemTime(FOREGROUND_SYNC_MIN_INTERVAL_MS + 1_000);
       foreground();
       await flushSync();
 

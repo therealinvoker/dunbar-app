@@ -398,6 +398,105 @@ export async function fetchRemoteSnapshotDigest(
   return null;
 }
 
+/**
+ * Default deadline for the REACHABILITY probe. A tighter sibling of {@link DIGEST_PROBE_TIMEOUT_MS}
+ * (4000ms): that probe waits for the peer to serialize + hand back a real digest, whereas this one only
+ * asks "did a server answer AT ALL?", so it can afford to be shorter. Kept short on purpose — the whole
+ * point of the pre-check is to learn "nobody's home" in ~3s instead of paying the full ~38s walk
+ * (30s dead-IP snapshot fetch + 8s mDNS browse) before discovering the same thing.
+ */
+export const DESKTOP_REACHABILITY_TIMEOUT_MS = 3000;
+
+/**
+ * One reachability attempt against a specific host. Returns true when the socket connected AND a server
+ * spoke — for ANY HTTP status, including 403/404 — and false ONLY on a network-level failure (DNS/connect
+ * refused/reset), an abort, or the deadline elapsing.
+ *
+ * CRITICAL distinction from {@link fetchDigestOnce}: that one collapses a 404/403 into `null` because it
+ * cares whether a USABLE DIGEST came back. For REACHABILITY that would be wrong — a live-but-old desktop
+ * that predates `/sync-digest.json` answers 404, yet it is very much present and syncable. So here we do
+ * NOT read or parse the body at all; the mere fact that `fetch` RESOLVED (rather than rejected) is proof a
+ * server produced a status line. `fetch` rejects only for network-level failures and aborts, which is
+ * exactly the "absent" signal we want.
+ *
+ * The deadline covers "connected but no HTTP within timeoutMs": a captive portal that accepts the TCP
+ * connection but never sends a response leaves the `fetch` promise pending until the AbortController fires,
+ * so it counts as UNREACHABLE. This is deliberately a fetch-with-deadline, not a connect-only check.
+ */
+async function probeHostReachableOnce(
+  params: { host: string; port: number | string; token: string },
+  timeoutMs: number,
+): Promise<boolean> {
+  const url = buildSyncDigestUrl({ host: String(params.host), port: params.port, token: params.token });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    // Any resolved response — even 403/404 — proves the far end is a live server. We never inspect the
+    // body, so an old desktop without the digest route still reads as reachable.
+    await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json', ...clientIdentityHeaders(), ...syncDebugHeaders() },
+    });
+    return true;
+  } catch {
+    // Network failure / abort / deadline — nobody answered in time, so treat the desktop as absent.
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * REACHABILITY PRE-CHECK for the paired call-home: is a paired desktop actually on the network right now?
+ * A cheap, SHORT-deadline ({@link DESKTOP_REACHABILITY_TIMEOUT_MS}) hit of the digest route at the primary
+ * host (+ any routable `hosts` candidate — the Mac binds `0.0.0.0`, so any reachable interface IP reaches
+ * the same server). Returns the coords that answered so the caller can hand them straight to the full sync
+ * and avoid re-paying discovery.
+ *
+ * REACHABLE = ANY HTTP response, including 403/404 (see {@link probeHostReachableOnce}); ABSENT = a
+ * network-level failure/abort/timeout. This is why it CANNOT reuse {@link fetchDigestOnce}: that collapses
+ * a 404 into `null` and would misclassify a live-but-old desktop as absent.
+ *
+ * On a direct-host miss it falls back to the EXISTING mDNS browse (`discover`, ~8000ms) so a desktop whose
+ * IP changed since it was paired is still found; a resolved mDNS host — matched by this session's token —
+ * is itself proof the desktop is present + advertising, so it is returned as reachable without a further
+ * round trip (and the full sync then refreshes the stored coords off it, so the move self-heals).
+ *
+ * Returns `{ resolved }` when reachable, or null when absent after both the direct probe and the mDNS
+ * fallback. Never throws: like the digest probe it is pure upside, so the caller can always fall through.
+ */
+export async function probeDesktopReachable(
+  params: { host: string; port: number | string; token: string; hosts?: string[] },
+  opts: { timeoutMs?: number; discover?: DiscoverSyncHost; discoverTimeoutMs?: number } = {},
+): Promise<{ resolved: ResolvedCoords } | null> {
+  const timeoutMs = opts.timeoutMs ?? DESKTOP_REACHABILITY_TIMEOUT_MS;
+  const primary = String(params.host);
+  const token = String(params.token);
+  const tried = new Set<string>();
+
+  // 1) Direct probe — primary host then any routable candidate, in the same order/reason as the snapshot
+  //    fetch and digest probe. The FIRST host that answers (any HTTP status) wins.
+  const candidates = (Array.isArray(params.hosts) ? params.hosts : []).filter(
+    (h) => isRoutableIPv4(h) && h !== primary,
+  );
+  for (const host of [primary, ...candidates]) {
+    if (!host || tried.has(host)) continue;
+    tried.add(host);
+    const coords = { host, port: params.port, token };
+    if (await probeHostReachableOnce(coords, timeoutMs)) return { resolved: coords };
+  }
+
+  // 2) mDNS fallback — the paired Mac's IP may have changed. A hit resolves its REAL address for this
+  //    session's token, which is affirmative proof it is present; return those coords so the full sync
+  //    addresses (and re-stores) the fresh host without re-running discovery itself.
+  const discover = opts.discover ?? defaultDiscoverSyncHost;
+  const discovered = await discover(token, opts.discoverTimeoutMs ?? 8000);
+  if (discovered && !tried.has(discovered.host)) {
+    return { resolved: { host: discovered.host, port: discovered.port, token } };
+  }
+  return null;
+}
+
 /** {@link fetchRemoteSnapshotText} + parse — the pulled peer snapshot as row arrays. */
 export async function fetchRemoteSnapshot(
   params: { host: string; port: number | string; token: string; hosts?: string[] },

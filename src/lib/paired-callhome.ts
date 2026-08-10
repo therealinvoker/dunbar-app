@@ -19,6 +19,7 @@ import {
   type CachedDeviceSync,
   commitDeviceSync,
   computeDeviceSyncCached,
+  probeDesktopReachable,
   pushFullDbToPeer,
   requestPeerConverge,
   startFullDbServer,
@@ -275,6 +276,7 @@ export function resetUnchangedMemoForTests(): void {
   invalidateUnchangedMemo();
   hydratedFromStore = false;
   persistedDigest = null;
+  lastUnreachableAt = 0;
 }
 
 /** How long the phone keeps serving its union after triggering the desktop converge (mirrors import.tsx). */
@@ -360,6 +362,25 @@ const UNREACHABLE_NOTICE_COOLDOWN_MS = 10 * 60_000;
 let lastUnreachableNoticeAt = 0;
 
 /**
+ * DORMANT BACKOFF after a desktop was found unreachable. Once a pass learns "nobody's home", every
+ * subsequent foreground within this window short-circuits BEFORE the reachability probe (and before the
+ * "Syncing…" chip), so a normally-off Mac stops costing even the ~3s probe on every open. Equal to the
+ * hook's {@link FOREGROUND_SYNC_MIN_INTERVAL_MS} (2 min) so the two dormant windows stay in lockstep.
+ *
+ * ESCAPE HATCH: a moved user-data version (pending local edits the desktop hasn't received) always
+ * attempts, even inside the window — mirroring how `foregroundDueForSync()` special-cases a moved
+ * version — so an offline stretch can never swallow an upload once the Mac comes back.
+ */
+const DESKTOP_UNREACHABLE_BACKOFF_MS = 2 * 60_000;
+
+/**
+ * When the last pass found the desktop unreachable (module-scoped, dies on relaunch like the memo).
+ * Reset to 0 on any pass that reaches the Mac so a later failure backs off fresh rather than being
+ * suppressed by a stale window.
+ */
+let lastUnreachableAt = 0;
+
+/**
  * HONEST STATUS default: tell the user a background sync silently FAILED (the Mac was unreachable even
  * after the mDNS fallback) instead of only flashing "Syncing…" and quietly no-op'ing — otherwise recent
  * desktop changes never reach the phone and nothing signals why. Uses the neutral, self-dismissing
@@ -389,6 +410,12 @@ function yieldToEventLoop(): Promise<void> {
 /** Injectable side effects — real implementations by default; mocks in tests. */
 export type CallHomeDeps = {
   computeSync?: typeof computeDeviceSyncCached;
+  /**
+   * REACHABILITY PRE-CHECK run before committing to the full ~38s sync walk. Returns the resolved coords
+   * when a paired desktop answers (any HTTP status, or an mDNS hit), or null when it is absent. Defaults
+   * to {@link probeDesktopReachable}; injectable so tests drive reachable/absent without a live desktop.
+   */
+  probe?: typeof probeDesktopReachable;
   commit?: typeof commitDeviceSync;
   /**
    * Read the USER-DATA change counter — the "has anything a sync must carry been written locally?"
@@ -553,6 +580,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
   if (!beginPairedSync()) return { status: 'already-running' };
 
   const computeSync = deps.computeSync ?? computeDeviceSyncCached;
+  const probe = deps.probe ?? probeDesktopReachable;
   const commit = deps.commit ?? commitDeviceSync;
   const readVersion = deps.getUserDataVersion ?? getUserDataVersion;
   const startServer = deps.startServer ?? startFullDbServer;
@@ -563,16 +591,20 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
   const onUnreachable = deps.onUnreachable ?? (() => notifyUnreachableDefault(now()));
   const yieldThread = deps.yield ?? yieldToEventLoop;
 
-  try {
-    // Show the non-blocking "Syncing…" indicator for the whole pull → merge → apply →
-    // converge window, and yield BEFORE the heavy work so the chip actually paints and
-    // any queued tap is serviced first. Inside the try so the `finally` always clears it.
+  // Only clear the "Syncing…" chip in the `finally` if this pass actually raised it. An absent-desktop
+  // pass (short-circuited by the backoff, or by a null reachability probe) never shows the chip at all,
+  // so `onSyncStart`/`onSyncEnd` stay balanced and an idle open flashes nothing.
+  let chipShown = false;
+  const beginChip = () => {
     onSyncStart();
-    await yieldThread();
+    chipShown = true;
+  };
 
+  try {
     // On the first pass of a session, re-hydrate the digest persisted last session so a COLD start can
     // still offer it to the probe (the in-memory memo died on relaunch). Seeded against the launch
-    // baseline, so a local write since launch withholds it below.
+    // baseline, so a local write since launch withholds it below. Cheap + chip-free — done before the
+    // reachability gate so the backoff can consult the same pending-edits signal.
     hydratePersistedDigest(paired.lastMergedDigest);
 
     // Offer the digest of the payload we last merged ONLY while nothing that a sync must carry has been
@@ -596,14 +628,65 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       suppressedRows: suppressedRowsBefore,
     });
 
+    // PENDING LOCAL EDITS escape hatch (mirrors `foregroundDueForSync`): the user-data version has moved
+    // past the last successful merge, so this pass has something to push and must always attempt — even
+    // inside the dormant backoff. `knownDigest === undefined` captures exactly that (the version differs
+    // from `lastMergedVersion`, OR there is no memo yet), which is the same signal that withholds the
+    // digest from the probe.
+    const hasPendingLocalEdits = knownDigest === undefined;
+
+    // DORMANT BACKOFF: after a recent unreachable pass, an idle foreground with nothing to push
+    // short-circuits BEFORE probing (and before the chip) — a normally-off Mac stops costing even the
+    // ~3s probe on every open. The escape hatch above still lets a pending upload through.
+    if (
+      !hasPendingLocalEdits &&
+      lastUnreachableAt !== 0 &&
+      now() - lastUnreachableAt < DESKTOP_UNREACHABLE_BACKOFF_MS
+    ) {
+      return { status: 'unreachable' };
+    }
+
+    // REACHABILITY PRE-CHECK. Cheap ~3s probe before committing to the full ~38s walk. The coords the
+    // probe resolves (primary host, a candidate, or an mDNS-found address after an IP change) are handed
+    // straight to the full sync so it doesn't re-pay discovery. Never throws — null = absent.
+    const reachable = await probe(
+      {
+        host: paired.lastKnownHost ?? '',
+        port: paired.lastKnownPort ?? '',
+        token: paired.token,
+        // No QR candidate list on a stored pairing — the primary host + mDNS fallback cover it.
+        hosts: [],
+      },
+      {},
+    );
+    if (reachable === null) {
+      // Absent after the direct probe AND the mDNS fallback. Arm the backoff, surface the HONEST notice
+      // (the "Syncing…" chip was never raised, so nothing implies a silent success), and — crucially —
+      // KEEP THE MEMO: this pass did nothing, so "the payload we last merged digested to D at user-data
+      // version V" is exactly as true as before, and the memo is only ever a hint the peer adjudicates.
+      // Clearing it was a session-long regression (`hydratePersistedDigest` re-seeds at most once per
+      // session), so a nulled memo re-pulled the whole ~17.7MB snapshot on every later pass.
+      lastUnreachableAt = now();
+      onUnreachable();
+      return { status: 'unreachable' };
+    }
+    // Reachable — clear the backoff so this and later passes proceed normally.
+    lastUnreachableAt = 0;
+
+    // Show the non-blocking "Syncing…" indicator for the whole pull → merge → apply → converge window
+    // (only now that we KNOW a desktop is there), and yield BEFORE the heavy work so the chip actually
+    // paints and any queued tap is serviced first.
+    beginChip();
+    await yieldThread();
+
     let synced: CachedDeviceSync;
     try {
       synced = await computeSync(
         {
-          host: paired.lastKnownHost ?? '',
-          port: paired.lastKnownPort ?? '',
+          // Hand the full sync the coords the probe already resolved, so it doesn't re-run discovery.
+          host: reachable.resolved.host,
+          port: reachable.resolved.port,
           token: paired.token,
-          // No QR candidate list on a stored pairing — the primary host + mDNS fallback cover it.
           hosts: [],
         },
         // Yield the JS thread between the heavy synchronous compute phases (digest/parse/read/merge)
@@ -613,26 +696,12 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
         { knownDigest, yield: yieldThread },
       );
     } catch {
-      // Truly unreachable AFTER the built-in mDNS fallback. Leave `last_synced_at` stale so Settings'
-      // "Paired · last synced …" row is the gentle re-pair affordance, and surface an HONEST,
-      // non-interrupting notice (throttled info pill) so the user can tell the sync silently failed
-      // instead of trusting the "Syncing…" chip that just cleared. Never a blocking alert on every open.
+      // The probe reached a server but the full pull then failed at the network level (a slow/stalled
+      // Mac timing out on the ~17.7MB body, an interface that dropped between probe and pull). Treat it
+      // exactly like an absent desktop: arm the backoff, surface the honest notice, and KEEP THE MEMO
+      // (see the null-probe branch above — the same reasoning applies).
+      lastUnreachableAt = now();
       onUnreachable();
-      // KEEP THE MEMO. An unreachable pass did NOTHING: no body fetched, no merge, no apply, no local
-      // write. So "the payload we last merged digested to D at user-data version V" is exactly as true
-      // after this failure as before it, and the memo is only ever a HINT offered to the peer — never a
-      // claim about what the Mac holds now. `computeDeviceSyncCached` skips only when the Mac itself
-      // vouches that the body it would serve digests to the value we offered (or when a freshly-pulled
-      // body does), so a Mac that moved while we couldn't reach it answers with a different digest and
-      // the full pass runs. The local half of the gate (`lastMergedVersion === versionBefore`) is
-      // likewise untouched, so this can never skip an upload.
-      //
-      // Clearing it here was a session-long regression, not a one-pass cost: `hydratePersistedDigest`
-      // re-seeds from the persisted `paired_desktop.last_merged_digest` at most ONCE per session
-      // (`hydratedFromStore`), so a nulled memo could never be refilled before the next launch. One
-      // transient blip — a sleeping Wi-Fi radio, a brief cellular fallback, a failed mDNS resolution —
-      // therefore withheld `knownDigest` from EVERY later pass in the session, and each of them re-pulled
-      // the whole ~17.7MB snapshot. Leaving the memo intact is both the correct semantics and the fix.
       return { status: 'unreachable' };
     }
 
@@ -727,7 +796,9 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
 
     return { status: 'decided', decision };
   } finally {
-    onSyncEnd();
+    // Balanced with `beginChip()` — only clear the chip if this pass actually raised it (an
+    // absent-desktop pass never did). The re-entry guard is always released, whatever the outcome.
+    if (chipShown) onSyncEnd();
     endPairedSync();
   }
 }

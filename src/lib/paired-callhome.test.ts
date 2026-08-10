@@ -16,7 +16,7 @@ import * as schema from '@/data/schema';
 import { createSqlJsClient, type SqlJsClient } from '@/data/sqljs-driver';
 import type { DbSnapshot, MergeResult } from './db-merge';
 import { readPairedDesktop, writePairedDesktop } from './paired-desktop';
-import { resetUnchangedMemoForTests, runPairedCallHome } from './paired-callhome';
+import { readUnchangedMemoForTests, resetUnchangedMemoForTests, runPairedCallHome } from './paired-callhome';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const initSqlJs = require('sql.js/dist/sql-asm.js') as (config?: unknown) => Promise<SqlJsStatic>;
@@ -136,6 +136,14 @@ const emptyStats = {
 function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = {}) {
   return {
     computeSync: jest.fn(),
+    // Default the reachability pre-check to REACHABLE, echoing the coords it was asked about, so every
+    // existing "the desktop answered" test flows straight through to `computeSync` with the stored
+    // coords. Absent-desktop tests override this to resolve null.
+    probe: jest.fn(
+      async (params: { host: string; port: number | string; token: string }) => ({
+        resolved: { host: params.host, port: params.port, token: params.token },
+      }),
+    ),
     commit: jest.fn(),
     startServer: jest.fn().mockResolvedValue({ host: '10.0.0.9', port: 6000, token: 'ptok', deepLink: null, stop: jest.fn() }),
     requestConverge: jest.fn().mockResolvedValue(true),
@@ -160,6 +168,7 @@ function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = 
     ...overrides,
   } as Parameters<typeof runPairedCallHome>[0] & {
     computeSync: jest.Mock;
+    probe: jest.Mock;
     commit: jest.Mock;
     startServer: jest.Mock;
     requestConverge: jest.Mock;
@@ -281,10 +290,14 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
     // per session, so a nulled memo could never be refilled before the next launch, and every later pass
     // re-pulled the entire ~17.7MB snapshot.
     const computeSync = servingDigest('digest-A');
-    await runPairedCallHome(makeDeps({ computeSync }));
+    await runPairedCallHome(makeDeps({ computeSync, now: () => 5_000 }));
 
-    await runPairedCallHome(makeDeps({ computeSync: jest.fn().mockRejectedValue(new Error('offline')) }));
-    const afterRecovery = await runPairedCallHome(makeDeps({ computeSync }));
+    // A blip arms the dormant backoff; the recovery pass is placed past the 2-min window so it actually
+    // probes again (an idle re-attempt inside the window is deliberately backed off — see its own test).
+    await runPairedCallHome(
+      makeDeps({ computeSync: jest.fn().mockRejectedValue(new Error('offline')), now: () => 6_000 }),
+    );
+    const afterRecovery = await runPairedCallHome(makeDeps({ computeSync, now: () => 6_000 + 3 * 60_000 }));
 
     expect(afterRecovery).toEqual({ status: 'unchanged' });
     expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'digest-A', yield: expect.any(Function) });
@@ -458,6 +471,137 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
     expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
     expect(afterRelaunch).not.toEqual({ status: 'unchanged' });
     expect(transfers.count).toBe(2);
+  });
+});
+
+describe('runPairedCallHome — reachability gate + dormant backoff', () => {
+  beforeEach(() => {
+    resetUnchangedMemoForTests();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+  });
+
+  it('should NOT fetch the snapshot, report unreachable, and PRESERVE the memo when the desktop is absent', async () => {
+    // A reachable pass first establishes the unchanged-payload memo.
+    const computeSync = servingDigest('digest-A');
+    await runPairedCallHome(makeDeps({ computeSync, now: () => 1_000 }));
+    const memoBefore = readUnchangedMemoForTests();
+
+    // Now the probe finds no desktop: the full sync must never run, and the memo must survive untouched
+    // (clearing it re-pulls the whole ~17MB body on every later pass — the regression this guards).
+    const absentCompute = jest.fn();
+    const deps = makeDeps({ computeSync: absentCompute, probe: jest.fn().mockResolvedValue(null), now: () => 2_000 });
+    const outcome = await runPairedCallHome(deps);
+    const memoAfter = readUnchangedMemoForTests();
+
+    expect(outcome).toEqual({ status: 'unreachable' });
+    expect(absentCompute).not.toHaveBeenCalled();
+    expect(deps.onUnreachable).toHaveBeenCalledTimes(1);
+    expect(memoAfter).toEqual(memoBefore);
+  });
+
+  it('should NOT raise the "Syncing…" chip at all for an absent desktop (begin/end balanced, nothing stuck)', async () => {
+    const deps = makeDeps({ computeSync: jest.fn(), probe: jest.fn().mockResolvedValue(null) });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'unreachable' });
+    expect(deps.onSyncStart).not.toHaveBeenCalled();
+    expect(deps.onSyncEnd).not.toHaveBeenCalled();
+  });
+
+  it('should release the re-entry guard after an absent pass so a later pass can run', async () => {
+    const absent = makeDeps({ computeSync: jest.fn(), probe: jest.fn().mockResolvedValue(null), now: () => 1_000 });
+    await runPairedCallHome(absent);
+
+    // Well past the backoff window, a reachable pass must proceed normally — proof the guard wasn't left held.
+    const computeSync = servingDigest('digest-A');
+    const outcome = await runPairedCallHome(makeDeps({ computeSync, now: () => 1_000 + 5 * 60_000 }));
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'noop' });
+    expect(computeSync).toHaveBeenCalledTimes(1);
+  });
+
+  it('should short-circuit WITHOUT probing inside the backoff window when nothing is pending', async () => {
+    const computeSync = servingDigest('digest-A');
+    await runPairedCallHome(makeDeps({ computeSync, now: () => 1_000 })); // reachable → memo digest-A@v0
+
+    // First absent pass arms the backoff.
+    await runPairedCallHome(
+      makeDeps({ computeSync: jest.fn(), probe: jest.fn().mockResolvedValue(null), now: () => 2_000 }),
+    );
+
+    // A second foreground moments later, still nothing pending: the probe is not even issued.
+    const probe = jest.fn().mockResolvedValue(null);
+    const deps = makeDeps({ computeSync: jest.fn(), probe, now: () => 3_000 });
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'unreachable' });
+    expect(probe).not.toHaveBeenCalled();
+    expect(deps.onSyncStart).not.toHaveBeenCalled();
+    expect(deps.onUnreachable).not.toHaveBeenCalled();
+  });
+
+  it('should STILL probe inside the backoff window when there are pending local edits', async () => {
+    const computeSync = servingDigest('digest-A');
+    const version = jest.fn<number, []>().mockReturnValue(0);
+    await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version, now: () => 1_000 }));
+
+    await runPairedCallHome(
+      makeDeps({
+        computeSync: jest.fn(),
+        probe: jest.fn().mockResolvedValue(null),
+        getUserDataVersion: version,
+        now: () => 2_000,
+      }),
+    ); // absent → backoff armed
+
+    version.mockReturnValue(1); // a local edit landed since the last successful merge
+    const probe = jest.fn().mockResolvedValue(null);
+    const deps = makeDeps({ computeSync: jest.fn(), probe, getUserDataVersion: version, now: () => 3_000 });
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'unreachable' });
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it('should raise the chip only AFTER a positive probe and hand the RESOLVED coords to computeSync', async () => {
+    const computeSync = servingDigest('digest-A');
+    const probe = jest.fn().mockResolvedValue({ resolved: { host: '10.0.0.5', port: 7000, token: 'tok' } });
+    const deps = makeDeps({ computeSync, probe });
+
+    await runPairedCallHome(deps);
+    const probeOrder = probe.mock.invocationCallOrder[0];
+    const startOrder = deps.onSyncStart.mock.invocationCallOrder[0];
+
+    expect(probeOrder).toBeLessThan(startOrder);
+    // computeSync is addressed at the probe's resolved coords (an mDNS-refreshed host after an IP change),
+    // so it never re-runs discovery.
+    expect(computeSync).toHaveBeenCalledWith(
+      { host: '10.0.0.5', port: 7000, token: 'tok', hosts: [] },
+      { knownDigest: undefined, yield: expect.any(Function) },
+    );
+    expect(deps.onSyncStart).toHaveBeenCalledTimes(1);
+    expect(deps.onSyncEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('should clear the backoff on a reachable pass so a later failure notifies + backs off fresh', async () => {
+    const computeSync = servingDigest('digest-A');
+    // Absent → backoff armed.
+    await runPairedCallHome(
+      makeDeps({ computeSync: jest.fn(), probe: jest.fn().mockResolvedValue(null), now: () => 1_000 }),
+    );
+    // Reachable → backoff cleared.
+    await runPairedCallHome(makeDeps({ computeSync, now: () => 2_000 }));
+
+    // A fresh absent pass moments after the good one must still PROBE (the window was cleared, not carried
+    // over) and report unreachable honestly.
+    const probe = jest.fn().mockResolvedValue(null);
+    const deps = makeDeps({ computeSync: jest.fn(), probe, now: () => 3_000 });
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'unreachable' });
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(deps.onUnreachable).toHaveBeenCalledTimes(1);
   });
 });
 

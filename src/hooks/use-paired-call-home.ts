@@ -83,14 +83,24 @@ export function usePairedCallHome(ready: boolean): void {
           // no noisier than before (see `use-sync-unreachable`).
           onUnreachable: () => noteSyncUnreachable(callHome),
         }).then((outcome) => {
-          // Arm the throttle clock ONLY when a pass actually reached the desktop (a settled/decided
-          // pass). A `not-paired` / `unreachable` / `already-running` pass did no real sync, so it must
-          // not suppress the next foreground's attempt — leaving the refs untouched keeps that foreground
-          // "due" and lets it retry promptly.
-          if (outcome.status === 'unchanged' || outcome.status === 'decided') {
+          // Arm the recency throttle after a pass that REACHED the Mac (settled/decided) OR found it
+          // UNREACHABLE. Arming on unreachable is the complement to the module's dormant backoff: it
+          // stops a normally-off Mac from re-running the pass on every foreground within the window,
+          // where the old code left the refs untouched and re-paid the full ~38s reachability walk each
+          // time. A `not-paired` / `already-running` pass did no real sync, so it stays "due".
+          //
+          // The pending-local-edits escape hatch is preserved by `lastSyncVersion`: `foregroundDueForSync`
+          // still forces an attempt within the window when the store version has moved, so an offline
+          // stretch can never swallow an upload — it only collapses idle re-entries.
+          if (
+            outcome.status === 'unchanged' ||
+            outcome.status === 'decided' ||
+            outcome.status === 'unreachable'
+          ) {
             // Reaching the Mac settles the problem the notice describes: take it down and clear its
-            // cooldown so a LATER failure is reported promptly rather than throttled.
-            resetSyncUnreachable();
+            // cooldown so a LATER failure is reported promptly rather than throttled. An unreachable pass
+            // must NOT reset it — that failure stands until a pass actually connects.
+            if (outcome.status !== 'unreachable') resetSyncUnreachable();
             lastSyncAt.current = Date.now();
             // Captured AFTER the pass resolves (any auto-apply commit already bumped the version), so it
             // reflects the just-merged state — a later foreground only reads "pending local edits" once

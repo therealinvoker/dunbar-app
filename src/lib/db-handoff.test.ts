@@ -4,6 +4,7 @@ import {
   buildFullDbDeepLink,
   computeDeviceSync,
   computeDeviceSyncCached,
+  DESKTOP_REACHABILITY_TIMEOUT_MS,
   fetchFullDbBytes,
   fetchRemoteSnapshot,
   fetchRemoteSnapshotDigest,
@@ -11,6 +12,7 @@ import {
   getDatabaseFilePath,
   ingestFullDbFromLan,
   installDatabaseBytes,
+  probeDesktopReachable,
   readDatabaseSnapshotBase64,
   readDatabaseSnapshotBytes,
   readSuppressedIdentities,
@@ -760,6 +762,115 @@ describe('db-handoff — digest probe (skip the transfer on an unchanged sync)',
 
     expect(synced).toMatchObject({ unchanged: true, skippedTransfer: true });
     expect(yieldThread).not.toHaveBeenCalled();
+  });
+});
+
+// REACHABILITY PRE-CHECK. Before committing to the full ~38s sync walk, the phone asks a SHORT question:
+// is a paired desktop on the network at all? The correctness bar is the mirror image of the digest
+// probe's: here a FALSE "absent" would silently skip a sync that could have run, so a live-but-old desktop
+// (which answers 404 to the digest route) must read as REACHABLE — the mere fact that a server answered is
+// the whole signal. Only a network-level failure/abort/timeout counts as absent.
+describe('db-handoff — reachability probe (probeDesktopReachable)', () => {
+  const fetchMock = jest.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    (globalThis as unknown as { fetch: typeof fetch }).fetch = fetchMock as unknown as typeof fetch;
+  });
+
+  it('should treat a 200 response as reachable and report the coords that answered', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, text: async () => '{}' });
+
+    const reached = await probeDesktopReachable({ host: '192.168.1.9', port: 5051, token: 'tok' });
+    const calledUrl = fetchMock.mock.calls[0][0] as string;
+
+    expect(calledUrl).toBe('http://192.168.1.9:5051/sync-digest.json?token=tok');
+    expect(reached).toEqual({ resolved: { host: '192.168.1.9', port: 5051, token: 'tok' } });
+  });
+
+  it('should treat a 404 (old desktop predating the digest route) as reachable — a server answered', async () => {
+    // THE load-bearing case that forbids reusing fetchDigestOnce: it collapses a 404 to null, which for
+    // reachability would misclassify a present, syncable desktop as absent.
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 404, text: async () => '' });
+
+    const reached = await probeDesktopReachable({ host: '192.168.1.9', port: 5051, token: 'tok' });
+
+    expect(reached).toEqual({ resolved: { host: '192.168.1.9', port: 5051, token: 'tok' } });
+  });
+
+  it('should treat a 403 (token refused, but the server spoke) as reachable', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 403, text: async () => '' });
+
+    const reached = await probeDesktopReachable({ host: '192.168.1.9', port: 5051, token: 'tok' });
+
+    expect(reached).toEqual({ resolved: { host: '192.168.1.9', port: 5051, token: 'tok' } });
+  });
+
+  it('should treat a network failure as absent when neither the direct host nor mDNS answers', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    const discover = jest.fn().mockResolvedValue(null);
+
+    const reached = await probeDesktopReachable({ host: '10.99.0.1', port: 5051, token: 'tok' }, { discover });
+
+    expect(reached).toBeNull();
+    expect(discover).toHaveBeenCalledWith('tok', 8000);
+  });
+
+  it('should count a connected-but-silent host (deadline elapses) as absent, not reachable', async () => {
+    // Captive portal: the socket connects but no HTTP response ever arrives, so the fetch settles ONLY
+    // when its OWN abort signal fires. A connect-only check would wrongly pass this; the fetch-with-deadline
+    // must fail it.
+    fetchMock.mockImplementationOnce(
+      (_url: string, init: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new Error('aborted — deadline')));
+        }),
+    );
+    const discover = jest.fn().mockResolvedValue(null);
+
+    const reached = await probeDesktopReachable(
+      { host: '192.168.1.9', port: 5051, token: 'tok' },
+      { timeoutMs: 20, discover },
+    );
+
+    expect(reached).toBeNull();
+  });
+
+  it('should fall back to an mDNS-discovered host when the primary is unreachable, and return those coords', async () => {
+    // A desktop whose IP changed since pairing is still found via the browse; the resolved coords flow back
+    // so the full sync addresses (and re-stores) the fresh host without re-running discovery.
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED')); // stale primary
+    const discover = jest.fn().mockResolvedValue({ host: '192.168.1.42', port: 6060 });
+
+    const reached = await probeDesktopReachable({ host: '10.99.0.1', port: 5051, token: 'tok' }, { discover });
+
+    expect(discover).toHaveBeenCalledWith('tok', 8000);
+    expect(reached).toEqual({ resolved: { host: '192.168.1.42', port: 6060, token: 'tok' } });
+  });
+
+  it('should try each routable candidate before mDNS and report the one that answers', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('ECONNREFUSED')); // primary (stale utun IP)
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 404, text: async () => '' }); // routable candidate (404 = reachable)
+    const discover = jest.fn();
+
+    const reached = await probeDesktopReachable(
+      { host: '10.99.0.1', port: 5051, token: 'tok', hosts: ['10.99.0.1', 'fe80::1', '10.0.0.9'] },
+      { discover },
+    );
+    const secondUrl = fetchMock.mock.calls[1][0] as string;
+
+    // Primary + the single routable candidate = 2 attempts; the duplicate primary and unroutable entry are
+    // skipped, and mDNS never ran because a candidate answered.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(secondUrl).toBe('http://10.0.0.9:5051/sync-digest.json?token=tok');
+    expect(reached).toEqual({ resolved: { host: '10.0.0.9', port: 5051, token: 'tok' } });
+    expect(discover).not.toHaveBeenCalled();
+  });
+
+  it('should default to a 3s reachability deadline, tighter than the 4s digest probe', () => {
+    const timeout = DESKTOP_REACHABILITY_TIMEOUT_MS;
+
+    expect(timeout).toBe(3000);
   });
 });
 
