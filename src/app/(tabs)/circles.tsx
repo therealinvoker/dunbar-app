@@ -87,6 +87,7 @@ import {
   useThemedStyles,
 } from '@/hooks/use-theme';
 import {
+  addedLabelTimestamp,
   INTAKE_CIRCLE_KEY,
   mixHex,
   overdueCardTint,
@@ -2935,7 +2936,7 @@ const CircleContactCard = memo(function CircleContactCard({
               <Muted style={styles.cardMeta} numberOfLines={1}>
                 {person.hasRealContact
                   ? relativeDayLabel(person.lastContactAt)
-                  : `Added ${relativeDayLabel(person.createdAt ?? person.lastContactAt)}`}
+                  : `Added ${relativeDayLabel(addedLabelTimestamp(person))}`}
               </Muted>
             </View>
             {/* Derived purely from `infoUpdatedAt` (see `recentlyUpdated`): a small

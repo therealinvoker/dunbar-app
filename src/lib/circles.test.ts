@@ -1,5 +1,6 @@
 /// <reference types="jest" />
 import {
+  addedLabelTimestamp,
   BUILTIN_CIRCLE_ORDER,
   BUILTIN_CIRCLES,
   type CircleDef,
@@ -32,6 +33,55 @@ const custom = (over: Partial<CircleDef>): CircleDef => ({
   isBuiltin: false,
   isTerminal: false,
   ...over,
+});
+
+describe('addedLabelTimestamp', () => {
+  const CREATED = 1_000_000;
+  const ENTERED = 5_000_000;
+  const LAST = 9_000_000;
+
+  it('should use enteredNewAt for an intake person (time-in-intake, not import age)', () => {
+    const ts = addedLabelTimestamp({
+      circle: INTAKE_CIRCLE_KEY,
+      createdAt: CREATED,
+      enteredNewAt: ENTERED,
+      lastContactAt: LAST,
+    });
+
+    expect(ts).toBe(ENTERED);
+  });
+
+  it('should fall back to createdAt for an intake person with no enteredNewAt (legacy row)', () => {
+    const ts = addedLabelTimestamp({
+      circle: INTAKE_CIRCLE_KEY,
+      createdAt: CREATED,
+      enteredNewAt: null,
+      lastContactAt: LAST,
+    });
+
+    expect(ts).toBe(CREATED);
+  });
+
+  it('should ignore enteredNewAt for a non-intake person and keep the true add date', () => {
+    const ts = addedLabelTimestamp({
+      circle: 'network',
+      createdAt: CREATED,
+      enteredNewAt: ENTERED,
+      lastContactAt: LAST,
+    });
+
+    expect(ts).toBe(CREATED);
+  });
+
+  it('should fall back to lastContactAt when createdAt is absent', () => {
+    const ts = addedLabelTimestamp({
+      circle: 'network',
+      createdAt: null,
+      lastContactAt: LAST,
+    });
+
+    expect(ts).toBe(LAST);
+  });
 });
 
 describe('BUILTIN_CIRCLES', () => {

@@ -48,6 +48,7 @@ import { getVersion } from '@/data/store';
 import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { initialsFromName } from '@/lib/format';
+import { isDrifting, selectDailyNudgeTargets, selectNudges } from '@/lib/rhythm';
 
 // The repository module imports the SQLite-backed db at load time, which has no
 // native binding under Jest. `contactReimportUpdates` is pure and never touches
@@ -839,7 +840,7 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
   });
 
   it('should treat a skipped person as NOT a real contact yet still reset the rhythm (phase 0, progress 0)', () => {
-    // recordSkip end-state: anchor bumped to now, contactAnchorReal=0, anchorPhaseZero=1.
+    // A skip-only placeholder person: no real contact, phase pinned to 0.
     const row = makeRow({ lastContactAt: NOW, contactAnchorReal: 0, anchorPhaseZero: 1 });
 
     const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
@@ -847,6 +848,90 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     expect(person.hasRealContact).toBe(false);
     expect(phaseOf(person)).toBe(0);
     expect(person.rhythmProgress).toBe(0);
+  });
+
+  // Felix Maldifassi in the field: a genuinely-real (but years-old) contact on a
+  // Yearly cadence who keeps getting Skipped, yet kept resurfacing because the
+  // rhythm read the stale row anchor and never the skip. The durable fix reads the
+  // newest skip touchpoint as the rhythm anchor.
+  const OLD_REAL = NOW - 3000 * 24 * 60 * 60 * 1000; // ~8 years ago
+
+  it('should reset the rhythm from a recent Skip even when the row still holds an OLD real anchor', () => {
+    const row = makeRow({
+      circle: 'acquaintances',
+      cadence: 'Yearly',
+      lastContactAt: OLD_REAL,
+      contactAnchorReal: 1,
+      anchorPhaseZero: 1,
+    });
+
+    const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS, false, NOW);
+
+    expect(person.rhythmProgress).toBe(0);
+    expect(phaseOf(person)).toBe(0);
+  });
+
+  it('should NOT let a Skip masquerade as a real contact: lastContactAt + hasRealContact stay the real anchor', () => {
+    const row = makeRow({
+      circle: 'acquaintances',
+      cadence: 'Yearly',
+      lastContactAt: OLD_REAL,
+      contactAnchorReal: 1,
+      anchorPhaseZero: 1,
+    });
+
+    const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS, false, NOW);
+
+    expect(person.lastContactAt).toBe(OLD_REAL);
+    expect(person.hasRealContact).toBe(true);
+  });
+
+  it('should exclude an old-real-anchor person with a recent Skip from nudges, daily targets, and drifting', () => {
+    const row = makeRow({
+      id: 'felix',
+      circle: 'acquaintances',
+      cadence: 'Yearly',
+      lastContactAt: OLD_REAL,
+      contactAnchorReal: 1,
+      anchorPhaseZero: 1,
+    });
+
+    const skipped = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS, false, NOW);
+
+    expect(selectNudges([skipped])).toEqual([]);
+    expect(selectDailyNudgeTargets([skipped]).due).toEqual([]);
+    expect(isDrifting(skipped)).toBe(false);
+  });
+
+  it('should keep nudging the SAME old-real-anchor person when there is NO skip (proves the skip is the reset)', () => {
+    const row = makeRow({
+      id: 'felix',
+      circle: 'acquaintances',
+      cadence: 'Yearly',
+      lastContactAt: OLD_REAL,
+      contactAnchorReal: 1,
+      anchorPhaseZero: 1,
+    });
+
+    const drifting = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS, false, null);
+
+    expect(selectNudges([drifting]).map((p) => p.id)).toEqual(['felix']);
+    expect(isDrifting(drifting)).toBe(true);
+  });
+
+  it('should ignore a Skip OLDER than the real anchor (the real contact still governs the clock)', () => {
+    const staleSkip = OLD_REAL - 24 * 60 * 60 * 1000;
+    const row = makeRow({
+      circle: 'acquaintances',
+      cadence: 'Yearly',
+      lastContactAt: OLD_REAL,
+      contactAnchorReal: 1,
+      anchorPhaseZero: 1,
+    });
+
+    const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS, false, staleSkip);
+
+    expect(isDrifting(person)).toBe(true);
   });
 
   it('should stagger a placeholder anchor (no clean reset) with a deterministic non-zero phase', () => {

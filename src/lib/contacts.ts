@@ -146,6 +146,13 @@ export type DeviceContactEntry = {
   birthday?: Birthday;
   /** first postal address formatted into a single human-readable line, when present */
   mailingAddress?: string;
+  /**
+   * STABLE device-contact identifier (the raw OS id). Set by {@link importContactsByIds}
+   * so `bulkAddPeople` can anchor the device id to the resolved person (`contacts-id`
+   * point) — the anchor that keeps the intake-routing guard idempotent when a "new"
+   * device id turns out to be a person already sorted into a real circle.
+   */
+  contactsId?: string;
 };
 
 /** The structured postal-address components expo-contacts exposes on a card. */
@@ -492,7 +499,15 @@ export async function importContactsByIds(
     const { data } = await Contacts.getContactsAsync({ id: slice, fields });
     for (const c of data) {
       const entry = deviceContactToImportEntry(c);
-      if (entry) entries.push(entry);
+      if (entry) {
+        // Carry the raw OS id as the stable anchor so `bulkAddPeople` can bind this
+        // device id to the person it resolves to (by strong identity OR — for an intake
+        // import — by name), keeping the "don't re-file a sorted contact into New" guard
+        // idempotent across future re-imports. Left off `deviceContactToImportEntry`
+        // itself so that pure mapper's shape (and its tests) stay unchanged.
+        if (c.id) entry.contactsId = c.id;
+        entries.push(entry);
+      }
     }
   }
   return bulkAddPeople(entries, undefined, circle);

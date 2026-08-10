@@ -6,6 +6,7 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 import { BrightColors, BrightDarkColors, type Palette } from '@/constants/theme';
 import type { Person } from '@/data/types';
 import { overdueCardTint } from '@/lib/circles';
+import { relativeDayLabel } from '@/lib/format';
 
 import { CirclesBoard as CirclesBoardNative } from './CirclesBoard';
 import {
@@ -3638,5 +3639,56 @@ describe('CirclesBoard (web) — themed background (rail-transparency regression
     expect(rootDark.props.style.background).toBe((BrightDarkColors as Palette).bg);
     expect(rootDark.props.style.background).not.toBe('transparent');
     expect(rootLight.props.style.background).toBe((BrightColors as Palette).bg);
+  });
+});
+
+describe('CirclesBoard.web — intake "Added" label reads time-in-intake (enteredNewAt)', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it('should label an intake card from enteredNewAt, not the older createdAt', () => {
+    const now = Date.now();
+    const reentered = makePerson('re', 'Derek Spalding', 'new', {
+      hasRealContact: false,
+      createdAt: now - 42 * DAY, // original import age (42 days old)
+      enteredNewAt: now - DAY, // re-filed into intake yesterday
+    });
+    const props = makeProps({
+      order: ['new', 'inner'],
+      byCircle: { new: [reentered], inner: [] },
+      counts: { new: 1, inner: 0 },
+      cadenceDays: { new: 0, inner: 7 },
+    });
+
+    const tree = renderWeb(props);
+    const fromEntered = byText(tree, `Added ${relativeDayLabel(now - DAY)}`);
+    const fromCreated = byText(tree, `Added ${relativeDayLabel(now - 42 * DAY)}`);
+
+    expect(fromEntered.length).toBeGreaterThan(0);
+    expect(fromCreated).toHaveLength(0);
+  });
+
+  it('should leave a non-intake real-contact card unaffected (last-contacted, never "Added")', () => {
+    const now = Date.now();
+    const sorted = makePerson('s', 'Ada Lovelace', 'inner', {
+      hasRealContact: true,
+      lastContactAt: now - 3 * DAY,
+      createdAt: now - 100 * DAY,
+      enteredNewAt: now - DAY, // present but MUST be ignored on a real-circle real-contact card
+    });
+    const props = makeProps({
+      order: ['inner'],
+      byCircle: { inner: [sorted] },
+      counts: { inner: 1 },
+      cadenceDays: { inner: 7 },
+    });
+
+    const tree = renderWeb(props);
+    const lastContact = byText(tree, relativeDayLabel(now - 3 * DAY));
+    const addedLabels = tree.root.findAll(
+      (n) => typeof n.props?.children === 'string' && n.props.children.startsWith('Added '),
+    );
+
+    expect(lastContact.length).toBeGreaterThan(0);
+    expect(addedLabels).toHaveLength(0);
   });
 });

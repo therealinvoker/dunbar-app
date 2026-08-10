@@ -341,16 +341,32 @@ export function rowToPerson(
   now: number = Date.now(),
   cadenceDays: CadenceDays = getCadenceDaysSync(),
   hasMeetings = false,
+  latestSkipAt: number | null = null,
 ): Person {
-  const lastContactDays = daysSince(row.lastContactAt, now);
+  // The rhythm clock is anchored on the most recent of the stored contact anchor
+  // (`row.lastContactAt`) and any neutral Skip touchpoint (`latestSkipAt`). Skips
+  // live ONLY as touchpoints — `recordSkip` never promotes them onto the people
+  // row — so reading them here is what makes a Skip's rhythm reset DURABLE:
+  // unlike the row anchor, a skip touchpoint is never clobbered by the
+  // contacts-import / identity-dedupe / device-sync anchor merge
+  // (`mergeContactAnchor`), which correctly keeps a real contact date over the
+  // Skip's placeholder-looking stamp. This moves ONLY the clock — `lastContactAt`,
+  // `hasRealContact`, reps and every engagement/stat query still ignore skips, so
+  // a Skip never becomes a false "Last connected …" nor counts as a reach-out.
+  const rhythmAnchorAt =
+    latestSkipAt !== null && latestSkipAt > row.lastContactAt ? latestSkipAt : row.lastContactAt;
+  const skipIsAnchor = rhythmAnchorAt !== row.lastContactAt;
+  const lastContactDays = daysSince(rhythmAnchorAt, now);
   const intervalDays = cadenceDays[row.circle];
   // Placeholder anchors (importer stamped `now` with no real contact date) get a
   // deterministic phase so same-day batches fan out across the interval instead
-  // of clustering. A clean-reset anchor (real contact OR a neutral Skip) keeps
-  // phase 0. Keyed off `anchorPhaseZero` — NOT `contactAnchorReal` — so a Skip
-  // resets the rhythm cleanly without counting as a real contact. Computed at
-  // read time so it re-spreads automatically when the circle/interval changes.
-  const phase = row.anchorPhaseZero ? 0 : hashUnit(row.id);
+  // of clustering. A clean-reset anchor (real contact, a bumped `anchorPhaseZero`,
+  // OR a Skip touchpoint that now wins the anchor) keeps phase 0 so a reset lands
+  // squarely at progress 0. Keyed off `anchorPhaseZero`/the skip — NOT
+  // `contactAnchorReal` — so a Skip resets the rhythm cleanly without counting as
+  // a real contact. Computed at read time so it re-spreads automatically when the
+  // circle/interval changes.
+  const phase = row.anchorPhaseZero || skipIsAnchor ? 0 : hashUnit(row.id);
   const rhythmInput = {
     circle: row.circle,
     cadence: row.cadence,
@@ -380,6 +396,10 @@ export function rowToPerson(
     // The true add date — drives the "Added Nd ago" label so a Skip bumping
     // `lastContactAt` forward can never masquerade as a recent add.
     createdAt: row.createdAt,
+    // Time-in-intake basis for the intake card's "Added" label: a contact re-filed
+    // into 'new' reads THIS (recent) stamp, not its old `createdAt`. See
+    // `addedLabelTimestamp`.
+    enteredNewAt: row.enteredNewAt ?? undefined,
     // Placeholder import stamps (contactAnchorReal = 0) drive the "Added Nd ago"
     // display; a real logged/calendar contact keeps the literal "Last contact".
     hasRealContact: !!row.contactAnchorReal,
@@ -456,7 +476,29 @@ async function queryPeople(): Promise<Person[]> {
     .where(eq(schema.touchpoints.source, 'calendar'))
     .all();
   const meetingIds = new Set(meetingRows.map((r) => r.personId));
-  return rows.map((r) => rowToPerson(r, now, cadenceDays, meetingIds.has(r.id)));
+  // Parallel grouped scan: the newest neutral Skip touchpoint per person. Feeds
+  // the DURABLE rhythm reset in `rowToPerson` (a skip moves the clock but is
+  // never promoted onto the people row, so the row anchor alone can't see it, and
+  // the anchor merge keeps clobbering the write). One grouped query (not
+  // per-person) keeps this O(touchpoints). Demoted rows are excluded so a
+  // tombstoned skip never anchors the rhythm.
+  const skipRows = db
+    .select({ personId: schema.touchpoints.personId, last: max(schema.touchpoints.occurredAt) })
+    .from(schema.touchpoints)
+    .where(
+      and(
+        eq(schema.touchpoints.source, SKIP_TOUCHPOINT_SOURCE),
+        isNull(schema.touchpoints.demotedAt),
+      ),
+    )
+    .groupBy(schema.touchpoints.personId)
+    .all();
+  const latestSkipById = new Map(
+    skipRows.filter((r) => r.last !== null).map((r) => [r.personId, Number(r.last)]),
+  );
+  return rows.map((r) =>
+    rowToPerson(r, now, cadenceDays, meetingIds.has(r.id), latestSkipById.get(r.id) ?? null),
+  );
 }
 
 /**
@@ -777,7 +819,15 @@ export async function getPerson(id: string): Promise<Person | undefined> {
     .where(and(eq(schema.touchpoints.personId, id), isNull(schema.touchpoints.demotedAt)))
     .orderBy(desc(schema.touchpoints.occurredAt))
     .all();
-  return { ...rowToPerson(row, now), touchpoints: tps.map((t) => rowToTouchpoint(t, now)) };
+  // `tps` is newest-first and already excludes demoted rows, so the first `skip`
+  // is this person's latest neutral Skip — the same durable rhythm anchor the
+  // list view derives from its grouped scan (see `queryPeople`), so the detail
+  // card's rhythm agrees with Today.
+  const latestSkipAt = tps.find((t) => t.source === SKIP_TOUCHPOINT_SOURCE)?.occurredAt ?? null;
+  return {
+    ...rowToPerson(row, now, getCadenceDaysSync(), false, latestSkipAt),
+    touchpoints: tps.map((t) => rowToTouchpoint(t, now)),
+  };
 }
 
 export type TodayData = {
@@ -846,13 +896,17 @@ export async function listDrifting(): Promise<Person[]> {
 /**
  * Record a Today-deck "Skip" as a NEUTRAL touchpoint that resets the person's
  * rhythm clock without counting as engagement. It writes a `Skipped` touchpoint
- * (source `skip`) dated now and re-anchors the person to now with
- * `anchorPhaseZero = 1` (so their rhythm phase stays 0 and progress resets
- * cleanly to 0) while keeping `contactAnchorReal = 0` — a Skip is NOT a real
- * contact, so the person keeps the "Added …" label (dated from `createdAt`, not
- * the bumped anchor) instead of a false "Last connected …". The stale status
- * note is cleared. Result: the person de-stales (progress 0), drops out of the
- * Today nudges / drifting / daily notification, and resurfaces naturally once
+ * (source `skip`) dated now and pins `anchorPhaseZero = 1` so the rhythm phase
+ * stays 0 and progress resets cleanly to 0. The reset is carried by the skip
+ * TOUCHPOINT, which `rowToPerson` reads as the durable rhythm anchor (the newest
+ * of the row anchor and any skip) — NOT by mutating the people row's
+ * `lastContactAt` / `contactAnchorReal`. Those are left untouched on purpose: a
+ * skip is not a real contact (so it must never fake a "Last connected …" date or
+ * demote a genuine one), and the row anchor is unreliable anyway — the
+ * contacts-import / device-sync anchor merge restores the prior real date, which
+ * is exactly what USED to make a skipped person keep resurfacing. The stale
+ * status note is cleared. Result: the person de-stales (progress 0), drops out of
+ * the Today nudges / drifting / daily notification, and resurfaces naturally once
  * their OWN per-circle cadence interval elapses — NOT a flat 14 days, and never
  * permanently hidden.
  *
@@ -880,13 +934,17 @@ export async function recordSkip(personId: string): Promise<void> {
 
   db.update(schema.people)
     .set({
-      lastContactAt: now,
       // A Skip is a deliberate rhythm reset, so pin the phase to 0
-      // (`anchorPhaseZero = 1`) — but it is NOT a real contact, so keep
-      // `contactAnchorReal = 0`. That resets progress to 0 while preserving the
-      // "Added …" label (a Skip must never read as "Last connected …"). It bumps
-      // NO rep counter and logs a non-engagement touchpoint.
-      contactAnchorReal: 0,
+      // (`anchorPhaseZero = 1`, OR'd through every merge). The reset ITSELF is
+      // carried by the skip touchpoint above, which `rowToPerson` reads as the
+      // durable rhythm anchor — so we deliberately DON'T touch `lastContactAt` or
+      // `contactAnchorReal` here. Bumping `lastContactAt = now` was both
+      // pointless (the anchor merge restores the prior real date on the next
+      // contacts re-import / device-sync converge, which is what kept a skipped
+      // person surfacing) and harmful (setting `contactAnchorReal = 0` demoted a
+      // genuinely-real contact, erasing their true "Last connected …" date on any
+      // device without a peer to restore it). Leaving both fields alone keeps a
+      // real contact's history intact while the skip still resets the clock.
       anchorPhaseZero: 1,
       note: null,
       noteTone: null,
@@ -4644,6 +4702,15 @@ export async function bulkAddPeople(
   // never merges two existing people — it only lets an incoming device entry map
   // onto a row that already exists.
   const existingByIdentity = new Map<string, { id: string; rank: number }>();
+  // ROOT-CAUSE guard (import side): when this import is routing rows into the intake
+  // ("New") circle, index every EXISTING, NON-HIDDEN person who already lives in a
+  // REAL circle by their normalized full name, so a device id that resolves to one of
+  // them by NAME is anchored to that person and LEFT in place — never dragged back into
+  // intake. Only real first+last names (a space, mirroring the `name:` identity key) are
+  // indexed, since a lone first name isn't unique enough to fold on. Built ONLY for an
+  // intake import, so the normal full-book import (→ network) is completely unaffected.
+  const intakeImport = circle === INTAKE_CIRCLE_KEY;
+  const realCircleByName = new Map<string, { id: string; rank: number }>();
   for (const row of database.select().from(schema.people).all()) {
     const rank = mergeRank(row);
     for (const key of strongIdentityKeys({
@@ -4654,6 +4721,15 @@ export async function bulkAddPeople(
       const cur = existingByIdentity.get(key);
       if (!cur || rank > cur.rank || (rank === cur.rank && row.id < cur.id)) {
         existingByIdentity.set(key, { id: row.id, rank });
+      }
+    }
+    if (intakeImport && row.hidden !== 1 && row.circle !== INTAKE_CIRCLE_KEY) {
+      const nameKey = normalizeFullName(row.name);
+      if (nameKey.includes(' ')) {
+        const cur = realCircleByName.get(nameKey);
+        if (!cur || rank > cur.rank || (rank === cur.rank && row.id < cur.id)) {
+          realCircleByName.set(nameKey, { id: row.id, rank });
+        }
       }
     }
   }
@@ -4667,6 +4743,15 @@ export async function bulkAddPeople(
       }
     }
     return best?.id;
+  };
+  // The id of an existing, non-hidden, REAL-circle person whose normalized full name
+  // matches `name`, or undefined. Only consulted for an intake import (see above), so a
+  // brand-new intake row is only minted for a genuinely-unknown contact.
+  const findRealCircleNameMatch = (name: string): string | undefined => {
+    if (realCircleByName.size === 0) return undefined;
+    const nameKey = normalizeFullName(name);
+    if (!nameKey.includes(' ')) return undefined;
+    return realCircleByName.get(nameKey)?.id;
   };
 
   for (let start = 0; start < entries.length; start += IMPORT_TX_CHUNK) {
@@ -4717,6 +4802,20 @@ export async function bulkAddPeople(
               const anchorId = contactIdToAttach.get(e.id);
               if (anchorId) attachContactsIdPoint(database, identityMatchId, anchorId, now);
               continue;
+            }
+            // ROOT-CAUSE guard: this row would otherwise be inserted straight into the
+            // intake ("New") circle, but if it resolves BY NAME to an existing, non-hidden
+            // person already sorted into a REAL circle, don't drag them back into intake —
+            // anchor this device id to them (so future re-imports stay idempotent) and skip
+            // the insert, leaving their circle untouched. Only genuinely-unknown contacts
+            // fall through to the intake insert below. No-op for non-intake imports.
+            if (intakeImport) {
+              const nameMatchId = findRealCircleNameMatch(e.name);
+              if (nameMatchId) {
+                const anchorId = contactIdToAttach.get(e.id);
+                if (anchorId) attachContactsIdPoint(database, nameMatchId, anchorId, now);
+                continue;
+              }
             }
             // onConflictDoNothing stays as a belt-and-braces guard for a repeated
             // id WITHIN this batch (the preload can't see uncommitted siblings).

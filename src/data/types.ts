@@ -160,6 +160,14 @@ export type Person = {
    * mock/ghost Person literals don't have to supply it; the DB path always does.
    */
   createdAt?: number;
+  /**
+   * Raw ms timestamp the person ENTERED the intake ("New") circle (mirrors
+   * `people.entered_new_at`), or undefined when never routed there. Drives the
+   * intake-card "Added N days ago" label so a contact re-filed into intake reads its
+   * time-in-intake, not its original import age. Only meaningful for intake-circle
+   * placeholders; other cards keep using {@link createdAt}.
+   */
+  enteredNewAt?: number;
   /** progress toward the next reach-out, 0..1 (1 = overdue) */
   rhythmProgress: number;
   /** short status note shown as a pill on Today */

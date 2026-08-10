@@ -624,6 +624,29 @@ function resolveCircle(
     return { circle: chosen.circle, circleLocked: 1, circleUpdatedAt: chosen.circleUpdatedAt ?? null, conflict };
   }
 
+  // INTAKE IS THE LOWEST-PRIORITY PLACEMENT (root-cause hardening). When the two sides disagree and
+  // exactly one is the intake ("New") circle while the other is a REAL circle, the real placement wins
+  // OUTRIGHT — regardless of lock flags or timestamps. This is what stops a sync from ever pulling an
+  // already-sorted contact back into intake: the foreground new-contact detector can mint an intake row
+  // for a contact the identity merge then recognizes as an existing, already-filed person, and an
+  // unstamped (or even locked) intake placement must not out-vote where the user actually put them.
+  // Resolved SILENTLY (no conflict surfaced), like the last-write-wins branch below. SYMMETRIC and
+  // DETERMINISTIC: the winner is chosen from the DATA (which side is intake), not the local/remote
+  // label, so both devices compute the identical survivor and converge. The real side's own lock +
+  // stamp are carried through unchanged, so an auto-sorted row stays unpinned and a re-sync is
+  // idempotent. Real-vs-real conflicts (below) and new-vs-new (the equal-circle branch above) are
+  // deliberately untouched.
+  const localIntake = local.circle === INTAKE_CIRCLE_KEY;
+  const remoteIntake = remote.circle === INTAKE_CIRCLE_KEY;
+  if (localIntake !== remoteIntake) {
+    const real = localIntake ? remote : local;
+    return {
+      circle: real.circle,
+      circleLocked: real.circleLocked ? 1 : 0,
+      circleUpdatedAt: real.circleUpdatedAt ?? null,
+    };
+  }
+
   // LAST-WRITE-WINS (cases 1 & 2). NULL is treated as −Infinity, so any present stamp beats an absent
   // one. Decidable whenever the two effective values differ — i.e. NOT (both NULL) and NOT (equal).
   const localTs = local.circleUpdatedAt ?? null;

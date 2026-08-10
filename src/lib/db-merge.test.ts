@@ -1025,6 +1025,150 @@ describe('mergeDatabases — circle conflict detection & resolution', () => {
   });
 });
 
+describe('mergeDatabases — intake ("New") is the lowest-priority placement', () => {
+  const NETWORK = 'network' as CircleKey;
+  const NEW = 'new' as CircleKey;
+
+  // Same person on the two devices: sorted into a REAL circle on one side, sitting in the
+  // intake ("New") circle on the other. This is the reported bug's shape — a long-lived
+  // `network` contact whose freshly-detected twin was filed into intake, then recognized as
+  // the SAME identity by the union. `realOn` places the real side on local vs remote so the
+  // same disagreement is proven in BOTH sync orientations (convergence).
+  const realVsIntake = (
+    realOn: 'local' | 'remote',
+    over: { real?: Partial<PersonRow>; intake?: Partial<PersonRow> } = {},
+  ) => {
+    const realRow = person({ id: 'a', email: 'a@x.com', circle: NETWORK, ...over.real });
+    const intakeRow = person({ id: 'a', email: 'a@x.com', circle: NEW, ...over.intake });
+    return realOn === 'local'
+      ? { local: snapshot({ people: [realRow] }), remote: snapshot({ people: [intakeRow] }) }
+      : { local: snapshot({ people: [intakeRow] }), remote: snapshot({ people: [realRow] }) };
+  };
+
+  it('should keep the REAL circle when the intake side is LOCKED and the real side is not (the exact bug)', () => {
+    // Undecidable by timestamp (both NULL), and the intake side is the LOCKED one — the branch
+    // that used to pick the pinned side and drag the contact back into "New".
+    const { local, remote } = realVsIntake('local', {
+      real: { circleLocked: 0 },
+      intake: { circleLocked: 1 },
+    });
+
+    const result = mergeDatabases(local, remote);
+    const survivor = result.merged.people[0];
+
+    expect(survivor.circle).toBe('network');
+    expect(result.conflicts).toHaveLength(0);
+  });
+
+  it('should keep the REAL circle regardless of orientation (remote is the real side)', () => {
+    const { local, remote } = realVsIntake('remote', {
+      real: { circleLocked: 0 },
+      intake: { circleLocked: 1 },
+    });
+
+    const survivor = mergeDatabases(local, remote).merged.people[0];
+
+    expect(survivor.circle).toBe('network');
+  });
+
+  it('should keep the REAL circle even when the intake side carries a NEWER stamp', () => {
+    // A newer intake stamp must not out-vote a real placement — intake is lowest priority.
+    const { local, remote } = realVsIntake('local', {
+      real: { circleUpdatedAt: NOW - 10 * DAY },
+      intake: { circleUpdatedAt: NOW },
+    });
+
+    const survivor = mergeDatabases(local, remote).merged.people[0];
+
+    expect(survivor.circle).toBe('network');
+  });
+
+  it('should carry the real side lock+stamp and surface NO conflict', () => {
+    const REAL_TS = NOW - 5 * DAY;
+    const { local, remote } = realVsIntake('local', {
+      real: { circleLocked: 1, circleUpdatedAt: REAL_TS },
+      intake: { circleLocked: 1 },
+    });
+
+    const result = mergeDatabases(local, remote);
+    const survivor = result.merged.people[0];
+
+    expect(survivor.circleLocked).toBe(1);
+    expect(survivor.circleUpdatedAt).toBe(REAL_TS);
+    expect(result.stats.circleDifferences).toBe(0);
+  });
+
+  it('should leave an auto-sorted (unlocked) real placement UNPINNED', () => {
+    const { local, remote } = realVsIntake('local', {
+      real: { circleLocked: 0, circleUpdatedAt: null },
+      intake: { circleLocked: 1 },
+    });
+
+    const survivor = mergeDatabases(local, remote).merged.people[0];
+
+    expect(survivor.circleLocked).toBe(0);
+  });
+
+  it('should converge on the real circle when the merge is re-run (idempotent)', () => {
+    const { local, remote } = realVsIntake('local', {
+      real: { circleLocked: 0 },
+      intake: { circleLocked: 1 },
+    });
+
+    const first = mergeDatabases(local, remote).merged;
+    const second = mergeDatabases(first, remote).merged;
+
+    expect(second.people[0].circle).toBe('network');
+  });
+
+  it('should keep createdAt=min and enteredNewAt=max while the real circle wins', () => {
+    // The field-merge (createdAt = min, enteredNewAt = max) is independent of the circle
+    // decision and must still hold: the survivor keeps the OLD add date and the RECENT
+    // intake-entry stamp, yet lands in the real circle.
+    const OLD_CREATED = NOW - 42 * DAY;
+    const RECENT_ENTERED = NOW - DAY;
+    const { local, remote } = realVsIntake('local', {
+      real: { createdAt: OLD_CREATED, enteredNewAt: null },
+      intake: { createdAt: NOW, enteredNewAt: RECENT_ENTERED },
+    });
+
+    const survivor = mergeDatabases(local, remote).merged.people[0];
+
+    expect(survivor.circle).toBe('network');
+    expect(survivor.createdAt).toBe(OLD_CREATED);
+    expect(survivor.enteredNewAt).toBe(RECENT_ENTERED);
+  });
+
+  it('should leave a new-vs-new agreement in intake, with no conflict (regression guard)', () => {
+    // Both sides already in intake: not a disagreement, so the intake override never fires.
+    const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: NEW })] });
+    const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', circle: NEW })] });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.merged.people[0].circle).toBe('new');
+    expect(result.conflicts).toHaveLength(0);
+  });
+
+  it('should leave real-vs-real last-write-wins UNCHANGED (regression guard)', () => {
+    // No intake side involved → the existing lock/timestamp resolution still decides: the
+    // newer manual move (remote) wins silently and carries its stamp.
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: 'close', circleLocked: 1, circleUpdatedAt: NOW - 10 * DAY })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', circle: 'inner', circleLocked: 1, circleUpdatedAt: NOW - DAY })],
+    });
+
+    const result = mergeDatabases(local, remote);
+    const survivor = result.merged.people[0];
+
+    expect(survivor.circle).toBe('inner');
+    expect(survivor.circleUpdatedAt).toBe(NOW - DAY);
+    expect(result.conflicts).toHaveLength(0);
+  });
+});
+
 describe('mergeDatabases — circle last-write-wins (newer manual move wins, silently)', () => {
   const MOVE_A = NOW - 10 * DAY; // older manual move
   const MOVE_B = NOW - DAY; // newer manual move

@@ -95,6 +95,25 @@ export const INTAKE_CIRCLE: CircleDef = {
 };
 
 /**
+ * The timestamp the "Added N days ago" card label should read for a PLACEHOLDER
+ * (non-real-contact) person. For someone in the intake ("New") circle this is when
+ * they ENTERED intake (`enteredNewAt`) — so a contact re-filed into intake reads its
+ * time-in-intake rather than its original import age — falling back to the add date
+ * when the intake-entry stamp is missing (legacy rows). People in any other circle
+ * always keep their true add date. Pure; both the web board and the native card read
+ * it so the label stays consistent across surfaces.
+ */
+export function addedLabelTimestamp(p: {
+  circle: string;
+  enteredNewAt?: number | null;
+  createdAt?: number | null;
+  lastContactAt: number;
+}): number {
+  const added = p.createdAt ?? p.lastContactAt;
+  return p.circle === INTAKE_CIRCLE_KEY ? p.enteredNewAt ?? added : added;
+}
+
+/**
  * Sort circles on the closest → most-distant axis: by `position`, with the
  * intake ("New") circle forced first and any terminal ("Network") circle forced
  * last so the intake inbox always anchors the front and the unsorted inbox the

@@ -54,7 +54,7 @@ import {
   circleSortLabel,
   sortDirectionArrow,
 } from '@/lib/circle-member-sort';
-import { INTAKE_CIRCLE_KEY, overdueCardTint, sameCircleOrder } from '@/lib/circles';
+import { addedLabelTimestamp, INTAKE_CIRCLE_KEY, overdueCardTint, sameCircleOrder } from '@/lib/circles';
 import { desktopRailInset } from '@/lib/desktop-shell';
 import { cadenceDaysLabel, relativeDayLabel } from '@/lib/format';
 import { isPersonOverdue } from '@/lib/rhythm';
@@ -300,7 +300,7 @@ type MenuState = { person: Person; from: CircleKey; index: number; x: number; y:
 function metaLabel(p: Person): string {
   return p.hasRealContact
     ? relativeDayLabel(p.lastContactAt)
-    : `Added ${relativeDayLabel(p.createdAt ?? p.lastContactAt)}`;
+    : `Added ${relativeDayLabel(addedLabelTimestamp(p))}`;
 }
 
 /**

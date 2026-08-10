@@ -21,7 +21,7 @@
  */
 
 import { drizzle } from 'drizzle-orm/expo-sqlite';
-import { eq, getTableColumns, getTableName, is } from 'drizzle-orm';
+import { and, eq, getTableColumns, getTableName, is } from 'drizzle-orm';
 import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { type SqlJsStatic } from 'sql.js';
 
@@ -720,5 +720,98 @@ describe('bulkAddPeople (strong-identity de-dupe of post-sync re-imports)', () =
     expect(first).toBe(0);
     expect(second).toBe(0);
     expect(peopleCount()).toBe(1);
+  });
+});
+
+describe('bulkAddPeople (intake routing never re-files an already-sorted contact)', () => {
+  const peopleCount = (): number => mockDrizzle!.select().from(schema.people).all().length;
+  const contactsIdPoints = (personId: string) =>
+    mockDrizzle!
+      .select()
+      .from(schema.contactPoints)
+      .where(
+        and(eq(schema.contactPoints.personId, personId), eq(schema.contactPoints.kind, 'contacts-id')),
+      )
+      .all();
+
+  it('should NOT move a name-matched, real-circle person into intake, and should anchor the device id', async () => {
+    // The reported bug's import-side shape: a contact long-lived in a REAL circle
+    // (`network`) whose device twin arrives under a brand-new id with no shared
+    // phone/email — only the same name. Routing it into intake must recognize the
+    // existing person, leave their circle untouched, and anchor the new device id.
+    seedPerson({ id: 'contact_MACOS', name: 'Derek Spalding', circle: 'network' });
+
+    const added = await bulkAddPeople(
+      [{ id: 'contact_IOS', name: 'Derek Spalding', contactsId: 'IOS-UUID' }],
+      undefined,
+      'new',
+    );
+    const derek = personById('contact_MACOS');
+    const anchors = contactsIdPoints('contact_MACOS');
+
+    expect(added).toBe(0);
+    expect(peopleCount()).toBe(1);
+    expect(personById('contact_IOS')).toBeUndefined();
+    expect(derek?.circle).toBe('network');
+    expect(anchors.map((a) => a.value)).toEqual(['IOS-UUID']);
+  });
+
+  it('should still file a GENUINELY-new device contact into intake', async () => {
+    seedPerson({ id: 'contact_MACOS', name: 'Derek Spalding', circle: 'network' });
+
+    const added = await bulkAddPeople(
+      [{ id: 'contact_NEW', name: 'Fresh Face' }],
+      undefined,
+      'new',
+    );
+    const fresh = personById('contact_NEW');
+
+    expect(added).toBe(1);
+    expect(peopleCount()).toBe(2);
+    expect(fresh?.circle).toBe('new');
+  });
+
+  it('should NOT anchor to a HIDDEN same-name person (a delete must not silently swallow the add)', async () => {
+    // A hidden (deleted) same-name person must not block the intake add — otherwise a
+    // deletion would silently absorb a genuinely-new contact. It still lands in intake.
+    seedPerson({ id: 'contact_DEL', name: 'Derek Spalding', circle: 'network', hidden: 1 });
+
+    const added = await bulkAddPeople(
+      [{ id: 'contact_IOS', name: 'Derek Spalding' }],
+      undefined,
+      'new',
+    );
+    const inserted = personById('contact_IOS');
+
+    expect(added).toBe(1);
+    expect(inserted?.circle).toBe('new');
+  });
+
+  it('should NOT anchor on a lone first name (names are not unique enough to fold)', async () => {
+    seedPerson({ id: 'contact_MACOS', name: 'Derek', circle: 'network' });
+
+    const added = await bulkAddPeople(
+      [{ id: 'contact_IOS', name: 'Derek' }],
+      undefined,
+      'new',
+    );
+
+    expect(added).toBe(1);
+    expect(peopleCount()).toBe(2);
+  });
+
+  it('should keep an existing intake person in intake, not fold them into a real circle by name', async () => {
+    // The guard only protects REAL-circle people. A same-name person ALREADY in intake is
+    // not a "sorted" contact, so the new arrival is filed normally (no cross-fold).
+    seedPerson({ id: 'contact_A', name: 'Derek Spalding', circle: 'new' });
+
+    const added = await bulkAddPeople(
+      [{ id: 'contact_B', name: 'Derek Spalding' }],
+      undefined,
+      'new',
+    );
+
+    expect(added).toBe(1);
+    expect(personById('contact_A')?.circle).toBe('new');
   });
 });
