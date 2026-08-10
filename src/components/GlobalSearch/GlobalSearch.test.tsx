@@ -182,6 +182,39 @@ describe('GlobalSearch (web)', () => {
     expect(adaRow.length).toBe(0);
   });
 
+  it('should surface a friend when query tokens span DIFFERENT fields (name + address), not skip to messages', () => {
+    // The reported bug: "david whistler" found no single field holding the whole
+    // phrase, so the Friends group was empty and the dropdown showed only
+    // Messages. Tokenized AND-matching surfaces David (name) who lives in
+    // Whistler (address).
+    mockPeopleList.push(person({ id: 'd1', name: 'David Levine', mailingAddress: 'Whistler, BC' }));
+    mockPeopleList.push(person({ id: 'g1', name: 'Grace Hopper' }));
+    const tree = render();
+
+    act(() => searchInput(tree).props.onChangeText('david whistler'));
+
+    const friendsGroup = byLabel(tree, FRIENDS_GROUP_LABEL);
+    const davidRow = byLabel(tree, 'Open David Levine');
+    const graceRow = byLabel(tree, 'Open Grace Hopper');
+
+    expect(friendsGroup.length).toBeGreaterThan(0);
+    expect(davidRow.length).toBeGreaterThan(0);
+    expect(graceRow.length).toBe(0);
+  });
+
+  it('should surface a friend when a token lands in a tag-like note and another in the name', () => {
+    mockPeopleList.push(
+      person({ id: 'd2', name: 'David Levine', contactNote: 'ski crew · whistler · summit' }),
+    );
+    const tree = render();
+
+    act(() => searchInput(tree).props.onChangeText('whistler david'));
+
+    const davidRow = byLabel(tree, 'Open David Levine');
+
+    expect(davidRow.length).toBeGreaterThan(0);
+  });
+
   it('should navigate to the person detail when a friend result is selected', () => {
     mockPeopleList.push(person({ id: '42', name: 'Grace Hopper' }));
     const tree = render();

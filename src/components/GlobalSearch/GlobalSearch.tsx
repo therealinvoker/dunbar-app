@@ -26,7 +26,11 @@ import { useDisplayName } from '@/hooks/use-name-order';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
 import { type MessageHit, splitSnippetTerms, tokenizeQuery } from '@/lib/messages-bridge';
-import { buildPeopleByIdentity, handleIdentityKey, personMatchesQuery } from '@/utils/person-search';
+import {
+  buildPeopleByIdentity,
+  handleIdentityKey,
+  personMatchesAllTerms,
+} from '@/utils/person-search';
 
 /** Most people to list in the web dropdown at once — a scannable slice, not the whole book. */
 const MAX_RESULTS = 8;
@@ -144,21 +148,28 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
   // person (and shows their photo) via the handle the message came from.
   const peopleByHandle = useMemo(() => buildPeopleByIdentity(people), [people]);
 
+  // Whitespace-split (quoted phrases kept whole) query terms, shared by BOTH the
+  // friend filter below and the message-snippet emphasis. A person matches only
+  // when EVERY term lands somewhere across the union of their searchable fields
+  // (AND across terms, OR across fields) — so a multi-word query like
+  // "david whistler" surfaces a David who lives in Whistler, instead of finding
+  // no single field with the whole phrase and skipping straight to Messages.
+  const terms = useMemo(() => tokenizeQuery(query), [query]);
+
   const friendResults = useMemo(() => {
-    if (!q) return [];
+    if (terms.length === 0) return [];
     const matches: Person[] = [];
     for (const p of people) {
-      if (personMatchesQuery(p, q)) {
+      if (personMatchesAllTerms(p, terms)) {
         matches.push(p);
         if (matches.length >= MAX_RESULTS) break;
       }
     }
     return matches;
-  }, [people, q]);
+  }, [people, terms]);
 
   // Message-content hits (desktop-web only — the hook is inert off web / without the bridge).
   const messages = useMessageSearch(query);
-  const terms = useMemo(() => tokenizeQuery(query), [query]);
 
   const onSelectFriend = useCallback(
     (id: string) => {

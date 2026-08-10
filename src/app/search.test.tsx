@@ -189,6 +189,44 @@ describe('Search overlay — results + navigation', () => {
     expect(ada).toBeUndefined();
   });
 
+  it('should match a person when query tokens span the name and the mailing address', () => {
+    mockPeople = [
+      { ...makePerson('p1', 'David Levine'), mailingAddress: 'Whistler, BC' } as Person,
+      makePerson('p2', 'Grace Hopper'),
+    ];
+
+    const tree = render();
+    typeQuery(tree, 'david whistler');
+
+    const david = rowByOpen(tree, 'David Levine');
+    const grace = rowByOpen(tree, 'Grace Hopper');
+
+    expect(david).toBeDefined();
+    expect(grace).toBeUndefined();
+  });
+
+  it('should match regardless of token order (whistler david)', () => {
+    mockPeople = [{ ...makePerson('p1', 'David Levine'), mailingAddress: 'Whistler, BC' } as Person];
+
+    const tree = render();
+    typeQuery(tree, 'whistler david');
+
+    const david = rowByOpen(tree, 'David Levine');
+
+    expect(david).toBeDefined();
+  });
+
+  it('should NOT match when one token lands in no field', () => {
+    mockPeople = [{ ...makePerson('p1', 'David Levine'), mailingAddress: 'Whistler, BC' } as Person];
+
+    const tree = render();
+    typeQuery(tree, 'david surfing');
+
+    const david = rowByOpen(tree, 'David Levine');
+
+    expect(david).toBeUndefined();
+  });
+
   it('should open the person detail when a result is tapped', () => {
     mockPeople = [makePerson('p42', 'Grace Hopper')];
 

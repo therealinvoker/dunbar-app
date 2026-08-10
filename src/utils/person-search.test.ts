@@ -135,6 +135,50 @@ describe('personMatchesAllTerms', () => {
     expect(matched).toBe(true);
   });
 
+  it('should AND-match tokens that land in DIFFERENT fields — name + mailing address', () => {
+    const person = makePerson({ name: 'David Levine', mailingAddress: '7 Blackcomb Way, Whistler, BC' });
+
+    const matched = personMatchesAllTerms(person, ['david', 'whistler']);
+
+    expect(matched).toBe(true);
+  });
+
+  it('should AND-match tokens across name + a tag-like freeform note', () => {
+    const person = makePerson({ name: 'David Levine', contactNote: 'ski crew · whistler · summit series' });
+
+    const matched = personMatchesAllTerms(person, ['david', 'whistler']);
+
+    expect(matched).toBe(true);
+  });
+
+  it('should be independent of token order (whistler david === david whistler)', () => {
+    const person = makePerson({ name: 'David Levine', mailingAddress: 'Whistler, BC' });
+
+    const forward = personMatchesAllTerms(person, ['david', 'whistler']);
+    const reversed = personMatchesAllTerms(person, ['whistler', 'david']);
+
+    expect(forward).toBe(true);
+    expect(reversed).toBe(true);
+  });
+
+  it('should NOT match when any single token lands in no field', () => {
+    const person = makePerson({ name: 'David Levine', mailingAddress: 'Whistler, BC' });
+
+    const matched = personMatchesAllTerms(person, ['david', 'surfing']);
+
+    expect(matched).toBe(false);
+  });
+
+  it('should still match a single-token query as before (no regression)', () => {
+    const person = makePerson({ name: 'David Levine', mailingAddress: 'Whistler, BC' });
+
+    const byName = personMatchesAllTerms(person, ['david']);
+    const byAddress = personMatchesAllTerms(person, ['whistler']);
+
+    expect(byName).toBe(true);
+    expect(byAddress).toBe(true);
+  });
+
   it('should return false for an empty term list (overlay contract)', () => {
     const person = makePerson();
 

@@ -39,8 +39,9 @@ import {
 } from '@/hooks/use-theme';
 import { INTAKE_CIRCLE_KEY, neighborKey } from '@/lib/circles';
 import { relativeDayLabel } from '@/lib/format';
+import { tokenizeQuery } from '@/lib/messages-bridge';
 import { pendingMoveLabel, type PendingMove } from '@/lib/pending-move';
-import { personMatchesQuery } from '@/utils/person-search';
+import { personMatchesAllTerms } from '@/utils/person-search';
 
 /** Breathing room above the bottom safe area for the anchored bar / snackbar. */
 const BOTTOM_CLEARANCE = Spacing.md;
@@ -326,13 +327,20 @@ function SearchResults({
     return map;
   }, [allRelationships]);
 
-  // Matches across every circle via the shared `personMatchesQuery` helper.
+  // Whitespace-split (quoted phrases kept whole) query terms. A person matches
+  // only when EVERY term lands somewhere across the union of their searchable
+  // fields (AND across terms, OR across fields) — so a multi-word query like
+  // "david whistler" surfaces a David who lives in Whistler even though no single
+  // field holds the whole phrase.
+  const terms = useMemo(() => tokenizeQuery(q), [q]);
+
+  // Matches across every circle via the shared `personMatchesAllTerms` helper.
   const results = useMemo(() => {
-    if (!q) return [];
+    if (terms.length === 0) return [];
     return people.filter(
-      (p) => !removedIds.has(p.id) && personMatchesQuery(p, q, familyByPerson.get(p.id)),
+      (p) => !removedIds.has(p.id) && personMatchesAllTerms(p, terms, familyByPerson.get(p.id)),
     );
-  }, [people, q, removedIds, familyByPerson]);
+  }, [people, terms, removedIds, familyByPerson]);
 
   if (results.length === 0) {
     return <Muted style={styles.empty}>{`No matches for “${rawQuery.trim()}”.`}</Muted>;
