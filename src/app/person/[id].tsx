@@ -1402,6 +1402,8 @@ export default function PersonDetail() {
         personId={person.id}
         personName={displayName(person.name)}
         handle={person.phone ?? person.email ?? undefined}
+        phone={person.phone ?? undefined}
+        preferredTextChannel={person.preferredTextChannel}
         focus={conversationFocus}
         linkedin={{
           url: person.linkedinUrl,

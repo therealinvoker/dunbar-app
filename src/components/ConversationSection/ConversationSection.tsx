@@ -9,13 +9,21 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  TextInput,
+  type TextInputKeyPressEventData,
   View,
 } from 'react-native';
 
 import { BrandLogo } from '@/components/BrandLogo';
 import { Body, Eyebrow, Muted } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
+import { addTouchpoint, setPreferredTextChannel } from '@/data/repository';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import {
+  type DesktopMessageResult,
+  openDesktopTextComposer,
+  sendDesktopMessage,
+} from '@/lib/desktop-text';
 import { calendarDaysBetween } from '@/lib/format';
 import { buildImessageUrl } from '@/lib/imessage';
 import { linkedinProfileHref, linkedinRowSummary } from '@/lib/linkedin';
@@ -26,7 +34,14 @@ import {
   type MessagesThreadResult,
   type ThreadItem,
 } from '@/lib/messages-bridge';
-import { buildWhatsAppUrl, whatsappDigits } from '@/lib/text-client';
+import {
+  buildWhatsAppUrl,
+  getDefaultTextChannelSync,
+  openText,
+  resolveTextChannelWithDefault,
+  type TextChannel,
+  whatsappDigits,
+} from '@/lib/text-client';
 
 // Brand accent colors for the tiny per-row source badges. WhatsApp green + a Messages blue; the mark
 // itself is tinted white via BrandLogo so both read crisply in light and dark.
@@ -111,6 +126,33 @@ type ConversationSectionProps = {
   linkedin?: ConversationLinkedin;
   /** Injectable fetcher (defaults to the real desktop bridge). Tests pass a fake. */
   fetchThread?: (params: MessagesThreadParams) => Promise<MessagesThreadResult>;
+  /**
+   * The person's phone (raw), used by the compose bar to (a) resolve the target text channel and
+   * (b) address a WhatsApp send (`whatsappDigits`). Absent for a phone-less friend — the compose bar
+   * then only offers Messages (via `handle`). Kept separate from `handle` (which may be an email).
+   */
+  phone?: string;
+  /** The person's saved per-friend text channel, feeding the compose bar's target resolver. */
+  preferredTextChannel?: TextChannel;
+  /**
+   * Injectable DIRECT-send (macOS Messages background send). Defaults to the real desktop bridge;
+   * tests pass a fake so no OS hand-off happens. `ok:true` = sent directly.
+   */
+  sendMessage?: (handle: string, body: string) => Promise<DesktopMessageResult>;
+  /**
+   * Injectable Messages PRE-FILL fallback (copies the body + opens the conversation to paste-and-send).
+   * Defaults to the real `openDesktopTextComposer`; used when direct send is denied/unsupported.
+   */
+  openComposer?: (handle: string, body: string) => Promise<boolean>;
+  /**
+   * Injectable WhatsApp PRE-FILL launcher (opens `whatsapp://send?phone=…&text=…`). Defaults to the
+   * real `text-client` opener (with its `wa.me` fallback). WhatsApp has no background send.
+   */
+  openWhatsApp?: (phone: string, body: string) => Promise<boolean>;
+  /** Injectable touchpoint logger — called only on a real send/launch. Defaults to the repository. */
+  logTouchpoint?: (personId: string, channel: 'text') => void;
+  /** Injectable per-friend channel persist (from the compose toggle). Defaults to the repository. */
+  setChannel?: (personId: string, channel: TextChannel) => void;
 };
 
 /** A day-separator label, e.g. "Today", "Yesterday", "March 14", "March 14, 2024". PURE. */
@@ -421,6 +463,13 @@ export function ConversationSection({
   focus,
   linkedin,
   fetchThread = defaultGetThread,
+  phone,
+  preferredTextChannel,
+  sendMessage = sendDesktopMessage,
+  openComposer = openDesktopTextComposer,
+  openWhatsApp = (p, b) => openText('whatsapp', p, b),
+  logTouchpoint = addTouchpoint,
+  setChannel = setPreferredTextChannel,
 }: ConversationSectionProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -440,6 +489,18 @@ export function ConversationSection({
   const toggleGroup = useCallback((groupKey: string) => {
     setExpandedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
   }, []);
+
+  // Compose bar state (the pinned "type a message" input below the timeline).
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [justSent, setJustSent] = useState(false);
+  // A one-time, non-nagging caption after a permission-denied direct send, explaining the macOS
+  // Automation toggle that unlocks true one-tap send (we do NOT build a settings screen for it).
+  const [showEnableHint, setShowEnableHint] = useState(false);
+  const [composeError, setComposeError] = useState<string | null>(null);
+  // The in-session channel pick from the inline toggle (persisted too). Wins over the resolver until
+  // the friend's stored preference lands on a later mount.
+  const [channelOverride, setChannelOverride] = useState<TextChannel | null>(null);
 
   // On a real desktop host the bridge must expose getThread; when a test injects a fetcher we always
   // run. On native / plain browser (no bridge) we render nothing.
@@ -532,6 +593,121 @@ export function ConversationSection({
     [loadOlder],
   );
 
+  // ── Compose bar target resolution ──
+  // Messages can address any handle (phone OR email); WhatsApp needs phone DIGITS and a live WhatsApp.
+  const composeHandle = (handle ?? phone ?? '').trim();
+  const waTarget = (phone ?? handle ?? '').trim();
+  const waDigits = whatsappDigits(waTarget);
+  const messagesViable = composeHandle.length > 0;
+  const whatsappViable = waDigits.length > 0 && state.whatsappAvailable;
+  const canCompose = messagesViable || whatsappViable;
+  // Which app a send routes through: a per-friend/global resolution (pure resolver), with the inline
+  // toggle's in-session pick winning. WhatsApp only when viable; default to Messages otherwise.
+  const resolvedChannel = resolveTextChannelWithDefault(
+    { phone: phone ?? undefined, preferredTextChannel },
+    getDefaultTextChannelSync(),
+  );
+  const pickedChannel = channelOverride ?? resolvedChannel;
+  const targetChannel: TextChannel =
+    pickedChannel === 'whatsapp' && whatsappViable
+      ? 'whatsapp'
+      : pickedChannel === 'messages'
+        ? 'messages'
+        : whatsappViable && !messagesViable
+          ? 'whatsapp'
+          : 'messages';
+  // Offer the inline Messages/WhatsApp toggle only when BOTH are viable and nothing has resolved the
+  // channel yet (no per-friend override, global default is "ask"/unset).
+  const showChannelToggle = resolvedChannel == null && messagesViable && whatsappViable;
+  const canSend = draft.trim().length > 0 && !sending && canCompose;
+
+  const pickChannel = (channel: TextChannel) => {
+    setChannelOverride(channel);
+    void setChannel(personId, channel);
+  };
+
+  // Optimistically append the just-SENT message so it appears immediately; the next real fetch
+  // reconciles it. Only used for a confirmed Messages direct send (WhatsApp is prefill, not sent).
+  const appendSentOptimistically = (body: string, source: ThreadItem['source']) => {
+    const now = Date.now();
+    const optimistic: ThreadItem = {
+      id: `optimistic:${source}:${now}`,
+      source,
+      messageRowId: 0,
+      text: body,
+      isFromMe: true,
+      macSeconds: Math.floor(now / 1000),
+      date: new Date(now).toISOString(),
+    };
+    setState((prev) => ({ ...prev, items: [...prev.items, optimistic] }));
+  };
+
+  // Send is best-effort and never throws out of the UI: any failure leaves the typed text intact and
+  // surfaces a quiet caption. Decision tree:
+  //  • WhatsApp target → open the prefilled deep link (no direct send); on launch clear + log.
+  //  • Messages target → try the true background send; on ok clear + log + optimistic append; on a
+  //    permission-denied / unsupported result fall back to copy-and-open (keep the text) + log on open,
+  //    surfacing the one-time "enable one-tap send" hint only for the permission case.
+  const handleSend = async () => {
+    const body = draft.trim();
+    if (!body || sending || !canCompose) return;
+    setSending(true);
+    setComposeError(null);
+    setJustSent(false);
+    try {
+      if (targetChannel === 'whatsapp') {
+        const opened = await openWhatsApp(waTarget, body);
+        if (opened) {
+          logTouchpoint(personId, 'text');
+          setDraft('');
+          setJustSent(true);
+        } else {
+          setComposeError("Couldn't open WhatsApp. Try again.");
+        }
+        return;
+      }
+
+      const res = await sendMessage(composeHandle, body);
+      if (res.ok) {
+        logTouchpoint(personId, 'text');
+        setDraft('');
+        setJustSent(true);
+        appendSentOptimistically(body, 'messages');
+        return;
+      }
+
+      // Denied Automation permission OR an older build with no send bridge → prefill fallback.
+      const opened = await openComposer(composeHandle, body);
+      if (opened) {
+        logTouchpoint(personId, 'text');
+        // Keep the typed text — the user pastes it in Messages.
+        if (res.needsAutomationPermission || res.code === 'denied') setShowEnableHint(true);
+      } else {
+        setComposeError("Couldn't open Messages. Try again.");
+      }
+    } catch {
+      setComposeError("Couldn't send. Try again.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const onComposeChange = (text: string) => {
+    setDraft(text);
+    if (justSent) setJustSent(false);
+    if (composeError) setComposeError(null);
+  };
+
+  // Enter-to-send (web), Shift+Enter for a newline. A no-op elsewhere / for other keys.
+  const onComposeKeyPress = (e: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
+    if (Platform.OS !== 'web') return;
+    const native = e.nativeEvent as TextInputKeyPressEventData & { shiftKey?: boolean };
+    if (native.key === 'Enter' && !native.shiftKey) {
+      e.preventDefault?.();
+      void handleSend();
+    }
+  };
+
   if (!bridgeUsable) return null;
 
   const rows = buildConversationRows(state.items);
@@ -615,6 +791,84 @@ export function ConversationSection({
           ) : null}
         </>
       )}
+
+      {/* Compose bar (desktop web only, same gate as the section): pinned below the timeline. Sends
+          directly via macOS Messages when Automation is authorized, else prefills the right native
+          app (WhatsApp, or Messages copy-and-open) for the user to finish. */}
+      {!loading && canCompose ? (
+        <View style={styles.compose}>
+          {showChannelToggle ? (
+            <View style={styles.channelToggle} accessibilityRole="radiogroup" accessibilityLabel="Send via">
+              {(['messages', 'whatsapp'] as const).map((ch) => {
+                const selected = targetChannel === ch;
+                return (
+                  <Pressable
+                    key={ch}
+                    onPress={() => pickChannel(ch)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={`Send via ${ch === 'whatsapp' ? 'WhatsApp' : 'Messages'}`}
+                    style={[styles.channelOption, selected && styles.channelOptionSelected]}>
+                    <View style={[styles.channelDot, { backgroundColor: SOURCE_COLOR[ch] }]}>
+                      <BrandLogo
+                        name={ch === 'whatsapp' ? 'whatsapp' : 'imessage'}
+                        size={10}
+                        color="#fff"
+                        accessibilityLabel=""
+                      />
+                    </View>
+                    <Muted style={[styles.channelOptionText, selected && styles.channelOptionTextSelected]}>
+                      {ch === 'whatsapp' ? 'WhatsApp' : 'Messages'}
+                    </Muted>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+          <View style={styles.composeRow}>
+            <TextInput
+              style={styles.composeInput}
+              value={draft}
+              onChangeText={onComposeChange}
+              onKeyPress={onComposeKeyPress}
+              placeholder="Message…"
+              placeholderTextColor={c.faint}
+              multiline
+              editable={!sending}
+              accessibilityLabel="Message"
+            />
+            <Pressable
+              onPress={handleSend}
+              disabled={!canSend}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !canSend }}
+              accessibilityLabel="Send"
+              style={({ pressed }) => [
+                styles.sendBtn,
+                !canSend && styles.sendBtnDisabled,
+                pressed && styles.rowPressed,
+              ]}>
+              <Body style={styles.sendBtnText}>Send</Body>
+            </Pressable>
+          </View>
+          {justSent ? (
+            <Muted style={styles.sentNote} accessibilityLiveRegion="polite">
+              Sent ✓
+            </Muted>
+          ) : null}
+          {composeError ? (
+            <Muted style={styles.composeError} accessibilityRole="alert">
+              {composeError}
+            </Muted>
+          ) : null}
+          {showEnableHint ? (
+            <Muted style={styles.composeHint}>
+              Enable one-tap send in macOS Settings ▸ Privacy &amp; Security ▸ Automation so Dunbar can
+              send in Messages directly.
+            </Muted>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -1092,6 +1346,93 @@ const makeStyles = (c: Palette) =>
     },
     footnote: {
       marginTop: 6,
+      fontSize: 11.5,
+      color: c.faint,
+    },
+    // The compose bar pinned below the timeline.
+    compose: {
+      marginTop: Spacing.sm,
+      gap: 6,
+    },
+    // Inline Messages/WhatsApp segmented control, shown only when both are viable + unresolved.
+    channelToggle: {
+      flexDirection: 'row',
+      gap: 6,
+    },
+    channelOption: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surface,
+    },
+    channelOptionSelected: {
+      borderColor: c.accent,
+      backgroundColor: c.accentWash,
+    },
+    channelDot: {
+      width: 16,
+      height: 16,
+      borderRadius: 4,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    channelOptionText: {
+      fontSize: 12,
+      color: c.muted,
+      fontWeight: '600',
+    },
+    channelOptionTextSelected: {
+      color: c.accent,
+    },
+    composeRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-end',
+      gap: 8,
+    },
+    composeInput: {
+      flex: 1,
+      minHeight: 38,
+      maxHeight: 120,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      borderWidth: 1,
+      borderColor: c.border,
+      borderRadius: Radius.md,
+      backgroundColor: c.surface,
+      color: c.ink,
+      fontSize: 14,
+      lineHeight: 19,
+    },
+    sendBtn: {
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      borderRadius: Radius.md,
+      backgroundColor: c.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    sendBtnDisabled: {
+      opacity: 0.4,
+    },
+    sendBtnText: {
+      color: c.white,
+      fontSize: 14,
+      fontWeight: '700',
+    },
+    sentNote: {
+      fontSize: 11.5,
+      color: c.accent,
+    },
+    composeError: {
+      fontSize: 11.5,
+      color: c.accent,
+    },
+    composeHint: {
       fontSize: 11.5,
       color: c.faint,
     },

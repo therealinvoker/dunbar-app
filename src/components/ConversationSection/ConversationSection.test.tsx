@@ -102,6 +102,30 @@ const groupHeaders = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[]
       / group conversation,/.test(String(n.props.accessibilityLabel)),
   );
 
+// The compose bar's multiline message input (native <textarea>), by its "Message" a11y label.
+const composeInput = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.find(
+    (n) =>
+      typeof n.type === 'string' &&
+      n.props.accessibilityLabel === 'Message' &&
+      typeof n.props.onChangeText === 'function',
+  );
+
+// The compose bar's Send button (a Bento/native Pressable → invoke onPress directly in tests).
+const sendButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.find(
+    (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === 'Send',
+  );
+
+// The inline Messages/WhatsApp channel-toggle options, in render order.
+const channelButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      n.props.accessibilityRole === 'button' &&
+      typeof n.props.onPress === 'function' &&
+      /^Send via /.test(String(n.props.accessibilityLabel)),
+  );
+
 // Every emoji-only fallback reaction bubble, by its "… reaction: reacted …" accessibility label.
 const reactionOnlyLabels = (tree: TestRenderer.ReactTestRenderer): string[] =>
   tree.root
@@ -949,5 +973,230 @@ describe('ConversationSection', () => {
     );
 
     expect(hasText(tree, 'LinkedIn')).toBe(false);
+  });
+});
+
+describe('ConversationSection compose bar', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
+  });
+
+  // Type into the native input then invoke Send, flushing the async send in an act() so state commits.
+  async function typeAndSend(tree: TestRenderer.ReactTestRenderer, text: string): Promise<void> {
+    await act(async () => {
+      composeInput(tree).props.onChangeText(text);
+    });
+    await act(async () => {
+      await sendButton(tree).props.onPress();
+    });
+  }
+
+  it('should not render a compose bar without a handle or phone to address', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [item()] }));
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Message')).toHaveLength(0);
+  });
+
+  it('should label the compose input and Send button for assistive tech', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [] }));
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} />,
+    );
+
+    expect(composeInput(tree).props.accessibilityLabel).toBe('Message');
+    expect(sendButton(tree).props.accessibilityLabel).toBe('Send');
+  });
+
+  it('should disable Send for empty or whitespace-only input, enabling it once there is content', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [] }));
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} />,
+    );
+
+    expect(sendButton(tree).props.accessibilityState).toEqual({ disabled: true });
+
+    await act(async () => {
+      composeInput(tree).props.onChangeText('   ');
+    });
+
+    expect(sendButton(tree).props.accessibilityState).toEqual({ disabled: true });
+
+    await act(async () => {
+      composeInput(tree).props.onChangeText('hi');
+    });
+
+    expect(sendButton(tree).props.accessibilityState).toEqual({ disabled: false });
+  });
+
+  it('should send directly, clear the input, log a touchpoint, and reflect the sent message', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [item({ text: 'earlier' })] }));
+    const sendMessage = jest.fn(async () => ({ ok: true }));
+    const logTouchpoint = jest.fn();
+
+    const tree = await renderAsync(
+      <ConversationSection
+        personId="p1"
+        personName="Ada"
+        handle="+15551234567"
+        phone="+15551234567"
+        fetchThread={fetchThread}
+        sendMessage={sendMessage}
+        logTouchpoint={logTouchpoint}
+      />,
+    );
+
+    await typeAndSend(tree, 'See you at 5');
+
+    expect(sendMessage).toHaveBeenCalledWith('+15551234567', 'See you at 5');
+    expect(logTouchpoint).toHaveBeenCalledWith('p1', 'text');
+    expect(composeInput(tree).props.value).toBe('');
+    expect(bubbleLabels(tree).some((l) => l.includes('message from you: See you at 5'))).toBe(true);
+    expect(hasText(tree, 'Sent ✓')).toBe(true);
+  });
+
+  it('should fall back to copy-and-open on a permission denial, keep the text, and hint one-tap send', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [] }));
+    const sendMessage = jest.fn(async () => ({ ok: false, code: 'denied', needsAutomationPermission: true }));
+    const openComposer = jest.fn(async () => true);
+    const logTouchpoint = jest.fn();
+
+    const tree = await renderAsync(
+      <ConversationSection
+        personId="p1"
+        personName="Ada"
+        handle="+15551234567"
+        phone="+15551234567"
+        fetchThread={fetchThread}
+        sendMessage={sendMessage}
+        openComposer={openComposer}
+        logTouchpoint={logTouchpoint}
+      />,
+    );
+
+    await typeAndSend(tree, 'Prefilled body');
+
+    expect(openComposer).toHaveBeenCalledWith('+15551234567', 'Prefilled body');
+    expect(composeInput(tree).props.value).toBe('Prefilled body');
+    expect(logTouchpoint).toHaveBeenCalledWith('p1', 'text');
+    expect(hasText(tree, 'Enable one-tap send')).toBe(true);
+  });
+
+  it('should fall back to copy-and-open when the send bridge is unsupported, with no permission hint', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [] }));
+    const sendMessage = jest.fn(async () => ({ ok: false, code: 'unsupported' }));
+    const openComposer = jest.fn(async () => true);
+    const logTouchpoint = jest.fn();
+
+    const tree = await renderAsync(
+      <ConversationSection
+        personId="p1"
+        personName="Ada"
+        handle="+15551234567"
+        phone="+15551234567"
+        fetchThread={fetchThread}
+        sendMessage={sendMessage}
+        openComposer={openComposer}
+        logTouchpoint={logTouchpoint}
+      />,
+    );
+
+    await typeAndSend(tree, 'Prefilled body');
+
+    expect(openComposer).toHaveBeenCalledWith('+15551234567', 'Prefilled body');
+    expect(hasText(tree, 'Enable one-tap send')).toBe(false);
+  });
+
+  it('should prefill WhatsApp with the encoded body and log a touchpoint on launch', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [] }));
+    const sendMessage = jest.fn(async () => ({ ok: true }));
+    const logTouchpoint = jest.fn();
+
+    const tree = await renderAsync(
+      <ConversationSection
+        personId="p1"
+        personName="Ada"
+        handle="+1 (555) 123-4567"
+        phone="+1 (555) 123-4567"
+        preferredTextChannel="whatsapp"
+        fetchThread={fetchThread}
+        sendMessage={sendMessage}
+        logTouchpoint={logTouchpoint}
+      />,
+    );
+
+    await typeAndSend(tree, 'Hi there');
+
+    expect(Linking.openURL).toHaveBeenCalledWith('whatsapp://send?phone=15551234567&text=Hi%20there');
+    expect(logTouchpoint).toHaveBeenCalledWith('p1', 'text');
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(composeInput(tree).props.value).toBe('');
+  });
+
+  it('should route to Messages (never WhatsApp) when WhatsApp is unavailable, even if preferred', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ whatsappAvailable: false, items: [] }));
+    const sendMessage = jest.fn(async () => ({ ok: true }));
+    const logTouchpoint = jest.fn();
+
+    const tree = await renderAsync(
+      <ConversationSection
+        personId="p1"
+        personName="Ada"
+        handle="+15551234567"
+        phone="+15551234567"
+        preferredTextChannel="whatsapp"
+        fetchThread={fetchThread}
+        sendMessage={sendMessage}
+        logTouchpoint={logTouchpoint}
+      />,
+    );
+
+    await typeAndSend(tree, 'Hello');
+
+    expect(sendMessage).toHaveBeenCalledWith('+15551234567', 'Hello');
+    expect(Linking.openURL).not.toHaveBeenCalledWith(expect.stringContaining('whatsapp://send'));
+  });
+
+  it('should show a Messages/WhatsApp toggle when both are viable and unresolved, persisting + routing a pick', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [] }));
+    const sendMessage = jest.fn(async () => ({ ok: true }));
+    const setChannel = jest.fn();
+    const logTouchpoint = jest.fn();
+
+    const tree = await renderAsync(
+      <ConversationSection
+        personId="p1"
+        personName="Ada"
+        handle="+15551234567"
+        phone="+15551234567"
+        fetchThread={fetchThread}
+        sendMessage={sendMessage}
+        setChannel={setChannel}
+        logTouchpoint={logTouchpoint}
+      />,
+    );
+
+    const options = channelButtons(tree);
+
+    expect(options.map((o) => o.props.accessibilityLabel)).toEqual([
+      'Send via Messages',
+      'Send via WhatsApp',
+    ]);
+
+    const whatsapp = options.find((o) => o.props.accessibilityLabel === 'Send via WhatsApp')!;
+    act(() => whatsapp.props.onPress());
+
+    expect(setChannel).toHaveBeenCalledWith('p1', 'whatsapp');
+
+    await typeAndSend(tree, 'Hello');
+
+    expect(Linking.openURL).toHaveBeenCalledWith('whatsapp://send?phone=15551234567&text=Hello');
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 });
