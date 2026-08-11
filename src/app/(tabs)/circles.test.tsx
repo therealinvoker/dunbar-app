@@ -1220,13 +1220,19 @@ describe('Case B — dropping a friend onto a shared circle', () => {
 });
 
 // The inline confirm strip's "Undo move to <circle>" control (the tap target the
-// user hits to reverse a just-committed swipe move).
+// user hits to reverse a just-committed swipe move). The strip ITSELF is the
+// accessible button now (role="button" + `onAccessibilityTap`) — the tap-to-undo
+// is composed into the strip's own gesture detector (see `useUndoSwipe`) rather
+// than a nested Pressable in a separate gesture arena, which is the touch-routing
+// fix for the dropped-first-tap bug. `onAccessibilityTap` is the screen-reader
+// activation path (and the only tap path exercisable in this jsdom mock, where
+// the gesture builders are inert no-ops).
 const pendingUndoButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
   tree.root.findAll(
     (n) =>
       typeof n.props.accessibilityLabel === 'string' &&
       n.props.accessibilityLabel.startsWith('Undo move to') &&
-      typeof n.props.onPress === 'function',
+      typeof n.props.onAccessibilityTap === 'function',
   )[0];
 
 // The "Undoing…" loader the strip swaps to the instant Undo is tapped.
@@ -1275,7 +1281,7 @@ describe('Circles swipe move ▸ Undo defers the revert write off the tap frame'
       });
 
     act(() => {
-      undo!.props.onPress();
+      undo!.props.onAccessibilityTap();
     });
 
     // The strip flips to "Undoing…" straight away, and the revert write has NOT run
@@ -1337,7 +1343,7 @@ describe('Circles swipe move ▸ Undo defers the revert write off the tap frame'
 
       // ONE tap.
       act(() => {
-        undo!.props.onPress();
+        undo!.props.onAccessibilityTap();
       });
 
       // Off the tap frame: not written synchronously.
@@ -1366,6 +1372,67 @@ describe('Circles swipe move ▸ Undo defers the revert write off the tap frame'
       jest.clearAllTimers();
       jest.useRealTimers();
     }
+  });
+
+  // The CRUX of the reported "button feels dead" bug: on the FIRST tap right after
+  // a swipe move commits, NOTHING painted — no "Undoing…" strip — because the tap
+  // never reached a handler. The Undo control used to be a nested
+  // `react-native-gesture-handler` `Pressable`, a SEPARATE gesture arena competing
+  // with the strip's own swipe pan; the committed move REMOUNTS the row the instant
+  // it lands (`circleListKey` flips the FlatList key `id`→`pending:${id}`), so on
+  // the first frame the freshly-attached pan (with its `blocksExternalGesture`
+  // pager relation still settling) held the touch and the Pressable's press never
+  // resolved. The fix moves the tap INTO the strip's own detector (a
+  // `Gesture.Race(pan, tap)`; see `useUndoSwipe`) and makes the STRIP the
+  // accessible button.
+  //
+  // The gesture arena itself can't be exercised in this jsdom mock (the RNGH
+  // builders are inert no-ops and `GestureDetector` just renders its children), so
+  // this test asserts the FIX'S OBSERVABLE CONTRACT at the touch-routing layer:
+  //   1. the tap target is the STRIP itself (role="button" + `onAccessibilityTap`),
+  //      NOT a separate nested Pressable with its own `onPress` (the old competing
+  //      arena is gone), and
+  //   2. a SINGLE first activation paints "Undoing…" immediately — no second tap.
+  it('should make the STRIP the Undo tap target (no competing Pressable) and paint "Undoing…" on the FIRST activation', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+    expect(inner).toBeDefined();
+
+    // Commit a swipe move inner → close, registering the optimistic Undo strip.
+    act(() => {
+      inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
+    });
+
+    // The Undo affordance is the strip itself: an accessible button carrying the
+    // accessibility-activation handler (no `onPress` — that would mean a nested
+    // Pressable competing from a separate gesture arena, the exact routing bug).
+    const undo = pendingUndoButton(tree);
+    expect(undo).toBeDefined();
+    expect(undo!.props.accessibilityRole).toBe('button');
+    expect(typeof undo!.props.onAccessibilityTap).toBe('function');
+    const competingPressables = tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Undo move to') &&
+        typeof n.props.onPress === 'function',
+    );
+    expect(competingPressables).toHaveLength(0);
+
+    // Nothing is undoing yet…
+    expect(undoingStrips(tree).length).toBe(0);
+
+    // …one — and only one — activation flips the strip to "Undoing…" immediately,
+    // proving the FIRST interaction reaches the handler and paints feedback.
+    act(() => {
+      undo!.props.onAccessibilityTap();
+    });
+    expect(undoingStrips(tree).length).toBeGreaterThan(0);
+
+    // Unmount clears the strip's dismiss/undoing timers (the tab's cleanup effect),
+    // so nothing leaks a state update into a later test's tree.
+    act(() => tree.unmount());
   });
 });
 

@@ -20,7 +20,6 @@ import {
 import {
   Gesture,
   GestureDetector,
-  Pressable as GHPressable,
   type GestureType,
 } from 'react-native-gesture-handler';
 import Animated, {
@@ -2538,11 +2537,27 @@ const getItemLayout = (_: ArrayLike<Person> | null | undefined, index: number) =
 });
 
 /**
- * Swipe-to-undo pan for a pending confirm strip (move or delete). Drags the
- * strip horizontally via `dx`; a release past `UNDO_SWIPE_THRESHOLD` fires the
- * same `onUndo(id)` handler the Undo button calls, otherwise it springs back.
- * Blocks the pager (like the contact-card drag) so a horizontal swipe on the
- * strip undoes rather than flipping circles.
+ * Gesture for a pending confirm strip (move or delete): a horizontal swipe to
+ * undo, RACED with a plain tap to undo, both in ONE detector.
+ *
+ * - Swipe: drags the strip via `dx`; a release past `UNDO_SWIPE_THRESHOLD` fires
+ *   `onUndo(id)`, else it springs back. Blocks the pager (like the contact-card
+ *   drag) so a horizontal swipe on the strip undoes rather than flipping circles.
+ * - Tap: a stationary press anywhere on the strip fires the same `onUndo(id)`.
+ *
+ * TOUCH-ROUTING FIX (the "first Undo tap after a swipe does nothing" bug): the
+ * tap MUST live in the same `GestureDetector` (composed via `Gesture.Race`) as
+ * the swipe pan, so it shares one gesture arena with the pan and with the pager
+ * relation the pan blocks. Previously the Undo control was a SEPARATE
+ * `react-native-gesture-handler` `Pressable`, whose handler tree competed with
+ * this pan from a different arena. Because a committed move REMOUNTS the row the
+ * instant it lands (its FlatList key flips `id`→`pending:${id}` in
+ * `circleListKey`), this detector — and its `blocksExternalGesture(pagerRef)`
+ * relation — is brand-new on the first frame the strip appears; the first touch
+ * landed on the freshly-attached pan, which held the responder, so the separate
+ * Pressable never resolved its press (the "button feels dead" until a later tap,
+ * once relations settled). Racing a tap INTO this detector makes a stationary
+ * press activate the tap immediately and reliably on that very first frame.
  */
 function useUndoSwipe(
   pagerRef: React.MutableRefObject<GestureType | undefined>,
@@ -2550,26 +2565,30 @@ function useUndoSwipe(
   onUndo: (id: string) => void,
 ) {
   const dx = useSharedValue(0);
-  const gesture = useMemo(
-    () =>
-      Gesture.Pan()
-        .blocksExternalGesture(pagerRef)
-        .activeOffsetX([-12, 12])
-        .failOffsetY([-14, 14])
-        .onUpdate((e) => {
-          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-          dx.value = e.translationX;
-        })
-        .onEnd((e) => {
-          const commit = Math.abs(e.translationX) > UNDO_SWIPE_THRESHOLD;
-          if (commit) runOnJS(onUndo)(id);
-          // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
-          dx.value = commit
-            ? withTiming(0, { duration: 140 })
-            : withSpring(0, { damping: 18, stiffness: 220 });
-        }),
-    [dx, pagerRef, id, onUndo],
-  );
+  const gesture = useMemo(() => {
+    const pan = Gesture.Pan()
+      .blocksExternalGesture(pagerRef)
+      .activeOffsetX([-12, 12])
+      .failOffsetY([-14, 14])
+      .onUpdate((e) => {
+        // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+        dx.value = e.translationX;
+      })
+      .onEnd((e) => {
+        const commit = Math.abs(e.translationX) > UNDO_SWIPE_THRESHOLD;
+        if (commit) runOnJS(onUndo)(id);
+        // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
+        dx.value = commit
+          ? withTiming(0, { duration: 140 })
+          : withSpring(0, { damping: 18, stiffness: 220 });
+      });
+    const tap = Gesture.Tap().onEnd((_e, success) => {
+      if (success) runOnJS(onUndo)(id);
+    });
+    // Race, not Simultaneous: a horizontal drag activates the pan and cancels the
+    // tap; a stationary press activates the tap. Either way exactly one wins.
+    return Gesture.Race(pan, tap);
+  }, [dx, pagerRef, id, onUndo]);
   return { dx, gesture };
 }
 
@@ -2657,22 +2676,24 @@ const PendingDeleteRow = memo(function PendingDeleteRow({
   const bleed = { marginHorizontal: -edgeInset, paddingHorizontal: Spacing.md };
 
   return (
+    // The whole strip is the tap target (not a nested Pressable) so the tap-to-
+    // undo lives in the SAME gesture arena as the swipe pan — see `useUndoSwipe`.
+    // `onAccessibilityTap` keeps VoiceOver activation working (the gesture system
+    // doesn't see a screen-reader double-tap).
     <GestureDetector gesture={swipe}>
       <Animated.View
-        style={[styles.pendingWrap, bleed, { backgroundColor: c.dangerWash }, wrapStyle]}
-        accessibilityLabel={`Deleted ${del.name}. Swipe or tap Undo to restore.`}>
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={`Undo delete of ${displayName(del.name)}`}
+        accessibilityHint="Swipe or tap to restore"
+        onAccessibilityTap={() => onUndo(del.id)}
+        style={[styles.pendingWrap, bleed, { backgroundColor: c.dangerWash }, wrapStyle]}>
         <Body style={[styles.pendingLabel, styles.pendingDeleteLabel, { color: c.danger }]} numberOfLines={1}>
           Deleted {displayName(del.name)}
         </Body>
         <View style={styles.undoCluster}>
           <UndoGrip color={c.danger} />
-          <GHPressable
-            onPress={() => onUndo(del.id)}
-            hitSlop={12}
-            accessibilityRole="button"
-            accessibilityLabel="Undo delete">
-            <Body style={[styles.pendingUndo, { color: c.danger }]}>Undo</Body>
-          </GHPressable>
+          <Body style={[styles.pendingUndo, { color: c.danger }]}>Undo</Body>
         </View>
       </Animated.View>
     </GestureDetector>
@@ -2762,35 +2783,33 @@ const PendingMoveRow = memo(function PendingMoveRow({
   }
 
   return (
+    // The whole strip is the tap target (not a nested Pressable) so the tap-to-
+    // undo lives in the SAME gesture arena as the swipe pan — see `useUndoSwipe`.
+    // That's the fix for the "first Undo tap after a swipe does nothing" bug:
+    // a raw Pressable competed from a separate arena and lost the first touch on
+    // the freshly-remounted row. `onAccessibilityTap` keeps VoiceOver activation
+    // working (a screen-reader double-tap isn't seen by the gesture system).
     <GestureDetector gesture={swipe}>
       <Animated.View
-        style={[styles.pendingWrap, bleed, { backgroundColor: view.tint }, wrapStyle]}
-        accessibilityLabel={`Moving to ${view.label}. Swipe or tap Undo to reverse.`}>
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={`Undo move to ${view.label}`}
+        accessibilityHint="Swipe or tap to reverse"
+        onAccessibilityTap={() => onUndo(move.id)}
+        style={[styles.pendingWrap, bleed, { backgroundColor: view.tint }, wrapStyle]}>
         {farther ? (
           <>
             <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
             <View style={styles.undoCluster}>
               <UndoGrip color={titleColor} />
-              <GHPressable
-                onPress={() => onUndo(move.id)}
-                hitSlop={12}
-                accessibilityRole="button"
-                accessibilityLabel={`Undo move to ${view.label}`}>
-                <Body style={[styles.pendingUndo, { color: titleColor }]}>Undo</Body>
-              </GHPressable>
+              <Body style={[styles.pendingUndo, { color: titleColor }]}>Undo</Body>
             </View>
           </>
         ) : (
           <>
             <View style={styles.undoCluster}>
               <UndoGrip color={titleColor} />
-              <GHPressable
-                onPress={() => onUndo(move.id)}
-                hitSlop={12}
-                accessibilityRole="button"
-                accessibilityLabel={`Undo move to ${view.label}`}>
-                <Body style={[styles.pendingUndo, { color: titleColor }]}>Undo</Body>
-              </GHPressable>
+              <Body style={[styles.pendingUndo, { color: titleColor }]}>Undo</Body>
             </View>
             <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
           </>
