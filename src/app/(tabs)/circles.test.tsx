@@ -1296,11 +1296,17 @@ describe('Circles swipe move ▸ Undo defers the revert write off the tap frame'
 });
 
 // Text nodes whose content matches a label — used to detect the header title
-// and the "Updated" badge.
+// and the "Updated" badge. The header circle name now renders as a UI-thread
+// `TextInput` (its string lives in `defaultValue`/`value`, not `children`), so
+// match those too — see "Circles header circle-name" below for why.
 const textNodes = (
   tree: TestRenderer.ReactTestRenderer,
   text: string,
-): ReactTestInstance[] => tree.root.findAll((n) => n.props.children === text);
+): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      n.props.children === text || n.props.value === text || n.props.defaultValue === text,
+  );
 
 // The active ring shown by the single lifted header, read from the reach-out
 // rhythm chip's a11y label ("Change reach-out rhythm for <ring>[, …]"). The chip
@@ -1788,6 +1794,83 @@ describe('Circles header bullseye diagram (decorative, on every page)', () => {
     const offPalette = rings.filter((ring: { color?: string }) => !paletteColors.includes(ring.color ?? ''));
 
     expect(offPalette).toHaveLength(0);
+
+    act(() => tree.unmount());
+  });
+});
+
+// The header circle-name now renders through a UI-thread `TextInput` — in the real
+// app its visible string is driven from a Reanimated shared value over `reportedPage`
+// (the same signal that lights the ring), so the name updates in the SAME frame as the
+// ring/slide instead of trailing them via a `runOnJS` React re-render when the JS thread
+// is saturated (a foreground sync). Under Jest the reanimated runtime is mocked —
+// `useAnimatedProps` returns `{}` and `useAnimatedReaction` is a no-op — so the
+// worklet-driven `text` prop never runs here. We therefore assert the header through the
+// seams that DO resolve in jsdom: the input's `defaultValue` (the initial/visible string)
+// and the wrapping heading node's `accessibilityRole`/`accessibilityLabel`. Live
+// swipe-driven text updates ride the mocked-out UI thread and can't be exercised here.
+describe('Circles header circle-name (UI-thread title)', () => {
+  afterEach(async () => {
+    mockPeople = [];
+    mockSettings = {};
+    await AsyncStorage.clear();
+  });
+
+  // The accessible heading: the View wrapping the animated title carries role
+  // "header" + an accessibilityLabel bound to the active circle, preserving the
+  // screen-reader experience the old `<Display>` Text heading had. It's the only
+  // "header"-role node the Circles tab renders, so the first match is the title.
+  const headerTitle = (
+    tree: TestRenderer.ReactTestRenderer,
+  ): ReactTestInstance | undefined =>
+    tree.root.findAll((n) => n.props.accessibilityRole === 'header')[0];
+
+  it('should render the active circle name as an accessible header for the active page', () => {
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner')];
+
+    const tree = render();
+    const header = headerTitle(tree);
+    // The visible string is the input's `defaultValue` (the worklet `text` prop is
+    // inert under Jest); the a11y label mirrors it on the wrapping heading node.
+    const titleInputs = tree.root.findAll(
+      (n) => typeof n.props.defaultValue === 'string' && n.props.defaultValue === 'Inner',
+    );
+
+    expect(header).toBeDefined();
+    expect(header!.props.accessibilityLabel).toBe('Inner');
+    expect(titleInputs.length).toBeGreaterThan(0);
+
+    act(() => tree.unmount());
+  });
+
+  it('should title the header with the intake circle when the intake page is active', () => {
+    // A lone intake contact makes "New Friends" the first (and active) page.
+    mockPeople = [makePerson('n', 'New Person', 'new')];
+
+    const tree = render();
+    const header = headerTitle(tree);
+
+    expect(header!.props.accessibilityLabel).toBe(INTAKE_CIRCLE.label);
+    // …and the visible title (defaultValue) reads the intake label too.
+    expect(textNodes(tree, INTAKE_CIRCLE.label).length).toBeGreaterThan(0);
+
+    act(() => tree.unmount());
+  });
+
+  it('should follow the active page to a DIFFERENT circle (title tracks the page, not pinned to index 0)', async () => {
+    // Land on Close (not the default Inner) via the cold-boot restore path — the one
+    // seam that moves the active page in this env (a live swipe rides the mocked-out
+    // UI thread). Proves the header title tracks the active page rather than always
+    // reading the first ring.
+    mockPeople = [makePerson('a', 'Ann Lee', 'inner'), makePerson('b', 'Bob Ng', 'close')];
+    await AsyncStorage.setItem(ACTIVE_CIRCLE_STORAGE_KEY, 'close');
+
+    const tree = render();
+    await act(async () => {});
+
+    const header = headerTitle(tree);
+
+    expect(header!.props.accessibilityLabel).toBe('Close');
 
     act(() => tree.unmount());
   });

@@ -12,6 +12,8 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
+  type TextInputProps,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -24,6 +26,7 @@ import {
 import Animated, {
   LinearTransition,
   runOnJS,
+  useAnimatedProps,
   useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
@@ -46,9 +49,10 @@ import { RhythmPicker } from '@/components/RhythmPicker';
 import { CirclesDiagram } from '@/components/CirclesDiagram';
 import { CirclesWatermark } from '@/components/CirclesWatermark';
 import { SwipeGrabber } from '@/components/SwipeGrabber';
-import { Body, Display, Muted, Title } from '@/components/Text';
+import { Body, Muted, Title } from '@/components/Text';
 import {
   type CircleKey,
+  Fonts,
   lightCardLift,
   type Palette,
   Radius,
@@ -164,6 +168,14 @@ export function openAddContacts(router: Pick<ReturnType<typeof useRouter>, 'push
   }
   router.push({ pathname: '/onboarding/connect-sources', params: { entry: 'settings' } });
 }
+
+// A `TextInput` whose `text` prop can be driven straight from a Reanimated shared
+// value on the UI thread (the classic `ReText` trick, without the redash dep). The
+// header circle name uses this so it updates in lockstep with the ring/slide — both
+// UI-thread — instead of lagging behind them via a `runOnJS` React re-render when the
+// JS thread is saturated (e.g. during a foreground sync). Non-editable and hidden
+// from a11y; the visible heading role/label lives on the wrapping View (see below).
+const AnimatedTextInput = Animated.createAnimatedComponent(TextInput);
 
 /**
  * Settings key persisting the user's chosen within-circle member sort across
@@ -1260,6 +1272,29 @@ export default function Circles() {
     () => ORDER[reportedPage.value] ?? null,
     [ORDER],
   );
+  // The header circle NAME, one entry per page and aligned to `ORDER` (index N is
+  // the label for `ORDER[N]`), so it can be indexed on the UI thread by the same
+  // physically-visible page the ring reads. Built from the live `circleMap` (with
+  // the key as a last-resort fallback) exactly like the JS-side `activeLabel`.
+  const labelsByPage = useMemo(
+    () => ORDER.map((key) => circleMap[key]?.label ?? key),
+    [ORDER, circleMap],
+  );
+  // The active circle's NAME, resolved on the UI thread from the physically visible
+  // page (`reportedPage`) against `labelsByPage` — the text-twin of `activeKeySV`.
+  // Drives the header title's `text` prop through `useAnimatedProps` so the name
+  // updates in the SAME frame as the ring/slide, never trailing them via a
+  // JS-thread re-render when the JS thread is busy (the reported name-label lag).
+  const activeLabelSV = useDerivedValue<string>(() => {
+    const idx = Math.min(Math.max(Math.round(reportedPage.value), 0), labelsByPage.length - 1);
+    return labelsByPage[idx] ?? '';
+  }, [labelsByPage]);
+  // `text` is a native `TextInput` prop (what makes the shared-value trick work)
+  // that isn't in the public `TextInputProps` types, so it's asserted on here.
+  const headlineAnimatedProps = useAnimatedProps(
+    () => ({ text: activeLabelSV.value } as TextInputProps & { text: string }),
+    [activeLabelSV],
+  );
 
   // React mirror of the active page so the header can render the current
   // circle's title (which the old page dots used to indicate). Updated only
@@ -1867,7 +1902,33 @@ export default function Circles() {
             />
           </View>
 
-          <Display style={styles.headline}>{activeLabel}</Display>
+          {/* The active circle NAME. Its visible text is driven on the UI thread
+              from `activeLabelSV` via `useAnimatedProps({ text })`, so it updates
+              in the SAME frame as the ring/slide (both UI-thread) and never trails
+              them via a JS re-render when the JS thread is saturated. The wrapping
+              View carries the heading a11y (role + label from JS state) so screen
+              readers still read it as a header — the TextInput itself is
+              non-editable, non-interactive, and hidden from a11y. `defaultValue`
+              seeds the initial string (and is the readable value under Jest, where
+              the worklet `text` prop can't run — see circles.test.tsx). */}
+          <View
+            style={styles.headline}
+            accessible
+            accessibilityRole="header"
+            accessibilityLabel={activeLabel}>
+            <AnimatedTextInput
+              style={styles.headlineInput}
+              editable={false}
+              underlineColorAndroid="transparent"
+              defaultValue={activeLabel}
+              animatedProps={headlineAnimatedProps}
+              pointerEvents="none"
+              caretHidden
+              scrollEnabled={false}
+              importantForAccessibility="no-hide-descendants"
+              accessibilityElementsHidden
+            />
+          </View>
 
           {/* Shared-circle affordance pinned to the card's bottom-right corner.
               SHARED (a `sharedActive` entry) → a solid circle-colored "Shared" /
@@ -3173,6 +3234,22 @@ const makeStyles = (c: Palette) =>
     // lines up across tabs.
     headline: {
       marginTop: 2,
+    },
+    // The header title's UI-thread-driven TextInput. Mirrors the `Display`
+    // component's editorial serif styling EXACTLY (see `src/components/Text.tsx`
+    // `display`: Newsreader serif, 30/36, -0.3 tracking, `c.ink`) so swapping the
+    // static `<Display>` Text for this animated input is pixel-consistent. Only the
+    // box chrome a TextInput adds over a Text is reset (its default content
+    // padding); `includeFontPadding` is intentionally left at the platform default
+    // so the Android line-box metrics match the old `<Text>` heading's.
+    headlineInput: {
+      fontFamily: Fonts.serif,
+      fontSize: 30,
+      lineHeight: 36,
+      letterSpacing: -0.3,
+      color: c.ink,
+      padding: 0,
+      margin: 0,
     },
     // Shared-circle badge pinned to the header card's bottom-right corner (the
     // card is `position: 'relative'`; the bullseye already anchors bottom-left).
