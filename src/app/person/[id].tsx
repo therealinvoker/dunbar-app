@@ -3,6 +3,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMemo, useRef, useState } from 'react';
 import {
   Image,
+  InteractionManager,
   Modal,
   Platform,
   Pressable,
@@ -513,7 +514,17 @@ export default function PersonDetail() {
     setPickerVisible(false);
     if (key === selectedCircle) return;
     setPendingCircle(key);
-    void setCircle(person.id, key).catch(() => setPendingCircle(null));
+    // Defer the write off the interaction frame. `setCircle` runs its SQLite write and its
+    // synchronous `bumpVersion()` in the caller's tick, and that bump reloads the whole people
+    // list (`usePeople`) + re-buckets the Circles board on the JS thread — which, run inline, would
+    // queue behind (and stall) the picker's close animation for seconds. Running it after
+    // interactions lets the close + the optimistic `pendingCircle` pill paint first; the reload
+    // then lands and the reconciliation above drops the override. Order is preserved (FIFO), so a
+    // rapid re-pick still lands last-write-wins, and the write is never cancelled, so the move
+    // persists even if the user navigates away.
+    InteractionManager.runAfterInteractions(() => {
+      void setCircle(person.id, key).catch(() => setPendingCircle(null));
+    });
   };
 
   const startEditNote = () => {

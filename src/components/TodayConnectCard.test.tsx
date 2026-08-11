@@ -1,11 +1,12 @@
 /// <reference types="jest" />
-import { StyleSheet } from 'react-native';
+import { InteractionManager, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import type { Person } from '@/data/types';
 import { setThemePref } from '@/hooks/use-theme';
 
+import { PersonCirclePicker } from './PersonCirclePicker';
 import { TODAY_CARD_HEIGHT, TodayConnectCard } from './TodayConnectCard';
 
 // Reanimated needs its worklets runtime, absent under Jest (its own /mock still
@@ -341,6 +342,61 @@ describe('TodayConnectCard ▸ shared circles in the picker', () => {
     const claimsEmpty = hasText(tree, 'not in any shared circles yet');
 
     expect(claimsEmpty).toBe(false);
+  });
+
+  // The reported lag: picking a circle stalled for seconds before the picker closed, because
+  // `setCircle` runs its synchronous `bumpVersion()` (a full people-deck reload) inline. The fix
+  // closes the picker + reflects the pick optimistically straight away, and DEFERS the write off
+  // the interaction frame so the reload can't stall the close.
+  it('should close immediately, reflect the pick optimistically, and defer the circle write', () => {
+    const tree = renderCard();
+
+    openPicker(tree);
+
+    // Capture the deferred task instead of running it, so we can prove the write is deferred.
+    const deferred: (() => void)[] = [];
+    const spy = jest
+      .spyOn(InteractionManager, 'runAfterInteractions')
+      .mockImplementation((task) => {
+        if (typeof task === 'function') deferred.push(task as () => void);
+        return { then: () => undefined, done: () => undefined, cancel: () => undefined } as never;
+      });
+
+    // Tap a PERSONAL circle row that isn't the current one (its label leads the accessibility text).
+    const target = tree.root.findAll(
+      (n) =>
+        n.props.accessibilityRole === 'button' &&
+        n.props.accessibilityState?.selected === false &&
+        typeof n.props.accessibilityLabel === 'string' &&
+        !n.props.accessibilityLabel.includes('shared circle') &&
+        typeof n.props.onPress === 'function',
+    )[0];
+    const chosenLabel = (target.props.accessibilityLabel as string).split(',')[0];
+
+    act(() => {
+      target.props.onPress();
+    });
+
+    // Picker closed straight away, and the write has NOT run yet — it's queued behind interactions.
+    expect(tree.root.findByType(PersonCirclePicker).props.visible).toBe(false);
+    expect(mockSetCircle).not.toHaveBeenCalled();
+
+    // The circle pill already shows the picked circle (optimistic), before any store round-trip.
+    const pill = tree.root.find(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Circle:'),
+    );
+    expect(pill.props.accessibilityLabel).toContain(chosenLabel);
+
+    // Once interactions drain, the deferred write lands for this person.
+    act(() => {
+      deferred.forEach((t) => t());
+    });
+    expect(mockSetCircle).toHaveBeenCalledTimes(1);
+    expect(mockSetCircle.mock.calls[0][0]).toBe(person.id);
+
+    spy.mockRestore();
   });
 
   it('should contribute to the pool rather than reassigning the personal circle', () => {

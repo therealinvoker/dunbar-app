@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { memo, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { InteractionManager, Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -89,13 +89,23 @@ export const TodayConnectCard = memo(function TodayConnectCard({
   const router = useRouter();
   const displayName = useDisplayName();
   const circleMap = useCircleMap();
-  const circle = circleMap[person.circle] ?? {
-    color: '#9C948A',
-    tint: '#E3DDD2',
-    label: person.circle,
-  };
   const { reachOut, reachOutCompose, dialog } = useReachOut(person, onReached);
   const [pickerVisible, setPickerVisible] = useState(false);
+  // Optimistic circle selection: reflect the tapped circle on the pill immediately, before the
+  // deferred DB write + store reload lands (mirrors the person card). `lastCircle` tracks the last
+  // authoritative value so the override drops the instant a new store value arrives.
+  const [pendingCircle, setPendingCircle] = useState<CircleKey | null>(null);
+  const [lastCircle, setLastCircle] = useState<CircleKey>(person.circle);
+  if (person.circle !== lastCircle) {
+    setLastCircle(person.circle);
+    setPendingCircle(null);
+  }
+  const displayedCircle = pendingCircle ?? person.circle;
+  const circle = circleMap[displayedCircle] ?? {
+    color: '#9C948A',
+    tint: '#E3DDD2',
+    label: displayedCircle,
+  };
   // First-run "tap me" nudge on the circle pill — hints it opens the picker.
   const circleWiggle = useFirstRunWiggle();
   // The SHARED (pooled) circles this device belongs to, so Today's picker manages ALL circle
@@ -126,11 +136,19 @@ export const TodayConnectCard = memo(function TodayConnectCard({
     transform: [{ scale: scale.value }],
   }));
 
-  // Reassign the person's circle immediately, mirroring circle moves elsewhere
-  // (setCircle locks the manual choice so auto-scoring won't override it).
+  // Reassign the person's circle, mirroring circle moves elsewhere (setCircle locks the manual
+  // choice so auto-scoring won't override it). The pill reflects the pick immediately via
+  // `pendingCircle`, and the write is deferred off the interaction frame: `setCircle`'s synchronous
+  // `bumpVersion()` reloads the whole people deck on the JS thread, which run inline would stall the
+  // picker's close for seconds. Running it after interactions lets the close + optimistic pill paint
+  // first; the reconciliation above drops the override once the store catches up.
   const handleSelectCircle = (next: CircleKey) => {
-    if (next !== person.circle) void setCircle(person.id, next);
     setPickerVisible(false);
+    if (next === displayedCircle) return;
+    setPendingCircle(next);
+    InteractionManager.runAfterInteractions(() => {
+      void setCircle(person.id, next).catch(() => setPendingCircle(null));
+    });
   };
 
   const note = deriveNote({
@@ -266,7 +284,7 @@ export const TodayConnectCard = memo(function TodayConnectCard({
         <PersonCirclePicker
           visible={pickerVisible}
           name={displayName(person.name)}
-          current={person.circle}
+          current={displayedCircle}
           currentLabel={circle.label}
           onSelect={handleSelectCircle}
           onCancel={() => setPickerVisible(false)}
