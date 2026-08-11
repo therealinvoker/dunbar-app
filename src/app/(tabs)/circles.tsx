@@ -2614,6 +2614,10 @@ const getItemLayout = (_: ArrayLike<Person> | null | undefined, index: number) =
  *   `onUndo(id)`, else it springs back. Blocks the pager (like the contact-card
  *   drag) so a horizontal swipe on the strip undoes rather than flipping circles.
  * - Tap: a stationary press anywhere on the strip fires the same `onUndo(id)`.
+ *   Like the pan, the tap `blocksExternalGesture(pagerRef)` so the horizontal
+ *   pager pan can't steal the press — without that relationship the on-device
+ *   HUD showed `PAGER activate (pager won)` on every Undo tap and the tap never
+ *   landed (`taps:0`), because the tap shared no arena with the pager.
  *
  * TOUCH-ROUTING FIX (the "first Undo tap after a swipe does nothing" bug): the
  * tap MUST live in the same `GestureDetector` (composed via `Gesture.Race`) as
@@ -2662,6 +2666,19 @@ function useUndoSwipe(
           : withSpring(0, { damping: 18, stiffness: 220 });
       });
     const tap = Gesture.Tap()
+      // THE FIX ("pager won" / first Undo tap does nothing): give the tap the
+      // SAME cross-arena relationship the strip's pan already has, so the pager
+      // pan must wait for this tap to FAIL before it can activate. Previously the
+      // tap had NO relationship with the pager (only the pan blocked it via
+      // `blocksExternalGesture(pagerRef)`), so a stationary press on the strip
+      // handed the arena straight to the pager (`PAGER activate (pager won)`) and
+      // the Undo tap never landed. Blocking the pager here means a press on the
+      // strip is recognised as the Undo tap, not consumed by horizontal paging.
+      .blocksExternalGesture(pagerRef)
+      // Keep a normal press reliably readable as a TAP (not misread as a pan):
+      // allow the finger to rest briefly and wobble a few px before lifting.
+      .maxDuration(500)
+      .maxDistance(16)
       .onBegin(() => {
         if (CIRCLES_UNDO_DEBUG) runOnJS(undoDebugLog)(`TAP begin ${tag}`);
       })

@@ -273,28 +273,39 @@ jest.mock('react-native-reanimated', () => {
 });
 
 // Gesture handler has no native module under Jest — chainable no-op gestures and
-// passthrough detectors/pressables keep the tree renderable.
+// passthrough detectors/pressables keep the tree renderable. Each builder also
+// RECORDS its chained method calls into `mockGestureBuilders` so tests can assert
+// the gesture-arena CONTRACT (e.g. the Undo tap `.blocksExternalGesture(pagerRef)`),
+// which the inert jsdom mock can't otherwise exercise (no real arena runs here).
+type MockGestureCall = { method: string; args: unknown[] };
+type MockGestureRecord = { kind: string; calls: MockGestureCall[] };
+const mockGestureBuilders: MockGestureRecord[] = [];
 jest.mock('react-native-gesture-handler', () => {
   const RN = require('react-native');
-  let proxy: unknown;
-  const makeGesture = () =>
-    new Proxy(function () {} as unknown as Record<string, unknown>, {
-      get() {
-        return (..._args: unknown[]) => proxy;
+  const makeGesture = (kind: string) => {
+    const record: MockGestureRecord = { kind, calls: [] };
+    const proxy: unknown = new Proxy(function () {} as unknown as Record<string, unknown>, {
+      get(_t, prop) {
+        return (...args: unknown[]) => {
+          record.calls.push({ method: String(prop), args });
+          return proxy;
+        };
       },
       apply() {
         return proxy;
       },
     });
-  const gesture = () => {
-    proxy = makeGesture();
+    mockGestureBuilders.push(record);
     return proxy;
   };
   return {
     Gesture: new Proxy(
       {},
       {
-        get: () => () => gesture(),
+        get:
+          (_t, kind) =>
+          () =>
+            makeGesture(String(kind)),
       },
     ),
     GestureDetector: function GestureDetector({ children }: { children: unknown }) {
@@ -1432,6 +1443,88 @@ describe('Circles swipe move ▸ Undo defers the revert write off the tap frame'
 
     // Unmount clears the strip's dismiss/undoing timers (the tab's cleanup effect),
     // so nothing leaks a state update into a later test's tree.
+    act(() => tree.unmount());
+  });
+});
+
+// GROUND-TRUTH bug (on-device HUD): after a swipe-move commits, the PendingMoveRow
+// Undo strip mounts (`mnt:1`) and touches reach it (`rt:19`), yet the Undo handler
+// never fires (`taps:0`, `touch:0`) because the horizontal PAGER pan wins the
+// gesture arena on every press — the HUD logged `PAGER activate (pager won)` each
+// time. Root cause: the strip's Undo *tap* had NO arena relationship with the
+// pager. Only the strip's *pan* blocked the pager (`.blocksExternalGesture(pagerRef)`);
+// the tap shared nothing with it, so a stationary press handed the arena to the
+// pager and the Undo tap was cancelled before it could land.
+//
+// THE FIX: give the strip's tap the SAME `.blocksExternalGesture(pagerRef)`
+// relationship the pan has, so the pager pan must wait for the tap to FAIL before
+// it can activate — a press on the strip is now recognised as the Undo tap.
+//
+// jsdom limitation: the real gesture arena can't run here (the RNGH builders are
+// inert no-ops and `GestureDetector` just renders its children), so we can't
+// reproduce the "pager won" race directly. Instead the mocked builders RECORD
+// their chained calls (`mockGestureBuilders`), letting us assert the FIX'S
+// CONFIGURATION CONTRACT: the Undo tap is wired to block the very same `pagerRef`
+// the pager pan is attached to (`.withRef(pagerRef)`), with a sensible
+// `maxDuration`/`maxDistance` so a normal press reads as a tap.
+describe('Circles swipe move ▸ the Undo tap shares the pager gesture arena (beats "pager won")', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+    (setCircleQuiet as jest.Mock).mockClear();
+  });
+
+  const pagerRefFromRecorder = (): unknown => {
+    for (const r of mockGestureBuilders) {
+      if (r.kind !== 'Pan') continue;
+      const withRef = r.calls.find((c) => c.method === 'withRef');
+      if (withRef) return withRef.args[0];
+    }
+    return undefined;
+  };
+
+  const blocks = (kind: string, pagerRef: unknown): MockGestureRecord | undefined =>
+    mockGestureBuilders.find(
+      (r) =>
+        r.kind === kind &&
+        r.calls.some((c) => c.method === 'blocksExternalGesture' && c.args[0] === pagerRef),
+    );
+
+  it('should wire the Undo tap with blocksExternalGesture(pagerRef) so the pager cannot steal the press', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    // Inspect only THIS render's gestures (the recorder is module-global and
+    // accumulates across tests).
+    mockGestureBuilders.length = 0;
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+    expect(inner).toBeDefined();
+
+    // Committing the move mounts the PendingMoveRow, which builds the Undo
+    // `Gesture.Race(pan, tap)` — the gestures under test.
+    act(() => {
+      inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
+    });
+    expect(pendingUndoButton(tree)).toBeDefined();
+
+    // The pager pan is the ONLY gesture attached via `.withRef(pagerRef)`; that
+    // ref object is the arena token every strip gesture must block.
+    const pagerRef = pagerRefFromRecorder();
+    expect(pagerRef).toBeDefined();
+
+    // THE FIX: the Undo tap blocks that exact pagerRef, so the pager pan must wait
+    // for the tap to fail — it can no longer win the arena on a stationary press.
+    const undoTap = blocks('Tap', pagerRef);
+    expect(undoTap).toBeDefined();
+
+    // REGRESSION GUARD: the strip's pan must STILL block the pager (swipe-to-undo),
+    // so horizontal paging doesn't hijack a swipe on the strip either.
+    expect(blocks('Pan', pagerRef)).toBeDefined();
+
+    // The tap is bounded so a normal press reliably reads as a tap, not a pan.
+    const tapMethods = undoTap!.calls.map((c) => c.method);
+    expect(tapMethods).toEqual(expect.arrayContaining(['maxDuration', 'maxDistance']));
+
     act(() => tree.unmount());
   });
 });
