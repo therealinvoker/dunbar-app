@@ -199,6 +199,11 @@ function reachOutFor(tree: TestRenderer.ReactTestRenderer, id: string) {
   return tree.root.findAll((n) => n.props.testID === `reminder-reach-${id}`)[0];
 }
 
+/** Every rendered brand bullseye glyph (prefixes a rhythm-status subtitle). */
+function bullseyeGlyphs(tree: TestRenderer.ReactTestRenderer) {
+  return tree.root.findAll((n) => n.props.testID === 'bullseye-glyph');
+}
+
 /** The conversation row Pressable for a given person id. */
 function rowFor(tree: TestRenderer.ReactTestRenderer, id: string) {
   return tree.root.findAll((n) => n.props.testID === `conversation-row-${id}`)[0];
@@ -387,7 +392,7 @@ describe('TodayStream', () => {
     expect(reconnectIndex).toBeGreaterThan(caughtUpIndex);
   });
 
-  it('should render a compact reminder row with a reach-out affordance that invokes the shared launcher', () => {
+  it('should NOT render a trailing reach-out ("Text") affordance on a reminder row', () => {
     const now = new Date();
     mockPeople = [
       makePerson('bday', 'Birthday Friend', {
@@ -396,15 +401,10 @@ describe('TodayStream', () => {
     ];
 
     const tree = render();
-    const reach = reachOutFor(tree, 'bday');
 
-    expect(reach).toBeDefined();
-    expect(reach.props.accessibilityLabel).toBe('Text Birthday Friend');
-    act(() => {
-      reach.props.onPress();
-    });
-    // The trailing affordance reaches out through the SAME launcher the classic card uses.
-    expect(mockReachOut).toHaveBeenCalledWith('text');
+    // The trailing "Text" button was removed; the row is pressable on its own.
+    expect(reachOutFor(tree, 'bday')).toBeUndefined();
+    expect(mockReachOut).not.toHaveBeenCalled();
   });
 
   it('should show the birthday subtitle wording on a birthday reminder row', () => {
@@ -443,6 +443,49 @@ describe('TodayStream', () => {
       })?.note ?? dual.channelLabel;
 
     expect(treeText(tree)).toContain(expected);
+  });
+
+  it('should prefix a nudge rhythm-status subtitle with the brand bullseye glyph', () => {
+    const dual = makePerson('dual', 'Dual Person', {
+      circle: 'inner',
+      intervalDays: 7,
+      lastContactDays: 20,
+      lastContactAt: Date.now() - 20 * DAY_MS,
+      rhythmProgress: 1,
+    });
+    mockNudges = [dual];
+    mockPeople = [dual];
+
+    const tree = render();
+    // The rhythm note is a live `deriveNote` string → the glyph sits beside it.
+    const rhythmNote = deriveNote({
+      circle: dual.circle,
+      cadence: dual.cadence,
+      lastContactDays: dual.lastContactDays,
+      intervalDays: dual.intervalDays,
+    })?.note;
+
+    expect(rhythmNote).toBeTruthy();
+    expect(treeText(tree)).toContain(rhythmNote!);
+    expect(bullseyeGlyphs(tree).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('should NOT prefix the birthday subtitle with the bullseye glyph', () => {
+    const now = new Date();
+    mockPeople = [
+      makePerson('bday', 'Birthday Friend', {
+        birthday: { month: now.getMonth() + 1, day: now.getDate(), year: null },
+        // Comfortably in rhythm so this person never surfaces as a nudge/reconnect
+        // rhythm row elsewhere — only the birthday reminder (no glyph).
+        lastContactDays: 1,
+        intervalDays: 365,
+      }),
+    ];
+
+    const tree = render();
+
+    expect(treeText(tree)).toContain('🎂 Birthday today');
+    expect(bullseyeGlyphs(tree)).toHaveLength(0);
   });
 
   it('should open the person detail path when a reminder row body is tapped', () => {

@@ -14,6 +14,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
+import { BullseyeGlyph } from '@/components/BullseyeGlyph';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { ConversationSection } from '@/components/ConversationSection';
@@ -24,7 +25,6 @@ import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
 import { usePeople, useSetting, useTodayData } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { useReachOut } from '@/hooks/use-reach-out';
 import { useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import {
   BIRTHDAY_ENABLED_SETTING,
@@ -61,9 +61,8 @@ import { isWhatsappAutoSendAvailable, sendWhatsappAuto } from '@/lib/whatsapp-se
  * `FlatList`. Today's reminders (birthdays + nudges) are pinned to the TOP and,
  * like the reconnect rows, render at the SAME compact footprint as a conversation
  * row so the whole stream reads as one uniform inbox. Tapping any row opens the
- * existing person detail; a reminder row's trailing "Text" affordance reaches out
- * through the shared reach-out launcher (`useReachOut`), exactly as on the classic
- * deck's connect card. No new send logic lives here.
+ * existing person detail (single-pane) or selects it into the right pane (desktop
+ * two-pane) — exactly as the conversation rows do. No new send logic lives here.
  *
  * DESKTOP TWO-PANE: inside the Electron shell, when the usable width (window width
  * minus the {@link desktopRailInset}) clears {@link TWO_PANE_MIN_WIDTH}, the stream
@@ -398,24 +397,28 @@ function EmptyPane({ styles }: { styles: ReturnType<typeof makeStyles> }) {
   );
 }
 
-/** Reach-out is best-effort; the stream recomputes from live data, so no per-row retirement is needed. */
-const NOOP = () => {};
-
 /**
  * The subtitle line for a compact reminder row, differentiating its type:
  * a birthday wears the same "🎂 Birthday today" copy as the classic card's badge;
  * a nudge / reconnect row shows its rhythm reason ("It's been a while", "Coming
  * due", …) and degrades to the person's usual-channel label when no note applies.
+ *
+ * `isRhythmNote` is true ONLY when the text is a live rhythm-status note from
+ * `deriveNote` (not the birthday copy or the plain channel-label fallback), so the
+ * row can prefix it with the brand bullseye glyph and nothing else.
  */
-function reminderSubtitle(person: Person, variant: ReminderVariant): string {
-  if (variant === 'birthday') return '🎂 Birthday today';
+function reminderSubtitle(
+  person: Person,
+  variant: ReminderVariant,
+): { text: string; isRhythmNote: boolean } {
+  if (variant === 'birthday') return { text: '🎂 Birthday today', isRhythmNote: false };
   const note = deriveNote({
     circle: person.circle,
     cadence: person.cadence,
     lastContactDays: person.lastContactDays,
     intervalDays: person.intervalDays,
   });
-  return note?.note ?? person.channelLabel;
+  return note ? { text: note.note, isRhythmNote: true } : { text: person.channelLabel, isRhythmNote: false };
 }
 
 type ReminderVariant = 'birthday' | 'nudge' | 'reconnect';
@@ -424,15 +427,14 @@ type ReminderVariant = 'birthday' | 'nudge' | 'reconnect';
  * A compact reminder row for a birthday / nudge / reconnect person, sized to
  * MATCH {@link ConversationRow} (same 46px avatar, vertical padding, name line,
  * subtitle line, and the shared hairline divider via `rowWrap`) so the reminders
- * read as part of the same uniform inbox rather than as oversized cards. Tapping
- * the row body opens the person detail (where the full Text / Call / Email set
- * lives); a trailing "Text" affordance reaches out inline through the SHARED
- * {@link useReachOut} launcher — the exact primitive the classic deck's connect
- * card uses (native composer + add-a-number-on-the-fly + touchpoint logging).
+ * read as part of the same uniform inbox rather than as oversized cards. The whole
+ * row is a single pressable that behaves EXACTLY like a conversation row: tapping
+ * it selects the person into the right pane (desktop two-pane) or navigates to
+ * `/person/[id]` (single-pane), where the full Text / Call / Email set lives.
  *
- * Tradeoff: unlike the big connect card there is no inline Skip control — keeping
- * the row at the conversation-row footprint means Skip is deferred to the person
- * detail. Reach-out (the primary action) is preserved in the trailing button.
+ * A nudge / reconnect row's rhythm-status subtitle ("In rhythm", "Coming due", …)
+ * is prefixed with the brand {@link BullseyeGlyph}; the birthday copy and the
+ * plain channel-label fallback are not (they aren't rhythm notes).
  */
 const ReminderRow = memo(function ReminderRow({
   person,
@@ -454,13 +456,8 @@ const ReminderRow = memo(function ReminderRow({
 }) {
   const router = useRouter();
   const displayName = useDisplayName();
-  // The SAME reach-out launcher the classic connect card uses: opens the native
-  // composer with the person's saved detail (prompting to add one when missing)
-  // and logs the touchpoint only on a real launch. `dialog` holds this row's
-  // prompt/picker state and must be rendered within the row.
-  const { reachOut, dialog } = useReachOut(person, NOOP);
   const name = displayName(person.name);
-  const subtitle = reminderSubtitle(person, variant);
+  const { text: subtitle, isRhythmNote } = reminderSubtitle(person, variant);
   // Only a birthday carries a real "today" label in the time slot; a nudge /
   // reconnect has no message time, so we show nothing there rather than faking one.
   const timeLabel = variant === 'birthday' ? 'Today' : null;
@@ -487,21 +484,21 @@ const ReminderRow = memo(function ReminderRow({
               </Title>
               {timeLabel ? <Muted style={styles.rowTime}>{timeLabel}</Muted> : null}
             </View>
-            <Muted style={styles.rowSnippet} numberOfLines={1}>
-              {subtitle}
-            </Muted>
+            {isRhythmNote ? (
+              <View style={styles.rowSnippetRow}>
+                <BullseyeGlyph testID="bullseye-glyph" size={14} />
+                <Muted style={styles.rowSnippet} numberOfLines={1}>
+                  {subtitle}
+                </Muted>
+              </View>
+            ) : (
+              <Muted style={styles.rowSnippet} numberOfLines={1}>
+                {subtitle}
+              </Muted>
+            )}
           </View>
         </Pressable>
-        <Pressable
-          testID={`reminder-reach-${person.id}`}
-          onPress={() => reachOut('text')}
-          accessibilityRole="button"
-          accessibilityLabel={`Text ${name}`}
-          style={({ pressed }) => [styles.replyToggle, pressed && styles.rowPressed]}>
-          <Body style={styles.replyToggleText}>Text</Body>
-        </Pressable>
       </View>
-      {dialog}
     </View>
   );
 });
@@ -1001,7 +998,15 @@ const makeStyles = (c: Palette) =>
       fontSize: 12,
       color: c.faint,
     },
+    // A rhythm-status subtitle: the brand bullseye glyph + the note text, aligned
+    // on one line with a small gap. `flexShrink` on the text keeps it truncating.
+    rowSnippetRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+    },
     rowSnippet: {
+      flexShrink: 1,
       fontSize: 13,
       color: c.faint,
     },
