@@ -1,5 +1,6 @@
 import type { CircleKey } from '@/constants/theme';
 import type { Person } from '@/data/types';
+import type { TextChannel } from '@/lib/text-client';
 
 /**
  * PURE ordering/merge layer for the Today "unified inbox" stream (Phase 1,
@@ -36,6 +37,17 @@ export type StreamConversation = {
   fallbackSubtitle?: string;
   photoUri?: string;
   circle?: CircleKey;
+  /**
+   * The friend's phone (raw), threaded through so the inline quick-reply can resolve the target channel
+   * and address a WhatsApp send — exactly as `person/[id].tsx` passes `phone` into `ConversationSection`.
+   * Absent for a phone-less friend (the row then can't offer WhatsApp). Display/ordering never use it.
+   */
+  phone?: string;
+  /**
+   * The friend's saved per-friend text channel, feeding the quick-reply's target resolver
+   * (`resolveTextChannelWithDefault`), mirroring the `preferredTextChannel` prop on `ConversationSection`.
+   */
+  preferredTextChannel?: TextChannel;
 };
 
 /**

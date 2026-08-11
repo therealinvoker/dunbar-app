@@ -1,19 +1,29 @@
 import { useRouter } from 'expo-router';
 import { memo, useEffect, useMemo, useState } from 'react';
-import { FlatList, Platform, Pressable, StyleSheet, View } from 'react-native';
+import {
+  FlatList,
+  type NativeSyntheticEvent,
+  Platform,
+  Pressable,
+  StyleSheet,
+  TextInput,
+  type TextInputKeyPressEventData,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
-import { Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
+import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { TodayConnectCard } from '@/components/TodayConnectCard';
-import { lightCardLift, type Palette, Spacing } from '@/constants/theme';
+import { lightCardLift, type Palette, Radius, Spacing } from '@/constants/theme';
+import { addTouchpoint } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
 import { usePeople, useSetting, useTodayData } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
-import { useIsDark, useThemedStyles } from '@/hooks/use-theme';
+import { useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import {
   BIRTHDAY_ENABLED_SETTING,
   BIRTHDAY_SCOPE_SETTING,
@@ -23,14 +33,23 @@ import {
   selectBirthdaysToday,
 } from '@/lib/birthdays';
 import { desktopRailInset } from '@/lib/desktop-shell';
+import { openDesktopTextComposer, sendDesktopMessage } from '@/lib/desktop-text';
 import { formatRelative } from '@/lib/format';
 import { getThread, isMessagesThreadAvailable } from '@/lib/messages-bridge';
 import { selectReconnectFeed } from '@/lib/rhythm';
+import {
+  getDefaultTextChannelSync,
+  openText,
+  resolveTextChannelWithDefault,
+  whatsappDigits,
+} from '@/lib/text-client';
 import {
   buildTodayStream,
   type StreamConversation,
   type StreamItem,
 } from '@/lib/today-stream/build-stream';
+import { resolveQuickReplySendPath, runQuickReplySend } from '@/lib/today-stream/quick-reply';
+import { isWhatsappAutoSendAvailable, sendWhatsappAuto } from '@/lib/whatsapp-send';
 
 /**
  * Vertical "unified inbox" for Today (Phase 1, READ-ONLY). Sources the stream
@@ -96,6 +115,10 @@ function conversationsFromPeople(people: Person[]): StreamConversation[] {
       photoUri: p.photoUri,
       circle: p.circle,
       fallbackSubtitle: p.channelLabel,
+      // Threaded so the inline quick-reply can resolve the target channel + address a WhatsApp send,
+      // the SAME two fields `person/[id].tsx` passes into `ConversationSection`.
+      phone: p.phone ?? undefined,
+      preferredTextChannel: p.preferredTextChannel,
     });
   }
   return out;
@@ -224,7 +247,12 @@ const NOOP = () => {};
  * One recent-conversation row: avatar, name, last-message snippet, and a compact
  * relative time. On desktop the snippet lazily hydrates from the message bridge;
  * elsewhere (the phone) it degrades to the person's usual-channel subtitle. The
- * whole row is a button that opens the existing person detail + compose path.
+ * row body is a button that opens the existing person detail + compose path; a
+ * trailing "Reply" toggle expands an INLINE quick-reply below the row so the user
+ * can send without leaving the stream. The reply reuses the SAME channel
+ * resolution + send primitives as the desktop compose bar (see the quick-reply
+ * helper), preferring the aggressive WhatsApp auto-send bridge with a prefill
+ * fallback. Read-only stream items (birthday/nudge/caughtUp/end) never render it.
  */
 const ConversationRow = memo(function ConversationRow({
   conversation,
@@ -235,8 +263,18 @@ const ConversationRow = memo(function ConversationRow({
 }) {
   const router = useRouter();
   const displayName = useDisplayName();
+  const c = useColors();
   const [snippet, setSnippet] = useState<string | undefined>(conversation.snippet);
   const [fromMe, setFromMe] = useState<boolean>(conversation.fromMe ?? false);
+
+  // Inline quick-reply state (expand-on-tap). Collapsed by default so the stream keeps its compact,
+  // read-only feel until the user chooses to reply to THIS row.
+  const [replyOpen, setReplyOpen] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [hint, setHint] = useState<string | null>(null);
 
   useEffect(() => {
     // Desktop-only: pull just the latest message to preview. Bounded to this one
@@ -260,33 +298,190 @@ const ConversationRow = memo(function ConversationRow({
     : conversation.fallbackSubtitle;
   const name = displayName(conversation.name);
 
+  // ── Quick-reply target resolution ──
+  // Reuse the desktop compose bar's channel resolution: Messages can address any handle; WhatsApp needs
+  // phone digits. `person/[id].tsx` threads `phone` + `preferredTextChannel`; we do the same here (email
+  // handles aren't carried in the stream shape — see the deferred note in the PR summary).
+  const phone = conversation.phone;
+  const messagesHandle = (phone ?? '').trim();
+  const waDigits = phone ? whatsappDigits(phone) : '';
+  const messagesViable = messagesHandle.length > 0;
+  const whatsappViable = waDigits.length > 0;
+  const resolvedChannel = resolveTextChannelWithDefault(
+    { phone: phone ?? undefined, preferredTextChannel: conversation.preferredTextChannel },
+    getDefaultTextChannelSync(),
+  );
+  const sendPath = resolveQuickReplySendPath({
+    resolvedChannel,
+    messagesViable,
+    whatsappViable,
+    whatsappAutoSendAvailable: isWhatsappAutoSendAvailable(),
+  });
+  const canReply = sendPath !== 'none';
+  const canSend = draft.trim().length > 0 && !sending && canReply;
+
+  const onDraftChange = (text: string) => {
+    setDraft(text);
+    if (note) setNote(null);
+    if (error) setError(null);
+    if (hint) setHint(null);
+  };
+
+  // Send is best-effort and never throws out of the UI: any failure keeps the typed text and surfaces a
+  // quiet caption. Routing + fallbacks live in the pure `runQuickReplySend` orchestrator; here we just
+  // reflect the outcome (clear vs keep the text, log a touchpoint on any launch, offer a grant hint).
+  const handleSend = async () => {
+    const body = draft.trim();
+    if (!body || sending || !canReply) return;
+    setSending(true);
+    setError(null);
+    setNote(null);
+    try {
+      const outcome = await runQuickReplySend(
+        { path: sendPath, handle: messagesHandle, phone: phone ?? '', body },
+        {
+          sendWhatsappAuto,
+          openWhatsAppPrefill: (p, b) => openText('whatsapp', p, b),
+          sendMessage: sendDesktopMessage,
+          openComposer: openDesktopTextComposer,
+        },
+      );
+      switch (outcome.status) {
+        case 'sent':
+          addTouchpoint(conversation.personId, 'text');
+          setDraft('');
+          setNote('Sent ✓');
+          break;
+        case 'whatsapp-prefilled':
+          // The draft is now in WhatsApp's composer (auto-send bridge prefill-only, or the plain deep
+          // link) — clear the inline input and log the launch, mirroring ConversationSection.
+          addTouchpoint(conversation.personId, 'text');
+          setDraft('');
+          setNote('Opened in WhatsApp');
+          if (outcome.needsAccessibilityPermission) {
+            setHint(
+              'Turn on Accessibility for Dunbar in System Settings ▸ Privacy & Security so WhatsApp ' +
+                'sends automatically. Until then it opens with your message ready to send.',
+            );
+          }
+          break;
+        case 'messages-prefilled':
+          // Copy-and-open: KEEP the typed text — the user pastes it into Messages (same as the compose bar).
+          addTouchpoint(conversation.personId, 'text');
+          setNote('Opened Messages — paste to send');
+          if (outcome.needsAutomationPermission) {
+            setHint(
+              'Enable one-tap send in macOS Settings ▸ Privacy & Security ▸ Automation so Dunbar can ' +
+                'send in Messages directly.',
+            );
+          }
+          break;
+        case 'error':
+          setError(outcome.message);
+          break;
+      }
+    } catch {
+      setError("Couldn't send. Try again.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  // Enter-to-send (web), Shift+Enter for a newline. A no-op elsewhere / for other keys — mirrors the
+  // desktop compose bar's key handling.
+  const onKeyPress = (e: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
+    if (Platform.OS !== 'web') return;
+    const native = e.nativeEvent as TextInputKeyPressEventData & { shiftKey?: boolean };
+    if (native.key === 'Enter' && !native.shiftKey) {
+      e.preventDefault?.();
+      void handleSend();
+    }
+  };
+
   return (
-    <Pressable
-      testID={`conversation-row-${conversation.personId}`}
-      onPress={() => router.push(`/person/${conversation.personId}`)}
-      accessibilityRole="button"
-      accessibilityLabel={`Open conversation with ${name}`}
-      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}>
-      <Avatar
-        id={conversation.personId}
-        initials={conversation.initials}
-        photoUri={conversation.photoUri}
-        size={46}
-      />
-      <View style={styles.rowBody}>
-        <View style={styles.rowTop}>
-          <Title style={styles.rowName} numberOfLines={1}>
-            {name}
-          </Title>
-          <Muted style={styles.rowTime}>{formatRelative(conversation.lastMessageAt)}</Muted>
-        </View>
-        {subtitle ? (
-          <Muted style={styles.rowSnippet} numberOfLines={1}>
-            {subtitle}
-          </Muted>
+    <View style={styles.rowWrap}>
+      <View style={styles.rowLine}>
+        <Pressable
+          testID={`conversation-row-${conversation.personId}`}
+          onPress={() => router.push(`/person/${conversation.personId}`)}
+          accessibilityRole="button"
+          accessibilityLabel={`Open conversation with ${name}`}
+          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}>
+          <Avatar
+            id={conversation.personId}
+            initials={conversation.initials}
+            photoUri={conversation.photoUri}
+            size={46}
+          />
+          <View style={styles.rowBody}>
+            <View style={styles.rowTop}>
+              <Title style={styles.rowName} numberOfLines={1}>
+                {name}
+              </Title>
+              <Muted style={styles.rowTime}>{formatRelative(conversation.lastMessageAt)}</Muted>
+            </View>
+            {subtitle ? (
+              <Muted style={styles.rowSnippet} numberOfLines={1}>
+                {subtitle}
+              </Muted>
+            ) : null}
+          </View>
+        </Pressable>
+        {canReply ? (
+          <Pressable
+            testID={`conversation-reply-toggle-${conversation.personId}`}
+            onPress={() => setReplyOpen((open) => !open)}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: replyOpen }}
+            accessibilityLabel={replyOpen ? `Close reply to ${name}` : `Reply to ${name}`}
+            style={({ pressed }) => [styles.replyToggle, pressed && styles.rowPressed]}>
+            <Body style={styles.replyToggleText}>{replyOpen ? 'Close' : 'Reply'}</Body>
+          </Pressable>
         ) : null}
       </View>
-    </Pressable>
+      {replyOpen && canReply ? (
+        <View style={styles.replyBox}>
+          <View style={styles.replyRow}>
+            <TextInput
+              testID={`conversation-reply-input-${conversation.personId}`}
+              style={styles.replyInput}
+              value={draft}
+              onChangeText={onDraftChange}
+              onKeyPress={onKeyPress}
+              placeholder={`Message ${name}…`}
+              placeholderTextColor={c.faint}
+              multiline
+              editable={!sending}
+              accessibilityLabel={`Message to ${name}`}
+            />
+            <Pressable
+              onPress={handleSend}
+              disabled={!canSend}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !canSend }}
+              accessibilityLabel={`Send reply to ${name}`}
+              style={({ pressed }) => [
+                styles.replySendBtn,
+                !canSend && styles.replySendBtnDisabled,
+                pressed && styles.rowPressed,
+              ]}>
+              <Body style={styles.replySendText}>Send</Body>
+            </Pressable>
+          </View>
+          {note ? (
+            <Muted style={styles.replyNote} accessibilityLiveRegion="polite">
+              {note}
+            </Muted>
+          ) : null}
+          {error ? (
+            <Muted style={styles.replyError} accessibilityRole="alert">
+              {error}
+            </Muted>
+          ) : null}
+          {hint ? <Muted style={styles.replyHint}>{hint}</Muted> : null}
+        </View>
+      ) : null}
+    </View>
   );
 });
 
@@ -342,16 +537,93 @@ const makeStyles = (c: Palette) =>
       marginTop: 8,
       fontSize: 13,
     },
+    // Wraps a conversation row + its (optional) expanded inline reply, carrying the divider so it spans
+    // the full width beneath both.
+    rowWrap: {
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: c.border,
+    },
+    // The row's top line: the tappable body (opens detail) + the trailing Reply toggle.
+    rowLine: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
     row: {
+      flex: 1,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 12,
       paddingVertical: 12,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: c.border,
     },
     rowPressed: {
       opacity: 0.6,
+    },
+    // The compact "Reply" affordance at the row's trailing edge; toggles the inline composer below.
+    replyToggle: {
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: Radius.pill,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surface,
+    },
+    replyToggleText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: c.accent,
+    },
+    // The expand-on-tap inline reply composer, shown below the row line when open.
+    replyBox: {
+      paddingBottom: 12,
+      gap: 6,
+    },
+    replyRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-end',
+      gap: 8,
+    },
+    replyInput: {
+      flex: 1,
+      minHeight: 38,
+      maxHeight: 120,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      borderWidth: 1,
+      borderColor: c.border,
+      borderRadius: Radius.md,
+      backgroundColor: c.surface,
+      color: c.ink,
+      fontSize: 14,
+      lineHeight: 19,
+    },
+    replySendBtn: {
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      borderRadius: Radius.md,
+      backgroundColor: c.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    replySendBtnDisabled: {
+      opacity: 0.4,
+    },
+    replySendText: {
+      color: c.white,
+      fontSize: 14,
+      fontWeight: '700',
+    },
+    replyNote: {
+      fontSize: 11.5,
+      color: c.accent,
+    },
+    replyError: {
+      fontSize: 11.5,
+      color: c.accent,
+    },
+    replyHint: {
+      fontSize: 11.5,
+      color: c.faint,
     },
     rowBody: {
       flex: 1,
