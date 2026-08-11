@@ -35,7 +35,7 @@ import {
 import { desktopRailInset } from '@/lib/desktop-shell';
 import { openDesktopTextComposer, sendDesktopMessage } from '@/lib/desktop-text';
 import { formatRelative } from '@/lib/format';
-import { getThread, isMessagesThreadAvailable } from '@/lib/messages-bridge';
+import { getRecentDirections, getThread, isMessagesThreadAvailable } from '@/lib/messages-bridge';
 import { selectReconnectFeed } from '@/lib/rhythm';
 import {
   getDefaultTextChannelSync,
@@ -66,7 +66,15 @@ const BIRTHDAY_CAP = 6;
 /** Only surface conversations touched within this window as "recent". */
 const CONVERSATION_WINDOW_MS = 45 * 24 * 60 * 60 * 1000;
 
+/**
+ * Upper bound on how many recent conversations we probe for last-message direction up front (the
+ * desktop bulk bridge). Bounds the candidate set to the most-recent, in-window conversations so the
+ * "unread" partition never triggers an unbounded scan; matches the desktop bridge's own cap.
+ */
+const DIRECTION_CANDIDATE_CAP = 80;
+
 const EMPTY_IDS: ReadonlySet<string> = new Set();
+const EMPTY_DIRECTIONS: ReadonlyMap<string, boolean> = new Map();
 
 function todayLabel(): string {
   return new Date().toLocaleDateString('en-US', {
@@ -163,14 +171,67 @@ export default function TodayStream() {
 
   const conversations = useMemo(() => conversationsFromPeople(allPeople), [allPeople]);
 
-  // The pure selector owns ALL ordering, interleaving, and dedupe.
+  // The BOUNDED candidate set we probe for last-message direction: the most-recent conversations,
+  // capped. Recency-sorted + capped keeps the bulk direction call bounded (never all threads); the
+  // pure selector still re-applies the 45-day window, so no explicit (impure) clock is needed here.
+  // Keyed by a stable id string so the fetch effect only re-runs when the candidate set changes.
+  const candidateIds = useMemo(
+    () =>
+      [...conversations]
+        .sort((a, b) => b.lastMessageAt - a.lastMessageAt)
+        .slice(0, DIRECTION_CANDIDATE_CAP)
+        .map((conv) => conv.personId),
+    [conversations],
+  );
+  const candidateKey = candidateIds.join(',');
+
+  // Desktop-only: source each candidate's LAST-MESSAGE DIRECTION up front (one bounded bulk call) so
+  // the selector can lead with "unread" (they messaged last) conversations. Off the desktop the
+  // bridge is absent — `getRecentDirections` then resolves unavailable and this stays empty, so every
+  // conversation is "direction unknown" (not unread) and the stream is simply reminders →
+  // conversations, which is correct.
+  const [directionByPerson, setDirectionByPerson] =
+    useState<ReadonlyMap<string, boolean>>(EMPTY_DIRECTIONS);
+  useEffect(() => {
+    let active = true;
+    // Always resolves; an absent bridge / empty candidate set comes back unavailable-or-empty, which
+    // we fold to an empty map (no unread tier). The setState is inside the async resolve, never sync.
+    void getRecentDirections(candidateIds).then((res) => {
+      if (!active) return;
+      if (!res.available || res.directions.length === 0) {
+        setDirectionByPerson((prev) => (prev === EMPTY_DIRECTIONS ? prev : EMPTY_DIRECTIONS));
+        return;
+      }
+      const next = new Map<string, boolean>();
+      for (const dir of res.directions) next.set(dir.personId, dir.isFromMe);
+      setDirectionByPerson(next);
+    });
+    return () => {
+      active = false;
+    };
+    // candidateKey captures the candidate set identity; candidateIds is derived from it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [candidateKey]);
+
+  // Fold the sourced direction onto each conversation as `unread` (last message INBOUND). Unknown
+  // direction leaves `unread` undefined, so the selector files it under the ordinary "rest" tier.
+  const conversationsWithDirection = useMemo(
+    () =>
+      conversations.map((conv) => {
+        const fromMe = directionByPerson.get(conv.personId);
+        return fromMe === undefined ? conv : { ...conv, unread: fromMe === false };
+      }),
+    [conversations, directionByPerson],
+  );
+
+  // The pure selector owns ALL partitioning, ordering, and dedupe.
   const items = useMemo(
     () =>
       buildTodayStream(
-        { conversations, nudges, birthdays: birthdayPeople, reconnect },
+        { conversations: conversationsWithDirection, nudges, birthdays: birthdayPeople, reconnect },
         { conversationWindowMs: CONVERSATION_WINDOW_MS },
       ),
-    [conversations, nudges, birthdayPeople, reconnect],
+    [conversationsWithDirection, nudges, birthdayPeople, reconnect],
   );
 
   const railInset = Platform.OS === 'web' ? desktopRailInset() : 0;

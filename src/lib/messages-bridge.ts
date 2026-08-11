@@ -167,10 +167,35 @@ export type MessagesSearchOptions = {
   beforeMacSeconds?: number;
 };
 
+/** One person's latest-message direction, for the Today unified inbox's "unread" partition. */
+export type RecentDirection = {
+  personId: string;
+  /** ms timestamp of that person's most recent message. */
+  lastMessageAt: number;
+  /** True when the user sent the most recent message; false ⇒ INBOUND ⇒ "unread" (they messaged last). */
+  isFromMe: boolean;
+};
+
+/** The envelope returned by the recent-directions bridge (and the {@link getRecentDirections} wrapper). */
+export type RecentDirectionsResult = {
+  /** False when the batch couldn't be read (no bridge, no Full Disk Access, or a driver error). */
+  available: boolean;
+  /** Latest-message direction for each person that had a readable thread (others are simply absent). */
+  directions: RecentDirection[];
+  /** Set by main when Full Disk Access is missing. */
+  needsFullDiskAccess?: boolean;
+  /** Set when a wrong-ABI better-sqlite3 driver blocked the read. */
+  driverError?: string | null;
+  /** Any other error message. */
+  error?: string;
+};
+
 type MessagesBridge = {
   search: (query: string, opts?: MessagesSearchOptions) => Promise<MessagesSearchResult>;
   /** Optional: older desktop builds may not expose it, so callers must guard before use. */
   getThread?: (params: MessagesThreadParams) => Promise<MessagesThreadResult>;
+  /** Optional: only newer desktop builds expose it, so callers must guard before use. */
+  recentDirections?: (params: { personIds: string[] }) => Promise<RecentDirectionsResult>;
 };
 
 /** The desktop-only global the preload installs. Absent on native and in a plain browser export. */
@@ -257,6 +282,42 @@ export async function getThread(params: MessagesThreadParams): Promise<MessagesT
       hasMore: false,
       whatsappAvailable: false,
       focusId: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/** True when the desktop recent-directions bridge is present (newer desktop web build only). */
+export function isRecentDirectionsAvailable(): boolean {
+  const bridge = getMessagesBridge();
+  return !!bridge && typeof bridge.recentDirections === 'function';
+}
+
+const EMPTY_DIRECTIONS: RecentDirectionsResult = { available: false, directions: [] };
+
+/**
+ * Fetch the latest-message DIRECTION for a BOUNDED set of people, so the Today unified inbox can lead
+ * with "unread" (they messaged last) conversations. Always resolves: returns an unavailable envelope
+ * (with `directions: []`) when there is no bridge, the build is too old to expose it, or `personIds`
+ * is empty — so callers never guard the platform and just treat an absent entry as "direction
+ * unknown" (not unread). Normalizes a missing `directions` array to `[]`. Any bridge rejection is
+ * caught and surfaced as `{ available: false, error }`.
+ */
+export async function getRecentDirections(personIds: string[]): Promise<RecentDirectionsResult> {
+  const ids = Array.isArray(personIds) ? personIds.filter((id) => typeof id === 'string' && id) : [];
+  if (ids.length === 0) return { available: true, directions: [] };
+
+  const bridge = getMessagesBridge();
+  if (!bridge || typeof bridge.recentDirections !== 'function') return EMPTY_DIRECTIONS;
+
+  try {
+    const result = await bridge.recentDirections({ personIds: ids });
+    if (!result || typeof result !== 'object') return EMPTY_DIRECTIONS;
+    return { ...result, directions: Array.isArray(result.directions) ? result.directions : [] };
+  } catch (err) {
+    return {
+      available: false,
+      directions: [],
       error: err instanceof Error ? err.message : String(err),
     };
   }

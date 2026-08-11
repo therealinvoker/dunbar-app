@@ -90,9 +90,18 @@ let mockThreadResult: {
   available: boolean;
   items: { text: string; isFromMe: boolean }[];
 } = { available: false, items: [] };
+// Bulk last-message DIRECTION bridge (the "unread" source): OFF by default (phone / no bridge), so
+// every conversation is "direction unknown" ⇒ rest. A test flips these to exercise the unread tier.
+let mockDirectionsAvailable = false;
+let mockDirectionsResult: {
+  available: boolean;
+  directions: { personId: string; lastMessageAt: number; isFromMe: boolean }[];
+} = { available: false, directions: [] };
 jest.mock('@/lib/messages-bridge', () => ({
   isMessagesThreadAvailable: () => mockThreadAvailable,
   getThread: () => Promise.resolve(mockThreadResult),
+  isRecentDirectionsAvailable: () => mockDirectionsAvailable,
+  getRecentDirections: () => Promise.resolve(mockDirectionsResult),
 }));
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -264,6 +273,8 @@ describe('TodayStream', () => {
     mockSettings = {};
     mockThreadAvailable = false;
     mockThreadResult = { available: false, items: [] };
+    mockDirectionsAvailable = false;
+    mockDirectionsResult = { available: false, directions: [] };
     mockAddTouchpoint.mockClear();
     mockSendDesktopMessage.mockClear().mockResolvedValue({ ok: true });
     mockOpenDesktopTextComposer.mockClear().mockResolvedValue(true);
@@ -317,6 +328,73 @@ describe('TodayStream', () => {
     expect(bdayIndex).toBe(0);
     expect(bdayIndex).toBeLessThan(convIndex);
     expect(convIndex).toBeLessThan(caughtUpIndex);
+  });
+
+  it('should lead with an unread conversation above the reminders block and read conversations', async () => {
+    // Desktop bulk-direction bridge on: Amy messaged last (inbound ⇒ unread), Bob was replied to
+    // (outbound ⇒ read). A birthday sits in the reminders block between them.
+    const now = new Date();
+    mockDirectionsAvailable = true;
+    mockPeople = [
+      makePerson('amy', 'Amy Adams', { lastContactAt: Date.now() - 1 * DAY_MS }),
+      makePerson('bob', 'Bob Barker', { lastContactAt: Date.now() - 2 * DAY_MS }),
+      makePerson('bday', 'Birthday Friend', {
+        lastContactAt: Date.now() - 3 * DAY_MS,
+        birthday: { month: now.getMonth() + 1, day: now.getDate(), year: null },
+      }),
+    ];
+    mockDirectionsResult = {
+      available: true,
+      directions: [
+        { personId: 'amy', lastMessageAt: Date.now() - 1 * DAY_MS, isFromMe: false },
+        { personId: 'bob', lastMessageAt: Date.now() - 2 * DAY_MS, isFromMe: true },
+      ],
+    };
+
+    let tree!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = TestRenderer.create(
+        <SafeAreaProvider initialMetrics={metrics}>
+          <TodayStream />
+        </SafeAreaProvider>,
+      );
+    });
+    const markers = collectMarkers(tree);
+    const amyIndex = markers.findIndex((m) => m.type === 'conversation' && m.id === 'amy');
+    const bdayIndex = markers.findIndex((m) => m.type === 'card' && m.id === 'bday');
+    const bobIndex = markers.findIndex((m) => m.type === 'conversation' && m.id === 'bob');
+
+    // Unread (Amy) leads, then the birthday reminder, then the read conversation (Bob).
+    expect(amyIndex).toBeLessThan(bdayIndex);
+    expect(bdayIndex).toBeLessThan(bobIndex);
+  });
+
+  it('should treat conversations as read (rest, below reminders) when the direction bridge is absent', async () => {
+    // No bulk-direction bridge (phone / plain browser): Amy's inbound message is unknowable, so she
+    // is NOT promoted to the unread tier and stays below the birthday reminder.
+    const now = new Date();
+    mockDirectionsAvailable = false;
+    mockPeople = [
+      makePerson('amy', 'Amy Adams', { lastContactAt: Date.now() - 1 * DAY_MS }),
+      makePerson('bday', 'Birthday Friend', {
+        lastContactAt: Date.now() - 3 * DAY_MS,
+        birthday: { month: now.getMonth() + 1, day: now.getDate(), year: null },
+      }),
+    ];
+
+    let tree!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = TestRenderer.create(
+        <SafeAreaProvider initialMetrics={metrics}>
+          <TodayStream />
+        </SafeAreaProvider>,
+      );
+    });
+    const markers = collectMarkers(tree);
+    const bdayIndex = markers.findIndex((m) => m.type === 'card' && m.id === 'bday');
+    const amyIndex = markers.findIndex((m) => m.type === 'conversation' && m.id === 'amy');
+
+    expect(bdayIndex).toBeLessThan(amyIndex);
   });
 
   it('should render a nudge person as a card, not also as a conversation row (dedupe)', () => {

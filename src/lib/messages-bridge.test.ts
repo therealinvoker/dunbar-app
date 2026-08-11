@@ -3,15 +3,20 @@ import { Platform } from 'react-native';
 
 import {
   getMessagesBridge,
+  getRecentDirections,
   isMessagesSearchAvailable,
+  isRecentDirectionsAvailable,
   searchMessages,
   splitSnippet,
   splitSnippetTerms,
   tokenizeQuery,
   type MessagesSearchResult,
+  type RecentDirectionsResult,
 } from './messages-bridge';
 
-type BridgeGlobal = { __dunbarMessages?: { search: jest.Mock } };
+type BridgeGlobal = {
+  __dunbarMessages?: { search: jest.Mock; recentDirections?: jest.Mock };
+};
 
 const g = globalThis as BridgeGlobal;
 
@@ -211,6 +216,90 @@ describe('searchMessages', () => {
     };
 
     const result = await searchMessages('coffee');
+
+    expect(result.available).toBe(false);
+    expect(result.error).toBe('ipc blew up');
+  });
+});
+
+describe('isRecentDirectionsAvailable / getRecentDirections', () => {
+  const originalOS = Platform.OS;
+
+  afterEach(() => {
+    Platform.OS = originalOS;
+    delete g.__dunbarMessages;
+  });
+
+  it('should report unavailable when the bridge lacks recentDirections (older build)', () => {
+    Platform.OS = 'web';
+    g.__dunbarMessages = { search: jest.fn() };
+
+    expect(isRecentDirectionsAvailable()).toBe(false);
+  });
+
+  it('should report available when the bridge exposes recentDirections', () => {
+    Platform.OS = 'web';
+    g.__dunbarMessages = { search: jest.fn(), recentDirections: jest.fn() };
+
+    expect(isRecentDirectionsAvailable()).toBe(true);
+  });
+
+  it('should short-circuit an empty id list to an available, empty result (no bridge call)', async () => {
+    Platform.OS = 'web';
+    const recentDirections = jest.fn();
+    g.__dunbarMessages = { search: jest.fn(), recentDirections };
+
+    const result = await getRecentDirections([]);
+
+    expect(result).toEqual({ available: true, directions: [] });
+    expect(recentDirections).not.toHaveBeenCalled();
+  });
+
+  it('should return an unavailable envelope when the bridge is too old to expose it', async () => {
+    Platform.OS = 'web';
+    g.__dunbarMessages = { search: jest.fn() };
+
+    const result = await getRecentDirections(['p1']);
+
+    expect(result.available).toBe(false);
+    expect(result.directions).toEqual([]);
+  });
+
+  it('should forward filtered ids and normalize a missing directions array', async () => {
+    Platform.OS = 'web';
+    const recentDirections = jest.fn(async () => ({ available: true }) as RecentDirectionsResult);
+    g.__dunbarMessages = { search: jest.fn(), recentDirections };
+
+    const result = await getRecentDirections(['p1', '', 'p2']);
+
+    expect(recentDirections).toHaveBeenCalledWith({ personIds: ['p1', 'p2'] });
+    expect(result.directions).toEqual([]);
+  });
+
+  it('should pass the directions payload straight back through', async () => {
+    Platform.OS = 'web';
+    const directions = [{ personId: 'p1', lastMessageAt: 1000, isFromMe: false }];
+    g.__dunbarMessages = {
+      search: jest.fn(),
+      recentDirections: jest.fn(async () => ({ available: true, directions }) as RecentDirectionsResult),
+    };
+
+    const result = await getRecentDirections(['p1']);
+
+    expect(result.available).toBe(true);
+    expect(result.directions).toEqual(directions);
+  });
+
+  it('should surface a bridge rejection as an unavailable envelope with the error', async () => {
+    Platform.OS = 'web';
+    g.__dunbarMessages = {
+      search: jest.fn(),
+      recentDirections: jest.fn(async () => {
+        throw new Error('ipc blew up');
+      }),
+    };
+
+    const result = await getRecentDirections(['p1']);
 
     expect(result.available).toBe(false);
     expect(result.error).toBe('ipc blew up');
