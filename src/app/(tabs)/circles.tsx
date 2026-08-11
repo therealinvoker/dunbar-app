@@ -5,6 +5,7 @@ import {
   ActivityIndicator,
   FlatList,
   type FlatListProps,
+  InteractionManager,
   Keyboard,
   type ListRenderItemInfo,
   Platform,
@@ -1042,8 +1043,20 @@ export default function Circles() {
       next.add(id);
       return next;
     });
-    void setCircleQuiet(move.id, move.from);
-    bumpVersionSoon();
+    // Defer the revert write off the interaction frame, mirroring the circle-picker fix (c4432a8).
+    // `setCircleQuiet` runs its SQLite write inline in this tap's tick (and on iOS the native
+    // change hook fires synchronously during that write), and `bumpVersionSoon` then reloads the
+    // whole people list (`usePeople`) + re-buckets the board on the JS thread. Run inline, that
+    // work queues behind (and stalls) the paint of the "Undoing…" loader and starves the strip's
+    // return-to-card swap. Running it after interactions lets the loader paint first; the coalesced
+    // reload then lands and swaps the strip back to the real card. Order is preserved (FIFO, so a
+    // burst of undos stays last-write-wins), the write is never cancelled (the revert persists even
+    // if the user navigates away), and it still completes well within `UNDO_SPINNER_MS` so the
+    // person is back in their circle before the strip is removed below.
+    InteractionManager.runAfterInteractions(() => {
+      void setCircleQuiet(move.id, move.from);
+      bumpVersionSoon();
+    });
     timers.set(
       id,
       setTimeout(() => {

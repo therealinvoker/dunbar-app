@@ -1,6 +1,6 @@
 /// <reference types="jest" />
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { FlatList, Platform, StyleSheet } from 'react-native';
+import { FlatList, InteractionManager, Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -1215,6 +1215,82 @@ describe('Case B — dropping a friend onto a shared circle', () => {
 
     expect(setCircleMock).toHaveBeenCalledWith('p2', 'close');
 
+    act(() => tree.unmount());
+  });
+});
+
+// The inline confirm strip's "Undo move to <circle>" control (the tap target the
+// user hits to reverse a just-committed swipe move).
+const pendingUndoButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
+  tree.root.findAll(
+    (n) =>
+      typeof n.props.accessibilityLabel === 'string' &&
+      n.props.accessibilityLabel.startsWith('Undo move to') &&
+      typeof n.props.onPress === 'function',
+  )[0];
+
+// The "Undoing…" loader the strip swaps to the instant Undo is tapped.
+const undoingStrips = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll((n) => n.props.accessibilityLabel === 'Undoing move');
+
+// The reported bug: swiping a contact between circles and then tapping Undo lagged
+// twice — the strip took time to read "Undoing…" and the card took time to return.
+// The undo write (`setCircleQuiet` + the coalesced `bumpVersionSoon` reload of the
+// whole people list) ran inline in the tap frame, stalling both. The fix defers that
+// write off the interaction frame (mirroring the circle-picker fix c4432a8) so the
+// loader paints — and the strip stays live — immediately, and the reload lands after.
+describe('Circles swipe move ▸ Undo defers the revert write off the tap frame', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+    (setCircleQuiet as jest.Mock).mockClear();
+  });
+
+  it('should show "Undoing…" and DEFER the revert write when Undo is tapped, then write once interactions drain', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+    expect(inner).toBeDefined();
+
+    // Commit a swipe move inner → close. The move registers the optimistic Undo
+    // strip (the move's own write is not what's under test here).
+    act(() => {
+      inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
+    });
+
+    const undo = pendingUndoButton(tree);
+    expect(undo).toBeDefined();
+
+    // From here, only the UNDO path's write should be observed — clear the move's.
+    (setCircleQuiet as jest.Mock).mockClear();
+
+    // Capture the deferred task instead of running it, so we can prove the write is deferred.
+    const deferred: (() => void)[] = [];
+    const spy = jest
+      .spyOn(InteractionManager, 'runAfterInteractions')
+      .mockImplementation((task) => {
+        if (typeof task === 'function') deferred.push(task as () => void);
+        return { then: () => undefined, done: () => undefined, cancel: () => undefined } as never;
+      });
+
+    act(() => {
+      undo!.props.onPress();
+    });
+
+    // The strip flips to "Undoing…" straight away, and the revert write has NOT run
+    // yet — it's queued behind interactions, not blocking the loader's paint.
+    expect(undoingStrips(tree).length).toBeGreaterThan(0);
+    expect(setCircleQuiet as jest.Mock).not.toHaveBeenCalled();
+
+    // Once interactions drain, the deferred revert write lands (back to the source circle).
+    act(() => {
+      deferred.forEach((t) => t());
+    });
+    expect(setCircleQuiet as jest.Mock).toHaveBeenCalledTimes(1);
+    expect((setCircleQuiet as jest.Mock).mock.calls[0]).toEqual(['p1', 'inner']);
+
+    spy.mockRestore();
     act(() => tree.unmount());
   });
 });
