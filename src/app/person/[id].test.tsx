@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { AccessibilityInfo, Modal, Platform, StyleSheet } from 'react-native';
+import { AccessibilityInfo, InteractionManager, Modal, Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -439,18 +439,36 @@ describe('PersonDetail circle picker', () => {
     act(() => {
       circleRow(tree).props.onPress();
     });
+
+    // The write is deferred off the interaction frame so the picker close + the
+    // optimistic pill paint first. Capture the deferred task instead of running
+    // it, so we can prove the badge updates and the picker closes before any
+    // store round-trip — then drain it to confirm the write still lands.
+    const deferred: (() => void)[] = [];
+    const spy = jest
+      .spyOn(InteractionManager, 'runAfterInteractions')
+      .mockImplementation((task) => {
+        if (typeof task === 'function') deferred.push(task as () => void);
+        return { then: () => undefined, done: () => undefined, cancel: () => undefined } as never;
+      });
+
     act(() => {
       tree.root.findByType(CirclePicker).props.onSelect('close');
     });
 
-    expect(mockSetCircle).toHaveBeenCalledWith('p1', 'close');
-    // The badge reflects the optimistic pick immediately, before any store
-    // round-trip, and the picker closes.
-    const badge = circleRow(tree);
-    const picker = tree.root.findByType(CirclePicker);
+    // The badge reflects the optimistic pick immediately and the picker closes,
+    // before the deferred write has run.
+    expect(mockSetCircle).not.toHaveBeenCalled();
+    expect(circleRow(tree).props.accessibilityLabel).toBe('Circle: Close. Tap to change.');
+    expect(tree.root.findByType(CirclePicker).props.visible).toBe(false);
 
-    expect(badge.props.accessibilityLabel).toBe('Circle: Close. Tap to change.');
-    expect(picker.props.visible).toBe(false);
+    // Once interactions drain, the deferred write lands.
+    act(() => {
+      deferred.forEach((t) => t());
+    });
+    expect(mockSetCircle).toHaveBeenCalledWith('p1', 'close');
+
+    spy.mockRestore();
   });
 
   it('should be a no-op when the already-current circle is picked', () => {
