@@ -12,7 +12,7 @@ import { BIRTHDAY_ENABLED_SETTING, BIRTHDAY_SCOPE_SETTING } from '@/lib/birthday
 import type { Person } from '@/data/types';
 import { setThemePref } from '@/hooks/use-theme';
 
-import Today from './today';
+import Today from './ClassicToday';
 
 // The theme + repository reach through to the SQLite-backed db, which has no
 // native binding under Jest. Stub it to the no-db path (built-in circles/theme).
