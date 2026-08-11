@@ -65,28 +65,14 @@ describe('buildTodayStream', () => {
     expect(kindsOf(stream)).toEqual(['caughtUp', 'end']);
   });
 
-  it('should lead with UNREAD conversations (they messaged last), newest first', () => {
-    const conversations = [
-      makeConversation('read-new', NOW - 1 * DAY_MS, { unread: false }),
-      makeConversation('unread-old', NOW - 5 * DAY_MS, { unread: true }),
-      makeConversation('unread-new', NOW - 2 * DAY_MS, { unread: true }),
-    ];
-
-    const stream = buildTodayStream({ ...EMPTY, conversations }, { now: NOW });
-    const conversationIds = stream.filter((item) => item.kind === 'conversation').map(idOf);
-
-    // Unread lead (newest first), then the read row — even though the read one is the most recent.
-    expect(conversationIds).toEqual(['unread-new', 'unread-old', 'read-new']);
-  });
-
-  it('should place the reminders block (birthdays then nudges) below unread and above the rest', () => {
+  it('should pin the reminders block (birthdays then nudges) to the TOP, above all conversations', () => {
     const input = {
       ...EMPTY,
       birthdays: [makePerson('bday')],
       nudges: [makePerson('nudge')],
       conversations: [
-        makeConversation('unread', NOW - 1 * DAY_MS, { unread: true }),
-        makeConversation('rest', NOW - 2 * DAY_MS, { unread: false }),
+        makeConversation('conv-new', NOW - 1 * DAY_MS),
+        makeConversation('conv-old', NOW - 2 * DAY_MS),
       ],
     };
 
@@ -98,11 +84,11 @@ describe('buildTodayStream', () => {
       )
       .map(idOf);
 
-    // unread conversation → birthday → nudge → rest conversation.
-    expect(order).toEqual(['unread', 'bday', 'nudge', 'rest']);
+    // birthday → nudge → conversations (newest first) — reminders always lead.
+    expect(order).toEqual(['bday', 'nudge', 'conv-new', 'conv-old']);
   });
 
-  it('should order the rest of the conversations newest-first', () => {
+  it('should order the conversations as a single tier, newest-first', () => {
     const conversations = [
       makeConversation('old', NOW - 5 * DAY_MS),
       makeConversation('newest', NOW - 1 * DAY_MS),
@@ -115,13 +101,12 @@ describe('buildTodayStream', () => {
     expect(conversationIds).toEqual(['newest', 'mid', 'old']);
   });
 
-  it('should treat unknown-direction conversations as NOT unread (rest tier)', () => {
+  it('should place all conversations below the reminders block', () => {
     const input = {
       ...EMPTY,
-      // `unknown` has no `unread` field (phone / no bridge); `unread` is genuinely inbound.
       conversations: [
-        makeConversation('unknown', NOW - 1 * DAY_MS),
-        makeConversation('unread', NOW - 3 * DAY_MS, { unread: true }),
+        makeConversation('newest', NOW - 1 * DAY_MS),
+        makeConversation('older', NOW - 3 * DAY_MS),
       ],
       birthdays: [makePerson('bday')],
     };
@@ -131,8 +116,8 @@ describe('buildTodayStream', () => {
       .filter((item) => item.kind === 'conversation' || item.kind === 'birthday')
       .map(idOf);
 
-    // The unread one leads; the unknown one falls below the reminders block into the rest tier.
-    expect(order).toEqual(['unread', 'bday', 'unknown']);
+    // The birthday reminder leads; both conversations follow, newest first.
+    expect(order).toEqual(['bday', 'newest', 'older']);
   });
 
   it('should break equal-timestamp conversation ties by id for a stable order', () => {
@@ -166,8 +151,8 @@ describe('buildTodayStream', () => {
     const input = {
       ...EMPTY,
       nudges: [makePerson('dual')],
-      // Even if the conversation would be unread, the due nudge wins.
-      conversations: [makeConversation('dual', NOW - 1 * DAY_MS, { unread: true })],
+      // The due nudge wins over the conversation row for the same person.
+      conversations: [makeConversation('dual', NOW - 1 * DAY_MS)],
     };
 
     const stream = buildTodayStream(input, { now: NOW });
@@ -245,33 +230,20 @@ describe('buildTodayStream', () => {
     expect(conversationIds).toEqual(['recent']);
   });
 
-  it('should cap conversation rows across unread + rest combined, unread first', () => {
+  it('should cap the conversation tier at maxConversations, keeping the newest', () => {
     const conversations = [
-      makeConversation('unread-a', NOW - 1 * DAY_MS, { unread: true }),
-      makeConversation('unread-b', NOW - 2 * DAY_MS, { unread: true }),
-      makeConversation('unread-c', NOW - 3 * DAY_MS, { unread: true }),
-      makeConversation('rest-a', NOW - 4 * DAY_MS, { unread: false }),
-      makeConversation('rest-b', NOW - 5 * DAY_MS, { unread: false }),
+      makeConversation('a', NOW - 1 * DAY_MS),
+      makeConversation('b', NOW - 2 * DAY_MS),
+      makeConversation('c', NOW - 3 * DAY_MS),
+      makeConversation('d', NOW - 4 * DAY_MS),
+      makeConversation('e', NOW - 5 * DAY_MS),
     ];
 
-    const stream = buildTodayStream({ ...EMPTY, conversations }, { now: NOW, maxConversations: 4 });
+    const stream = buildTodayStream({ ...EMPTY, conversations }, { now: NOW, maxConversations: 3 });
     const conversationIds = stream.filter((item) => item.kind === 'conversation').map(idOf);
 
-    // 3 unread take priority; the single leftover budget slot goes to the newest rest row.
-    expect(conversationIds).toEqual(['unread-a', 'unread-b', 'unread-c', 'rest-a']);
-  });
-
-  it('should show only unread rows when unread alone exceeds the conversation cap', () => {
-    const conversations = [
-      makeConversation('u0', NOW - 1 * DAY_MS, { unread: true }),
-      makeConversation('u1', NOW - 2 * DAY_MS, { unread: true }),
-      makeConversation('rest', NOW - 3 * DAY_MS, { unread: false }),
-    ];
-
-    const stream = buildTodayStream({ ...EMPTY, conversations }, { now: NOW, maxConversations: 2 });
-    const conversationIds = stream.filter((item) => item.kind === 'conversation').map(idOf);
-
-    expect(conversationIds).toEqual(['u0', 'u1']);
+    // The three newest conversations survive the cap; the older two are trimmed.
+    expect(conversationIds).toEqual(['a', 'b', 'c']);
   });
 
   it('should dedupe repeated conversation entries for the same person, keeping the most recent', () => {

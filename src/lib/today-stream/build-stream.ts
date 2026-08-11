@@ -10,10 +10,10 @@ import type { TextChannel } from '@/lib/text-client';
  * so the contract is unit-testable in isolation and the component
  * (`TodayStream`) is left to source the inputs and render the result.
  *
- * The order the selector produces is: UNREAD conversations (they messaged last) →
- * a TODAY REMINDERS block (birthdays then due nudges) → the REST of the
- * conversations → the caught-up marker → the reconnect feed → the end marker.
- * See {@link buildTodayStream} for the full contract and dedupe precedence.
+ * The order the selector produces is: a TODAY REMINDERS block pinned to the TOP
+ * (birthdays then due nudges) → all recent conversations (newest first, a single
+ * tier) → the caught-up marker → the reconnect feed → the end marker. See
+ * {@link buildTodayStream} for the full contract and dedupe precedence.
  */
 
 /**
@@ -34,17 +34,6 @@ export type StreamConversation = {
   snippet?: string;
   /** True when the most recent message was sent by the user (for a "You: …" prefix). */
   fromMe?: boolean;
-  /**
-   * True when this conversation is "unread" — a LIGHTWEIGHT proxy meaning the most
-   * recent message was INBOUND (they messaged last and the user hasn't replied
-   * yet). This is NOT a Messages/WhatsApp read receipt; it is derived from
-   * last-message direction (`isFromMe === false`). Sourced up front (desktop bulk
-   * bridge) so the stream can partition unread conversations to the TOP. Absent /
-   * undefined means the direction is UNKNOWN (phone, plain-browser export, or no
-   * bridge) — the selector then treats the conversation as NOT unread, so it falls
-   * into the ordinary "rest" section. Never used for anything but partitioning.
-   */
-  unread?: boolean;
   /**
    * Display-only subtitle to show when no `snippet` is known — e.g. on the phone,
    * where conversation bodies aren't available (see the module header). Purely
@@ -100,10 +89,8 @@ export type BuildTodayStreamOptions = {
    */
   conversationWindowMs?: number;
   /**
-   * Max conversation rows to surface, applied as ONE cap ACROSS the unread + rest
-   * tiers combined (unread first). Default 24. So if there are more unread than the
-   * cap, only unread rows show; otherwise the leftover budget fills with the most
-   * recent "rest" rows.
+   * Max conversation rows to surface, newest first. Default 24. The most-recent
+   * conversations fill the budget; older ones are trimmed.
    */
   maxConversations?: number;
   /** Max reconnect cards to surface after the caught-up marker. Default 12. */
@@ -120,29 +107,24 @@ const DEFAULTS = {
  * feed into a single ordered `StreamItem[]` for the vertical inbox.
  *
  * Order:
- *  1. UNREAD conversations — the ones whose most recent message was INBOUND (they
- *     messaged last; see {@link StreamConversation.unread}), newest first. These
- *     lead the inbox so the user sees what needs a reply first.
- *  2. TODAY REMINDERS — a single contiguous block of BIRTHDAYS (first) then
- *     due NUDGES, sitting below the unread run and above the rest of the
- *     conversations. (Birthdays are no longer pinned to the very top.)
- *  3. REST conversations — everything else (read, or the user replied last, or the
- *     direction is unknown), newest first.
- *  4. CAUGHT-UP — the merged "all caught up + ✦ Assistant" section, always present
+ *  1. TODAY REMINDERS — a single contiguous block pinned to the TOP of the inbox:
+ *     BIRTHDAYS (first) then due NUDGES. These lead so today's date-critical and
+ *     actionable reach-outs are always the first thing the user sees.
+ *  2. CONVERSATIONS — all recent conversations in one tier, newest first (capped
+ *     by `maxConversations`). There is no unread/read split.
+ *  3. CAUGHT-UP — the merged "all caught up + ✦ Assistant" section, always present
  *     as today's marker between the live body and the reconnect feed.
- *  5. RECONNECT — reconnect-feed people (capped) as reach-out cards.
- *  6. END — the terminal card, but only once the whole reconnect feed fits within
+ *  4. RECONNECT — reconnect-feed people (capped) as reach-out rows.
+ *  5. END — the terminal card, but only once the whole reconnect feed fits within
  *     the cap (nothing more to page to).
  *
  * DEDUPE — a person is rendered AT MOST ONCE, by precedence
- * `birthday > nudge > unread-conversation > rest-conversation > reconnect`: a
- * birthday-today person leads the reminders block as a birthday card (never also a
- * nudge/conversation/reconnect); a due nudge wins over any conversation row (the
- * actionable reach-out is more valuable, and a genuinely-due person isn't a
- * "recent" conversation anyway), so it stays in the reminders block rather than
- * appearing as an unread/rest row; an unread conversation outranks a rest one for
- * the shared conversation cap; and anyone shown as a conversation is dropped from
- * the reconnect feed.
+ * `birthday > nudge > conversation > reconnect`: a birthday-today person leads the
+ * reminders block as a birthday card (never also a nudge/conversation/reconnect);
+ * a due nudge wins over any conversation row (the actionable reach-out is more
+ * valuable, and a genuinely-due person isn't a "recent" conversation anyway), so
+ * it stays in the reminders block rather than appearing as a conversation; and
+ * anyone shown as a conversation is dropped from the reconnect feed.
  */
 export function buildTodayStream(
   input: BuildTodayStreamInput,
@@ -156,23 +138,20 @@ export function buildTodayStream(
   // Every person id already placed, so lower-precedence tiers skip duplicates.
   const claimed = new Set<string>();
 
-  // Birthdays are highest precedence: claim them FIRST so a birthday-today person
-  // never also appears as a nudge or a conversation row. They EMIT in the reminders
-  // block (step 2), not at the very top — unread conversations now lead.
-  const birthdays: Person[] = [];
+  // 1. Today reminders block, pinned to the TOP. Birthdays are highest precedence:
+  // claim them FIRST so a birthday-today person never also appears as a nudge or a
+  // conversation row.
   for (const person of input.birthdays) {
     if (claimed.has(person.id)) continue;
     claimed.add(person.id);
-    birthdays.push(person);
+    items.push({ kind: 'birthday', key: `birthday-${person.id}`, person });
   }
-
-  // Nudges outrank conversations, so claim them BEFORE building the conversation
-  // run (a due nudge for someone shouldn't also appear as a conversation row).
-  const nudges: Person[] = [];
+  // Nudges follow the birthdays (still above conversations): a due nudge outranks
+  // any conversation row, so claim it here so the same person can't reappear below.
   for (const person of input.nudges) {
     if (claimed.has(person.id)) continue;
     claimed.add(person.id);
-    nudges.push(person);
+    items.push({ kind: 'nudge', key: `nudge-${person.id}`, person });
   }
 
   // Conversations: drop already-claimed people, apply the optional recency window,
@@ -192,50 +171,24 @@ export function buildTodayStream(
     }
   }
 
-  // Partition into UNREAD (last message inbound) and REST, each newest-first.
-  // Unknown direction (`unread` undefined) counts as NOT unread → rest.
-  const unread: StreamConversation[] = [];
-  const rest: StreamConversation[] = [];
-  for (const conv of byPerson.values()) (conv.unread ? unread : rest).push(conv);
-  unread.sort(byRecency);
-  rest.sort(byRecency);
-
-  // ONE cap across both tiers, unread first: fill the budget with unread rows, then
-  // any leftover budget with the most-recent rest rows.
-  const unreadShown = unread.slice(0, maxConversations);
-  const restShown = rest.slice(0, Math.max(0, maxConversations - unreadShown.length));
-  for (const conv of unreadShown) claimed.add(conv.personId);
-  for (const conv of restShown) claimed.add(conv.personId);
-
-  // 1. Unread conversations lead.
-  for (const conv of unreadShown) {
+  // 2. A single conversation tier, newest first, capped by `maxConversations`.
+  const conversations = [...byPerson.values()].sort(byRecency).slice(0, maxConversations);
+  for (const conv of conversations) {
+    claimed.add(conv.personId);
     items.push({ kind: 'conversation', key: `conversation-${conv.personId}`, conversation: conv });
   }
 
-  // 2. Today reminders block: birthdays first, then due nudges (contiguous).
-  for (const person of birthdays) {
-    items.push({ kind: 'birthday', key: `birthday-${person.id}`, person });
-  }
-  for (const person of nudges) {
-    items.push({ kind: 'nudge', key: `nudge-${person.id}`, person });
-  }
-
-  // 3. The rest of the conversations.
-  for (const conv of restShown) {
-    items.push({ kind: 'conversation', key: `conversation-${conv.personId}`, conversation: conv });
-  }
-
-  // 4. Caught-up / ✦ Assistant marker — always present as today's divider.
+  // 3. Caught-up / ✦ Assistant marker — always present as today's divider.
   items.push({ kind: 'caughtUp', key: 'caught-up' });
 
-  // 5. Reconnect feed (capped) as reach-out cards, minus anyone already shown.
+  // 4. Reconnect feed (capped) as reach-out rows, minus anyone already shown.
   const reconnect = input.reconnect.filter((person) => !claimed.has(person.id));
   for (const person of reconnect.slice(0, maxReconnect)) {
     claimed.add(person.id);
     items.push({ kind: 'nudge', key: `nudge-${person.id}`, person, reconnect: true });
   }
 
-  // 6. End marker only when the whole reconnect feed fit within the cap — i.e.
+  // 5. End marker only when the whole reconnect feed fit within the cap — i.e.
   // there is genuinely nothing more to reveal.
   if (reconnect.length <= maxReconnect) {
     items.push({ kind: 'end', key: 'all-done' });

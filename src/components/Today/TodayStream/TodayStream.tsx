@@ -16,13 +16,13 @@ import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
-import { TodayConnectCard } from '@/components/TodayConnectCard';
 import { lightCardLift, type Palette, Radius, Spacing } from '@/constants/theme';
 import { addTouchpoint } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
 import { usePeople, useSetting, useTodayData } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
+import { useReachOut } from '@/hooks/use-reach-out';
 import { useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import {
   BIRTHDAY_ENABLED_SETTING,
@@ -35,8 +35,8 @@ import {
 import { desktopRailInset } from '@/lib/desktop-shell';
 import { openDesktopTextComposer, sendDesktopMessage } from '@/lib/desktop-text';
 import { formatRelative } from '@/lib/format';
-import { getRecentDirections, getThread, isMessagesThreadAvailable } from '@/lib/messages-bridge';
-import { selectReconnectFeed } from '@/lib/rhythm';
+import { getThread, isMessagesThreadAvailable } from '@/lib/messages-bridge';
+import { deriveNote, selectReconnectFeed } from '@/lib/rhythm';
 import {
   getDefaultTextChannelSync,
   openText,
@@ -53,12 +53,15 @@ import { isWhatsappAutoSendAvailable, sendWhatsappAuto } from '@/lib/whatsapp-se
 
 /**
  * Vertical "unified inbox" for Today (Phase 1, READ-ONLY). Sources the stream
- * inputs — recent conversations, today's nudges, in-scope birthdays, and the
- * reconnect feed — hands them to the pure {@link buildTodayStream} selector for
+ * inputs — today's nudges, in-scope birthdays, the reconnect feed, and recent
+ * conversations — hands them to the pure {@link buildTodayStream} selector for
  * ALL ordering/dedupe, and renders the resulting `StreamItem[]` as a scrolling
- * `FlatList`. Tapping a row opens the existing person/detail + compose path; no
- * new send logic lives here (a birthday/nudge card's Text/Call/Email still flow
- * through the shared reach-out launcher, exactly as on the classic deck).
+ * `FlatList`. Today's reminders (birthdays + nudges) are pinned to the TOP and,
+ * like the reconnect rows, render at the SAME compact footprint as a conversation
+ * row so the whole stream reads as one uniform inbox. Tapping any row opens the
+ * existing person detail; a reminder row's trailing "Text" affordance reaches out
+ * through the shared reach-out launcher (`useReachOut`), exactly as on the classic
+ * deck's connect card. No new send logic lives here.
  */
 
 /** Max birthday cards to lead with (mirrors the classic deck's cap). */
@@ -66,15 +69,7 @@ const BIRTHDAY_CAP = 6;
 /** Only surface conversations touched within this window as "recent". */
 const CONVERSATION_WINDOW_MS = 45 * 24 * 60 * 60 * 1000;
 
-/**
- * Upper bound on how many recent conversations we probe for last-message direction up front (the
- * desktop bulk bridge). Bounds the candidate set to the most-recent, in-window conversations so the
- * "unread" partition never triggers an unbounded scan; matches the desktop bridge's own cap.
- */
-const DIRECTION_CANDIDATE_CAP = 80;
-
 const EMPTY_IDS: ReadonlySet<string> = new Set();
-const EMPTY_DIRECTIONS: ReadonlyMap<string, boolean> = new Map();
 
 function todayLabel(): string {
   return new Date().toLocaleDateString('en-US', {
@@ -171,67 +166,15 @@ export default function TodayStream() {
 
   const conversations = useMemo(() => conversationsFromPeople(allPeople), [allPeople]);
 
-  // The BOUNDED candidate set we probe for last-message direction: the most-recent conversations,
-  // capped. Recency-sorted + capped keeps the bulk direction call bounded (never all threads); the
-  // pure selector still re-applies the 45-day window, so no explicit (impure) clock is needed here.
-  // Keyed by a stable id string so the fetch effect only re-runs when the candidate set changes.
-  const candidateIds = useMemo(
-    () =>
-      [...conversations]
-        .sort((a, b) => b.lastMessageAt - a.lastMessageAt)
-        .slice(0, DIRECTION_CANDIDATE_CAP)
-        .map((conv) => conv.personId),
-    [conversations],
-  );
-  const candidateKey = candidateIds.join(',');
-
-  // Desktop-only: source each candidate's LAST-MESSAGE DIRECTION up front (one bounded bulk call) so
-  // the selector can lead with "unread" (they messaged last) conversations. Off the desktop the
-  // bridge is absent — `getRecentDirections` then resolves unavailable and this stays empty, so every
-  // conversation is "direction unknown" (not unread) and the stream is simply reminders →
-  // conversations, which is correct.
-  const [directionByPerson, setDirectionByPerson] =
-    useState<ReadonlyMap<string, boolean>>(EMPTY_DIRECTIONS);
-  useEffect(() => {
-    let active = true;
-    // Always resolves; an absent bridge / empty candidate set comes back unavailable-or-empty, which
-    // we fold to an empty map (no unread tier). The setState is inside the async resolve, never sync.
-    void getRecentDirections(candidateIds).then((res) => {
-      if (!active) return;
-      if (!res.available || res.directions.length === 0) {
-        setDirectionByPerson((prev) => (prev === EMPTY_DIRECTIONS ? prev : EMPTY_DIRECTIONS));
-        return;
-      }
-      const next = new Map<string, boolean>();
-      for (const dir of res.directions) next.set(dir.personId, dir.isFromMe);
-      setDirectionByPerson(next);
-    });
-    return () => {
-      active = false;
-    };
-    // candidateKey captures the candidate set identity; candidateIds is derived from it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidateKey]);
-
-  // Fold the sourced direction onto each conversation as `unread` (last message INBOUND). Unknown
-  // direction leaves `unread` undefined, so the selector files it under the ordinary "rest" tier.
-  const conversationsWithDirection = useMemo(
-    () =>
-      conversations.map((conv) => {
-        const fromMe = directionByPerson.get(conv.personId);
-        return fromMe === undefined ? conv : { ...conv, unread: fromMe === false };
-      }),
-    [conversations, directionByPerson],
-  );
-
-  // The pure selector owns ALL partitioning, ordering, and dedupe.
+  // The pure selector owns ALL ordering and dedupe: reminders (birthdays + nudges)
+  // pinned to the top, then the single conversation tier, then reconnect.
   const items = useMemo(
     () =>
       buildTodayStream(
-        { conversations: conversationsWithDirection, nudges, birthdays: birthdayPeople, reconnect },
+        { conversations, nudges, birthdays: birthdayPeople, reconnect },
         { conversationWindowMs: CONVERSATION_WINDOW_MS },
       ),
-    [conversationsWithDirection, nudges, birthdayPeople, reconnect],
+    [conversations, nudges, birthdayPeople, reconnect],
   );
 
   const railInset = Platform.OS === 'web' ? desktopRailInset() : 0;
@@ -241,16 +184,14 @@ export default function TodayStream() {
       case 'conversation':
         return <ConversationRow conversation={item.conversation} styles={styles} />;
       case 'birthday':
-        return (
-          <View style={styles.cardSlot}>
-            <TodayConnectCard person={item.person} birthdayToday onReached={NOOP} />
-          </View>
-        );
+        return <ReminderRow person={item.person} variant="birthday" styles={styles} />;
       case 'nudge':
         return (
-          <View style={styles.cardSlot}>
-            <TodayConnectCard person={item.person} onReached={NOOP} />
-          </View>
+          <ReminderRow
+            person={item.person}
+            variant={item.reconnect ? 'reconnect' : 'nudge'}
+            styles={styles}
+          />
         );
       case 'caughtUp':
         return (
@@ -302,7 +243,99 @@ export default function TodayStream() {
   );
 }
 
+/** Reach-out is best-effort; the stream recomputes from live data, so no per-row retirement is needed. */
 const NOOP = () => {};
+
+/**
+ * The subtitle line for a compact reminder row, differentiating its type:
+ * a birthday wears the same "🎂 Birthday today" copy as the classic card's badge;
+ * a nudge / reconnect row shows its rhythm reason ("It's been a while", "Coming
+ * due", …) and degrades to the person's usual-channel label when no note applies.
+ */
+function reminderSubtitle(person: Person, variant: ReminderVariant): string {
+  if (variant === 'birthday') return '🎂 Birthday today';
+  const note = deriveNote({
+    circle: person.circle,
+    cadence: person.cadence,
+    lastContactDays: person.lastContactDays,
+    intervalDays: person.intervalDays,
+  });
+  return note?.note ?? person.channelLabel;
+}
+
+type ReminderVariant = 'birthday' | 'nudge' | 'reconnect';
+
+/**
+ * A compact reminder row for a birthday / nudge / reconnect person, sized to
+ * MATCH {@link ConversationRow} (same 46px avatar, vertical padding, name line,
+ * subtitle line, and the shared hairline divider via `rowWrap`) so the reminders
+ * read as part of the same uniform inbox rather than as oversized cards. Tapping
+ * the row body opens the person detail (where the full Text / Call / Email set
+ * lives); a trailing "Text" affordance reaches out inline through the SHARED
+ * {@link useReachOut} launcher — the exact primitive the classic deck's connect
+ * card uses (native composer + add-a-number-on-the-fly + touchpoint logging).
+ *
+ * Tradeoff: unlike the big connect card there is no inline Skip control — keeping
+ * the row at the conversation-row footprint means Skip is deferred to the person
+ * detail. Reach-out (the primary action) is preserved in the trailing button.
+ */
+const ReminderRow = memo(function ReminderRow({
+  person,
+  variant,
+  styles,
+}: {
+  person: Person;
+  variant: ReminderVariant;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const router = useRouter();
+  const displayName = useDisplayName();
+  // The SAME reach-out launcher the classic connect card uses: opens the native
+  // composer with the person's saved detail (prompting to add one when missing)
+  // and logs the touchpoint only on a real launch. `dialog` holds this row's
+  // prompt/picker state and must be rendered within the row.
+  const { reachOut, dialog } = useReachOut(person, NOOP);
+  const name = displayName(person.name);
+  const subtitle = reminderSubtitle(person, variant);
+  // Only a birthday carries a real "today" label in the time slot; a nudge /
+  // reconnect has no message time, so we show nothing there rather than faking one.
+  const timeLabel = variant === 'birthday' ? 'Today' : null;
+
+  return (
+    <View style={styles.rowWrap}>
+      <View style={styles.rowLine}>
+        <Pressable
+          testID={`reminder-row-${person.id}`}
+          onPress={() => router.push(`/person/${person.id}`)}
+          accessibilityRole="button"
+          accessibilityLabel={`Open ${name}`}
+          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}>
+          <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={46} />
+          <View style={styles.rowBody}>
+            <View style={styles.rowTop}>
+              <Title style={styles.rowName} numberOfLines={1}>
+                {name}
+              </Title>
+              {timeLabel ? <Muted style={styles.rowTime}>{timeLabel}</Muted> : null}
+            </View>
+            <Muted style={styles.rowSnippet} numberOfLines={1}>
+              {subtitle}
+            </Muted>
+          </View>
+        </Pressable>
+        <Pressable
+          testID={`reminder-reach-${person.id}`}
+          onPress={() => reachOut('text')}
+          accessibilityRole="button"
+          accessibilityLabel={`Text ${name}`}
+          style={({ pressed }) => [styles.replyToggle, pressed && styles.rowPressed]}>
+          <Body style={styles.replyToggleText}>Text</Body>
+        </Pressable>
+      </View>
+      {dialog}
+    </View>
+  );
+});
 
 /**
  * One recent-conversation row: avatar, name, last-message snippet, and a compact

@@ -4,6 +4,7 @@ import TestRenderer, { act } from 'react-test-renderer';
 
 import type { Person } from '@/data/types';
 import { openDesktopTextComposer, sendDesktopMessage } from '@/lib/desktop-text';
+import { deriveNote } from '@/lib/rhythm';
 import { openText } from '@/lib/text-client';
 import { isWhatsappAutoSendAvailable, sendWhatsappAuto } from '@/lib/whatsapp-send';
 
@@ -19,27 +20,14 @@ const mockSendWhatsappAuto = sendWhatsappAuto as jest.Mock;
 // native binding under Jest. Stub it to the no-db path (built-in circles/theme).
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
-// The real connect card pulls in the whole reach-out / contacts stack; the
-// stream test only asserts WHICH person a card renders (and its birthday flag),
-// so swap in a light stub that exposes the person via a testID.
-jest.mock('@/components/TodayConnectCard', () => {
-  const React = require('react');
-  const RN = require('react-native');
-  const TodayConnectCard = ({
-    person,
-    birthdayToday,
-  }: {
-    person: { id: string; name: string };
-    birthdayToday?: boolean;
-  }) =>
-    React.createElement(RN.View, {
-      testID: `connect-card-${person.id}`,
-      accessibilityLabel: person.name,
-      accessibilityState: birthdayToday ? { selected: true } : undefined,
-    });
-  TodayConnectCard.displayName = 'TodayConnectCard';
-  return { TodayConnectCard };
-});
+// The compact reminder rows reach out through the shared `useReachOut` launcher,
+// which otherwise pulls in the whole contacts / email / assistant stack. Stub it
+// so the test can assert a reminder's trailing "Text" affordance INVOKES the
+// launcher (and with which channel) without exercising the real hand-off.
+const mockReachOut = jest.fn();
+jest.mock('@/hooks/use-reach-out', () => ({
+  useReachOut: () => ({ reachOut: mockReachOut, dialog: null }),
+}));
 
 const mockStartAssistant = jest.fn();
 jest.mock('@/hooks/use-assistant', () => ({
@@ -90,18 +78,9 @@ let mockThreadResult: {
   available: boolean;
   items: { text: string; isFromMe: boolean }[];
 } = { available: false, items: [] };
-// Bulk last-message DIRECTION bridge (the "unread" source): OFF by default (phone / no bridge), so
-// every conversation is "direction unknown" ⇒ rest. A test flips these to exercise the unread tier.
-let mockDirectionsAvailable = false;
-let mockDirectionsResult: {
-  available: boolean;
-  directions: { personId: string; lastMessageAt: number; isFromMe: boolean }[];
-} = { available: false, directions: [] };
 jest.mock('@/lib/messages-bridge', () => ({
   isMessagesThreadAvailable: () => mockThreadAvailable,
   getThread: () => Promise.resolve(mockThreadResult),
-  isRecentDirectionsAvailable: () => mockDirectionsAvailable,
-  getRecentDirections: () => Promise.resolve(mockDirectionsResult),
 }));
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -151,13 +130,13 @@ const CAUGHT_UP_TITLE = "You're all caught up.";
 
 type Marker =
   | { type: 'conversation'; id: string }
-  | { type: 'card'; id: string; birthday: boolean }
+  | { type: 'reminder'; id: string }
   | { type: 'caughtUp' };
 
 /** Flatten the rendered tree into the ordered stream markers it contains. */
 function collectMarkers(tree: TestRenderer.ReactTestRenderer): Marker[] {
   const markers: Marker[] = [];
-  const CARD = 'connect-card-';
+  const REMINDER = 'reminder-row-';
   const ROW = 'conversation-row-';
   const walk = (node: unknown): void => {
     if (node == null) return;
@@ -172,9 +151,8 @@ function collectMarkers(tree: TestRenderer.ReactTestRenderer): Marker[] {
     if (typeof node === 'object') {
       const n = node as { props?: Record<string, unknown>; children?: unknown };
       const testID = n.props?.testID;
-      if (typeof testID === 'string' && testID.startsWith(CARD)) {
-        const state = n.props?.accessibilityState as { selected?: boolean } | undefined;
-        markers.push({ type: 'card', id: testID.slice(CARD.length), birthday: state?.selected === true });
+      if (typeof testID === 'string' && testID.startsWith(REMINDER)) {
+        markers.push({ type: 'reminder', id: testID.slice(REMINDER.length) });
       } else if (typeof testID === 'string' && testID.startsWith(ROW)) {
         markers.push({ type: 'conversation', id: testID.slice(ROW.length) });
       }
@@ -183,6 +161,11 @@ function collectMarkers(tree: TestRenderer.ReactTestRenderer): Marker[] {
   };
   walk(tree.toJSON());
   return markers;
+}
+
+/** The trailing reach-out ("Text") Pressable on a reminder row for a given person id. */
+function reachOutFor(tree: TestRenderer.ReactTestRenderer, id: string) {
+  return tree.root.findAll((n) => n.props.testID === `reminder-reach-${id}`)[0];
 }
 
 /** The conversation row Pressable for a given person id. */
@@ -273,8 +256,7 @@ describe('TodayStream', () => {
     mockSettings = {};
     mockThreadAvailable = false;
     mockThreadResult = { available: false, items: [] };
-    mockDirectionsAvailable = false;
-    mockDirectionsResult = { available: false, directions: [] };
+    mockReachOut.mockClear();
     mockAddTouchpoint.mockClear();
     mockSendDesktopMessage.mockClear().mockResolvedValue({ ok: true });
     mockOpenDesktopTextComposer.mockClear().mockResolvedValue(true);
@@ -310,7 +292,7 @@ describe('TodayStream', () => {
     expect(markers.some((m) => m.type === 'caughtUp')).toBe(true);
   });
 
-  it('should order a birthday card ahead of conversations and the caught-up marker', () => {
+  it('should pin a birthday reminder to the top, above conversations and the caught-up marker', () => {
     const now = new Date();
     mockPeople = [
       makePerson('conv', 'Recent Friend'),
@@ -321,83 +303,17 @@ describe('TodayStream', () => {
 
     const tree = render();
     const markers = collectMarkers(tree);
-    const bdayIndex = markers.findIndex((m) => m.type === 'card' && m.id === 'bday');
+    const bdayIndex = markers.findIndex((m) => m.type === 'reminder' && m.id === 'bday');
     const convIndex = markers.findIndex((m) => m.type === 'conversation' && m.id === 'conv');
     const caughtUpIndex = markers.findIndex((m) => m.type === 'caughtUp');
 
+    // The birthday reminder leads the whole inbox now — even a recent conversation sits below it.
     expect(bdayIndex).toBe(0);
     expect(bdayIndex).toBeLessThan(convIndex);
     expect(convIndex).toBeLessThan(caughtUpIndex);
   });
 
-  it('should lead with an unread conversation above the reminders block and read conversations', async () => {
-    // Desktop bulk-direction bridge on: Amy messaged last (inbound ⇒ unread), Bob was replied to
-    // (outbound ⇒ read). A birthday sits in the reminders block between them.
-    const now = new Date();
-    mockDirectionsAvailable = true;
-    mockPeople = [
-      makePerson('amy', 'Amy Adams', { lastContactAt: Date.now() - 1 * DAY_MS }),
-      makePerson('bob', 'Bob Barker', { lastContactAt: Date.now() - 2 * DAY_MS }),
-      makePerson('bday', 'Birthday Friend', {
-        lastContactAt: Date.now() - 3 * DAY_MS,
-        birthday: { month: now.getMonth() + 1, day: now.getDate(), year: null },
-      }),
-    ];
-    mockDirectionsResult = {
-      available: true,
-      directions: [
-        { personId: 'amy', lastMessageAt: Date.now() - 1 * DAY_MS, isFromMe: false },
-        { personId: 'bob', lastMessageAt: Date.now() - 2 * DAY_MS, isFromMe: true },
-      ],
-    };
-
-    let tree!: TestRenderer.ReactTestRenderer;
-    await act(async () => {
-      tree = TestRenderer.create(
-        <SafeAreaProvider initialMetrics={metrics}>
-          <TodayStream />
-        </SafeAreaProvider>,
-      );
-    });
-    const markers = collectMarkers(tree);
-    const amyIndex = markers.findIndex((m) => m.type === 'conversation' && m.id === 'amy');
-    const bdayIndex = markers.findIndex((m) => m.type === 'card' && m.id === 'bday');
-    const bobIndex = markers.findIndex((m) => m.type === 'conversation' && m.id === 'bob');
-
-    // Unread (Amy) leads, then the birthday reminder, then the read conversation (Bob).
-    expect(amyIndex).toBeLessThan(bdayIndex);
-    expect(bdayIndex).toBeLessThan(bobIndex);
-  });
-
-  it('should treat conversations as read (rest, below reminders) when the direction bridge is absent', async () => {
-    // No bulk-direction bridge (phone / plain browser): Amy's inbound message is unknowable, so she
-    // is NOT promoted to the unread tier and stays below the birthday reminder.
-    const now = new Date();
-    mockDirectionsAvailable = false;
-    mockPeople = [
-      makePerson('amy', 'Amy Adams', { lastContactAt: Date.now() - 1 * DAY_MS }),
-      makePerson('bday', 'Birthday Friend', {
-        lastContactAt: Date.now() - 3 * DAY_MS,
-        birthday: { month: now.getMonth() + 1, day: now.getDate(), year: null },
-      }),
-    ];
-
-    let tree!: TestRenderer.ReactTestRenderer;
-    await act(async () => {
-      tree = TestRenderer.create(
-        <SafeAreaProvider initialMetrics={metrics}>
-          <TodayStream />
-        </SafeAreaProvider>,
-      );
-    });
-    const markers = collectMarkers(tree);
-    const bdayIndex = markers.findIndex((m) => m.type === 'card' && m.id === 'bday');
-    const amyIndex = markers.findIndex((m) => m.type === 'conversation' && m.id === 'amy');
-
-    expect(bdayIndex).toBeLessThan(amyIndex);
-  });
-
-  it('should render a nudge person as a card, not also as a conversation row (dedupe)', () => {
+  it('should render a nudge person as a reminder row, not also as a conversation row (dedupe)', () => {
     const dual = makePerson('dual', 'Dual Person', {
       circle: 'inner',
       intervalDays: 7,
@@ -410,17 +326,17 @@ describe('TodayStream', () => {
 
     const tree = render();
     const markers = collectMarkers(tree);
-    const asCard = markers.filter((m) => m.type === 'card' && m.id === 'dual');
+    const asReminder = markers.filter((m) => m.type === 'reminder' && m.id === 'dual');
     const asRow = markers.filter((m) => m.type === 'conversation' && m.id === 'dual');
 
-    expect(asCard).toHaveLength(1);
+    expect(asReminder).toHaveLength(1);
     expect(asRow).toHaveLength(0);
   });
 
   it('should place the reconnect feed after the caught-up marker', () => {
     // A cadence-satisfied person is never a due nudge and, reached out to well
     // outside the recency window, is not a recent conversation either — so they
-    // surface only as a reconnect card below the caught-up divider.
+    // surface only as a reconnect reminder row below the caught-up divider.
     mockPeople = [
       makePerson('reconnect', 'Reconnect Friend', {
         intervalDays: 14,
@@ -433,9 +349,84 @@ describe('TodayStream', () => {
     const tree = render();
     const markers = collectMarkers(tree);
     const caughtUpIndex = markers.findIndex((m) => m.type === 'caughtUp');
-    const reconnectIndex = markers.findIndex((m) => m.type === 'card' && m.id === 'reconnect');
+    const reconnectIndex = markers.findIndex((m) => m.type === 'reminder' && m.id === 'reconnect');
 
     expect(reconnectIndex).toBeGreaterThan(caughtUpIndex);
+  });
+
+  it('should render a compact reminder row with a reach-out affordance that invokes the shared launcher', () => {
+    const now = new Date();
+    mockPeople = [
+      makePerson('bday', 'Birthday Friend', {
+        birthday: { month: now.getMonth() + 1, day: now.getDate(), year: null },
+      }),
+    ];
+
+    const tree = render();
+    const reach = reachOutFor(tree, 'bday');
+
+    expect(reach).toBeDefined();
+    expect(reach.props.accessibilityLabel).toBe('Text Birthday Friend');
+    act(() => {
+      reach.props.onPress();
+    });
+    // The trailing affordance reaches out through the SAME launcher the classic card uses.
+    expect(mockReachOut).toHaveBeenCalledWith('text');
+  });
+
+  it('should show the birthday subtitle wording on a birthday reminder row', () => {
+    const now = new Date();
+    mockPeople = [
+      makePerson('bday', 'Birthday Friend', {
+        birthday: { month: now.getMonth() + 1, day: now.getDate(), year: null },
+      }),
+    ];
+
+    const tree = render();
+
+    expect(treeText(tree)).toContain('🎂 Birthday today');
+  });
+
+  it('should show the rhythm/channel subtitle on a nudge reminder row', () => {
+    const dual = makePerson('dual', 'Dual Person', {
+      circle: 'inner',
+      intervalDays: 7,
+      lastContactDays: 20,
+      lastContactAt: Date.now() - 20 * DAY_MS,
+      rhythmProgress: 1,
+      channelLabel: 'usually texts',
+    });
+    mockNudges = [dual];
+    mockPeople = [dual];
+
+    const tree = render();
+    // The nudge subtitle is the rhythm reason, degrading to the usual-channel label.
+    const expected =
+      deriveNote({
+        circle: dual.circle,
+        cadence: dual.cadence,
+        lastContactDays: dual.lastContactDays,
+        intervalDays: dual.intervalDays,
+      })?.note ?? dual.channelLabel;
+
+    expect(treeText(tree)).toContain(expected);
+  });
+
+  it('should open the person detail path when a reminder row body is tapped', () => {
+    const now = new Date();
+    mockPeople = [
+      makePerson('bday', 'Birthday Friend', {
+        birthday: { month: now.getMonth() + 1, day: now.getDate(), year: null },
+      }),
+    ];
+
+    const tree = render();
+    const row = tree.root.findAll((n) => n.props.testID === 'reminder-row-bday')[0];
+    act(() => {
+      row.props.onPress();
+    });
+
+    expect(mockPush).toHaveBeenCalledWith('/person/bday');
   });
 
   it('should open the person detail path when a conversation row is tapped', () => {
