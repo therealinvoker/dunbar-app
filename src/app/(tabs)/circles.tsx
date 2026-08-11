@@ -151,6 +151,123 @@ import {
 } from '@/lib/section-index';
 import type { Person } from '@/data/types';
 
+// ─────────────────────────────────────────────────────────────────────────────
+// TEMPORARY: on-screen Circles "Undo" tap diagnostic HUD.
+//
+// This entire block (plus the `<UndoDebugHud />` render, the `undoDebug*` calls
+// sprinkled into `useUndoSwipe` / `makePagerPan` / `cancelPendingMove` /
+// `PendingMoveRow`, and the FlatList `onScrollBeginDrag={undoDebugScrollBegin}`
+// hooks) exists ONLY to capture ground-truth about the "must tap Undo 6–7 times"
+// bug. Flip `CIRCLES_UNDO_DEBUG` to false to make it inert, or delete the block +
+// its call-sites to remove it entirely. It is NON-BEHAVIORAL: it never claims a
+// touch responder, the HUD renders with `pointerEvents="none"`, and every hook is
+// a pure side-effect (a log push) that cannot change gesture recognition.
+// ─────────────────────────────────────────────────────────────────────────────
+const CIRCLES_UNDO_DEBUG = true;
+
+type UndoDebugEvent = { at: number; line: string };
+/** Ring buffer of the last few undo-related events (newest last). */
+const undoDebugEvents: UndoDebugEvent[] = [];
+const undoDebugSubs = new Set<() => void>();
+/** Cumulative counters shown in the HUD header. */
+let undoDebugRowMounts = 0;
+let undoDebugTouches = 0;
+let undoDebugTaps = 0;
+
+/** Push one line into the ring buffer and notify the mounted HUD (if any). */
+function undoDebugLog(line: string): void {
+  if (!CIRCLES_UNDO_DEBUG) return;
+  undoDebugEvents.push({ at: Date.now(), line });
+  while (undoDebugEvents.length > 8) undoDebugEvents.shift();
+  undoDebugSubs.forEach((fn) => fn());
+}
+/** PendingMoveRow mounted → count remounts-under-finger. */
+function undoDebugNoteRowMount(id: string): void {
+  if (!CIRCLES_UNDO_DEBUG) return;
+  undoDebugRowMounts += 1;
+  undoDebugLog(`ROW mount #${undoDebugRowMounts} ${id.slice(0, 4)}`);
+}
+/** Raw RN touchStart on the strip region → proves the OS touch arrived at all. */
+function undoDebugNoteTouch(): void {
+  if (!CIRCLES_UNDO_DEBUG) return;
+  undoDebugTouches += 1;
+  undoDebugLog(`TOUCH #${undoDebugTouches} hit strip`);
+}
+/** Count how many times the Undo handler actually entered. */
+function undoDebugNoteTap(): void {
+  if (!CIRCLES_UNDO_DEBUG) return;
+  undoDebugTaps += 1;
+}
+/** Stable JS callback for FlatList `onScrollBeginDrag` (a vertical scroll won). */
+function undoDebugScrollBegin(): void {
+  undoDebugLog('LIST scroll begin');
+}
+
+/**
+ * Compact, fixed, semi-transparent monospace overlay in the bottom-left showing
+ * the last ~8 undo-related events with inter-event deltas (so gaps between failed
+ * taps are visible) plus running counters. `pointerEvents="none"` so it can NEVER
+ * eat the very touches it measures.
+ */
+const UndoDebugHud = memo(function UndoDebugHud() {
+  const [, force] = useState(0);
+  useEffect(() => {
+    const fn = () => force((n) => n + 1);
+    undoDebugSubs.add(fn);
+    return () => {
+      undoDebugSubs.delete(fn);
+    };
+  }, []);
+  const events = undoDebugEvents;
+  return (
+    <View pointerEvents="none" style={undoHudStyles.wrap}>
+      <Text style={undoHudStyles.head}>
+        UNDO DBG  taps:{undoDebugTaps} touch:{undoDebugTouches} mnt:{undoDebugRowMounts}
+      </Text>
+      {events.length === 0 ? (
+        <Text style={undoHudStyles.line}>swipe a card → tap Undo…</Text>
+      ) : (
+        events.map((e, i) => {
+          const prev = i > 0 ? events[i - 1]!.at : e.at;
+          const delta = e.at - prev;
+          return (
+            <Text key={`${e.at}:${i}`} style={undoHudStyles.line} numberOfLines={1}>
+              {`+${String(delta).padStart(4, ' ')}ms ${e.line}`}
+            </Text>
+          );
+        })
+      )}
+    </View>
+  );
+});
+
+const undoHudStyles = StyleSheet.create({
+  wrap: {
+    position: 'absolute',
+    left: 6,
+    bottom: 6,
+    maxWidth: 300,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    zIndex: 9999,
+  },
+  head: {
+    color: '#7CFC7C',
+    fontSize: 10,
+    lineHeight: 14,
+    marginBottom: 2,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  line: {
+    color: '#EAEAEA',
+    fontSize: 10,
+    lineHeight: 13,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+});
+
 /**
  * Handoff for the empty-board sample demo's "Next, add your contacts." success
  * button. Mirrors Settings ▸ "Connect sources" EXACTLY: on desktop (Electron web)
@@ -1056,7 +1173,12 @@ export default function Circles() {
   // loader on the strip until the person is back — then swap to the real card.
   const cancelPendingMove = useCallback((id: string) => {
     const move = pendingMovesRef.current.get(id);
+    if (CIRCLES_UNDO_DEBUG) {
+      undoDebugNoteTap();
+      undoDebugLog(`>> cancelPendingMove ${id.slice(0, 4)} found=${!!move}`);
+    }
     if (!move) return;
+    if (CIRCLES_UNDO_DEBUG) undoDebugLog(`   setUndoing=true ${id.slice(0, 4)}`);
     setTourUndoCount((n) => n + 1);
     const timers = dismissTimersRef.current;
     const existing = timers.get(id);
@@ -1215,6 +1337,7 @@ export default function Circles() {
         .failOffsetY([-16, 16])
         .onStart(() => {
           startTx.value = tx.value;
+          if (CIRCLES_UNDO_DEBUG) runOnJS(undoDebugLog)('PAGER activate (pager won)');
         })
         .onUpdate((e) => {
           // Ignore paging while a contact move is settling so the two don't fight.
@@ -2202,6 +2325,7 @@ export default function Circles() {
                         windowSize={7}
                         removeClippedSubviews={false}
                         showsVerticalScrollIndicator={false}
+                        onScrollBeginDrag={CIRCLES_UNDO_DEBUG ? undoDebugScrollBegin : undefined}
                         // Scrolling the list drops the keyboard if the search
                         // field was left focused; taps on a card still register.
                         keyboardDismissMode="on-drag"
@@ -2273,6 +2397,7 @@ export default function Circles() {
                         windowSize={7}
                         removeClippedSubviews={false}
                         showsVerticalScrollIndicator={false}
+                        onScrollBeginDrag={CIRCLES_UNDO_DEBUG ? undoDebugScrollBegin : undefined}
                         // Scrolling the list drops the keyboard if the search
                         // field was left focused; taps on a card still register.
                         keyboardDismissMode="on-drag"
@@ -2322,6 +2447,7 @@ export default function Circles() {
                       // windowSize already bounds the mounted rows for large lists.
                       removeClippedSubviews={false}
                       showsVerticalScrollIndicator={false}
+                      onScrollBeginDrag={CIRCLES_UNDO_DEBUG ? undoDebugScrollBegin : undefined}
                       // Scrolling the list drops the keyboard if the search
                       // field was left focused; taps on a card still register.
                       keyboardDismissMode="on-drag"
@@ -2434,6 +2560,10 @@ export default function Circles() {
           closing={tourPhase === 'closing'}
         />
       ) : null}
+
+      {/* TEMPORARY: on-screen Undo tap logger (pointerEvents="none"; see the
+          CIRCLES_UNDO_DEBUG block at the top of this file). Remove with the bug. */}
+      {CIRCLES_UNDO_DEBUG ? <UndoDebugHud /> : null}
     </View>
   );
 }
@@ -2566,25 +2696,47 @@ function useUndoSwipe(
 ) {
   const dx = useSharedValue(0);
   const gesture = useMemo(() => {
+    // Short id so the HUD lines stay one-line; debug-only, captured into worklets.
+    const tag = id.slice(0, 4);
     const pan = Gesture.Pan()
       .blocksExternalGesture(pagerRef)
       .activeOffsetX([-12, 12])
       .failOffsetY([-14, 14])
+      .onBegin(() => {
+        if (CIRCLES_UNDO_DEBUG) runOnJS(undoDebugLog)(`PAN begin ${tag}`);
+      })
+      .onStart(() => {
+        if (CIRCLES_UNDO_DEBUG) runOnJS(undoDebugLog)(`PAN activate ${tag} (pan won)`);
+      })
       .onUpdate((e) => {
         // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
         dx.value = e.translationX;
       })
       .onEnd((e) => {
         const commit = Math.abs(e.translationX) > UNDO_SWIPE_THRESHOLD;
+        if (CIRCLES_UNDO_DEBUG) runOnJS(undoDebugLog)(`PAN end commit=${commit}`);
         if (commit) runOnJS(onUndo)(id);
         // eslint-disable-next-line react-hooks/immutability -- Reanimated shared value; .value assignment is the intended mutation API
         dx.value = commit
           ? withTiming(0, { duration: 140 })
           : withSpring(0, { damping: 18, stiffness: 220 });
       });
-    const tap = Gesture.Tap().onEnd((_e, success) => {
-      if (success) runOnJS(onUndo)(id);
-    });
+    const tap = Gesture.Tap()
+      .onBegin(() => {
+        if (CIRCLES_UNDO_DEBUG) runOnJS(undoDebugLog)(`TAP begin ${tag}`);
+      })
+      .onStart(() => {
+        if (CIRCLES_UNDO_DEBUG) runOnJS(undoDebugLog)(`TAP activate ${tag}`);
+      })
+      .onEnd((_e, success) => {
+        if (CIRCLES_UNDO_DEBUG) runOnJS(undoDebugLog)(`TAP end ok=${success}`);
+        if (success) runOnJS(onUndo)(id);
+      })
+      .onFinalize((_e, success) => {
+        // success=false here (with no matching "TAP activate") means the tap was
+        // cancelled because another recognizer won the arena — see the HUD notes.
+        if (CIRCLES_UNDO_DEBUG) runOnJS(undoDebugLog)(`TAP final ok=${success}${success ? '' : ' LOST'}`);
+      });
     // Race, not Simultaneous: a horizontal drag activates the pan and cancels the
     // tap; a stationary press activates the tap. Either way exactly one wins.
     return Gesture.Race(pan, tap);
@@ -2741,6 +2893,12 @@ const PendingMoveRow = memo(function PendingMoveRow({
   const opacity = useSharedValue(1);
   const { dx, gesture: swipe } = useUndoSwipe(pagerRef, move.id, onUndo);
 
+  // DEBUG: count how often this strip remounts (a remount reattaches the gesture
+  // detector and can drop a touch that lands mid-remount). Fires once per mount.
+  useEffect(() => {
+    if (CIRCLES_UNDO_DEBUG) undoDebugNoteRowMount(move.id);
+  }, [move.id]);
+
   // Fade only (fixed row height) when the hold elapses, resuming from
   // `committedAt` so a remount doesn't restart it. Skipped while undoing (the
   // strip must stay solid under the loader). Removal is owned by the parent.
@@ -2796,6 +2954,9 @@ const PendingMoveRow = memo(function PendingMoveRow({
         accessibilityLabel={`Undo move to ${view.label}`}
         accessibilityHint="Swipe or tap to reverse"
         onAccessibilityTap={() => onUndo(move.id)}
+        // DEBUG: raw RN touchStart fires when the OS delivers a touch to this
+        // region, independent of the gesture arena — proves the touch arrived.
+        onTouchStart={CIRCLES_UNDO_DEBUG ? undoDebugNoteTouch : undefined}
         style={[styles.pendingWrap, bleed, { backgroundColor: view.tint }, wrapStyle]}>
         {farther ? (
           <>

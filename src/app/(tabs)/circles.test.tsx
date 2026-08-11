@@ -2515,3 +2515,30 @@ describe('Circles pinned "You" card (native Inner circle)', () => {
     expect(mockRouterPush).toHaveBeenCalledWith('/profile');
   });
 });
+
+// TEMPORARY: guards the on-screen Undo diagnostic HUD (remove with the bug). The
+// only contract that matters is that the overlay renders and can NEVER capture a
+// touch — otherwise it would corrupt the very interaction it's meant to measure.
+describe('Circles Undo diagnostic HUD', () => {
+  afterEach(() => {
+    mockPeople = [];
+  });
+
+  it('renders a non-interactive (pointerEvents="none") overlay without crashing', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+
+    // The HUD header always renders; its label is split across template children.
+    const [head] = tree.root.findAll(
+      (n) =>
+        Array.isArray(n.props.children) &&
+        n.props.children.some((c: unknown) => typeof c === 'string' && c.includes('UNDO DBG')),
+    );
+    expect(head).toBeTruthy();
+    // The wrapping overlay must be pointer-transparent so it can't eat Undo taps.
+    expect(head!.parent!.props.pointerEvents).toBe('none');
+
+    act(() => tree.unmount());
+  });
+});
