@@ -8,7 +8,7 @@ import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useThemedStyles } from '@/hooks/use-theme';
 import {
   dismissSyncUnreachable,
-  resetSyncUnreachable,
+  retrySyncUnreachable,
   useSyncUnreachable,
 } from '@/hooks/use-sync-unreachable';
 
@@ -52,12 +52,13 @@ export function SyncUnreachableNotice() {
 
   if (!notice) return null;
 
-  // Take the card down and run a fresh pass. `resetSyncUnreachable` also clears the throttle, so a
-  // retry that fails again re-raises immediately — a "Try again" that could silently do nothing
-  // visible would be a second dead end.
+  // Take the card down and run a fresh pass. `retrySyncUnreachable` arms a one-shot bypass so a pass
+  // that fails again re-raises immediately even inside the 15-day cap — a "Try again" that could
+  // silently do nothing visible would be a second dead end. The bypass does NOT touch the durable
+  // 15-day clock, so a user retry neither resets nor is swallowed by the passive nag cap.
   const tryAgain = () => {
     const { retry } = notice;
-    resetSyncUnreachable();
+    retrySyncUnreachable();
     retry();
   };
 
