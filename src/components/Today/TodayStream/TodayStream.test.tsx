@@ -700,6 +700,9 @@ describe('TodayStream', () => {
       expect(section.props.personName).toBe('Amy Adams');
       expect(section.props.handle).toBe('5551234567'); // phone ?? email
       expect(section.props.phone).toBe('5551234567');
+      // The pane renders the chat full-height (compose pinned to the bottom), unlike the embedded
+      // person-detail usage, so it passes the fillHeight flag.
+      expect(section.props.fillHeight).toBe(true);
       // The empty placeholder is gone once a chat is shown.
       expect(
         tree.root.findAll((n) => n.props.testID === 'today-two-pane-empty')[0],

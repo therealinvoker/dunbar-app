@@ -153,6 +153,15 @@ type ConversationSectionProps = {
   logTouchpoint?: (personId: string, channel: 'text') => void;
   /** Injectable per-friend channel persist (from the compose toggle). Defaults to the repository. */
   setChannel?: (personId: string, channel: TextChannel) => void;
+  /**
+   * Layout mode. Default `false` = EMBEDDED: the section renders inline at its natural height (a
+   * bounded, max-height message list) as ONE block within a larger scrolling page (e.g. the person
+   * detail screen). `true` = PANE: the section becomes a full-height flex column — the messages
+   * region flexes and scrolls while the compose bar pins to the BOTTOM of the available height — for
+   * the desktop Today two-pane right pane. Only the two-pane right pane passes `true`; every other
+   * caller keeps the embedded default so the page-level scroll behaviour is unchanged.
+   */
+  fillHeight?: boolean;
 };
 
 /** A day-separator label, e.g. "Today", "Yesterday", "March 14", "March 14, 2024". PURE. */
@@ -424,6 +433,17 @@ export function buildConversationSegments(rows: readonly ConversationRow[]): Con
   return segments;
 }
 
+/**
+ * PURE: keep only the DIRECT (1:1) messages from a fetched page, dropping every group-chat row
+ * (`isGroup === true`, which also carries `chatName`/`senderName`). A profile's Conversation shows
+ * only the person's direct thread, so group bursts they merely participate in never render. Tolerates
+ * a missing/non-array input (returns `[]`). Applied to BOTH the first page and every older page, so
+ * pagination and the empty-state reason about the visible 1:1 timeline, not the raw fetched mix.
+ */
+export function onlyDirectMessages(items: readonly ThreadItem[] | undefined | null): ThreadItem[] {
+  return Array.isArray(items) ? items.filter((it) => !it.isGroup) : [];
+}
+
 type ThreadState = {
   loaded: boolean;
   available: boolean;
@@ -470,6 +490,7 @@ export function ConversationSection({
   openWhatsApp = (p, b) => openText('whatsapp', p, b),
   logTouchpoint = addTouchpoint,
   setChannel = setPreferredTextChannel,
+  fillHeight = false,
 }: ConversationSectionProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -493,7 +514,6 @@ export function ConversationSection({
   // Compose bar state (the pinned "type a message" input below the timeline).
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
-  const [justSent, setJustSent] = useState(false);
   // A one-time, non-nagging caption after a permission-denied direct send, explaining the macOS
   // Automation toggle that unlocks true one-tap send (we do NOT build a settings screen for it).
   const [showEnableHint, setShowEnableHint] = useState(false);
@@ -532,7 +552,10 @@ export function ConversationSection({
         setState({
           loaded: true,
           available: !!res.available,
-          items: Array.isArray(res.items) ? res.items : [],
+          // 1:1 ONLY: drop group-chat rows so a profile's chat shows just the direct conversation
+          // (see `onlyDirectMessages`). Pagination keeps its raw `hasMore`/`nextCursor` so an
+          // all-group page still pages older until a 1:1 message is found (or history is exhausted).
+          items: onlyDirectMessages(res.items),
           hasMore: !!res.hasMore,
           nextCursor: res.nextCursor ?? null,
           whatsappAvailable: !!res.whatsappAvailable,
@@ -573,7 +596,8 @@ export function ConversationSection({
       .then((res) => {
         setState((prev) => {
           const existing = new Set(prev.items.map((i) => i.id));
-          const older = (Array.isArray(res.items) ? res.items : []).filter((i) => !existing.has(i.id));
+          // Same 1:1-only filter as the first page, then drop anything already loaded.
+          const older = onlyDirectMessages(res.items).filter((i) => !existing.has(i.id));
           return {
             ...prev,
             items: [...older, ...prev.items],
@@ -592,6 +616,17 @@ export function ConversationSection({
     },
     [loadOlder],
   );
+
+  // Group filtering can empty a whole fetched page (a person seen only in group threads for that
+  // window). With no rows there is nothing to scroll, so proactively pull the next OLDER page while
+  // more history remains — paging until a 1:1 message surfaces or `hasMore` is exhausted. This keeps
+  // the empty state honest (it only shows once there genuinely are no direct messages left to load).
+  useEffect(() => {
+    if (state.loaded && !loading && !loadingOlder && state.items.length === 0 && state.hasMore) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: drive older-page paging when a fetched page filtered to zero visible (all-group) rows
+      loadOlder();
+    }
+  }, [state.loaded, loading, loadingOlder, state.items.length, state.hasMore, loadOlder]);
 
   // ── Compose bar target resolution ──
   // Messages can address any handle (phone OR email); WhatsApp needs phone DIGITS and a live WhatsApp.
@@ -653,14 +688,12 @@ export function ConversationSection({
     if (!body || sending || !canCompose) return;
     setSending(true);
     setComposeError(null);
-    setJustSent(false);
     try {
       if (targetChannel === 'whatsapp') {
         const opened = await openWhatsApp(waTarget, body);
         if (opened) {
           logTouchpoint(personId, 'text');
           setDraft('');
-          setJustSent(true);
         } else {
           setComposeError("Couldn't open WhatsApp. Try again.");
         }
@@ -671,7 +704,6 @@ export function ConversationSection({
       if (res.ok) {
         logTouchpoint(personId, 'text');
         setDraft('');
-        setJustSent(true);
         appendSentOptimistically(body, 'messages');
         return;
       }
@@ -694,7 +726,6 @@ export function ConversationSection({
 
   const onComposeChange = (text: string) => {
     setDraft(text);
-    if (justSent) setJustSent(false);
     if (composeError) setComposeError(null);
   };
 
@@ -737,12 +768,16 @@ export function ConversationSection({
     );
 
   return (
-    <View style={styles.section} accessibilityLabel={`Conversations with ${personName}`}>
+    <View
+      style={[styles.section, fillHeight && styles.sectionFill]}
+      accessibilityLabel={`Conversations with ${personName}`}>
       <Eyebrow style={styles.sectionLabel}>Conversations</Eyebrow>
 
       {showLinkedin && linkedin ? <LinkedinRow linkedin={linkedin} styles={styles} /> : null}
 
-      {loading && !state.loaded ? (
+      {(loading && !state.loaded) || (state.items.length === 0 && state.hasMore) ? (
+        // Still loading the first page, OR every loaded page was group-only and more history remains
+        // (the auto-pager is pulling older) — keep a loading affordance, never a false empty state.
         <View style={styles.statusRow} accessibilityRole="text" accessibilityLabel="Loading conversation">
           <Muted>Loading conversation…</Muted>
         </View>
@@ -761,7 +796,7 @@ export function ConversationSection({
           <ScrollView
             ref={scrollRef}
             id={CONVERSATION_SCROLL_ID}
-            style={styles.scroll}
+            style={[styles.scroll, fillHeight ? styles.scrollFill : styles.scrollEmbedded]}
             contentContainerStyle={styles.scrollContent}
             onScroll={onScroll}
             scrollEventThrottle={16}
@@ -851,11 +886,6 @@ export function ConversationSection({
               <Body style={styles.sendBtnText}>Send</Body>
             </Pressable>
           </View>
-          {justSent ? (
-            <Muted style={styles.sentNote} accessibilityLiveRegion="polite">
-              Sent ✓
-            </Muted>
-          ) : null}
           {composeError ? (
             <Muted style={styles.composeError} accessibilityRole="alert">
               {composeError}
@@ -1127,6 +1157,12 @@ const makeStyles = (c: Palette) =>
     section: {
       marginTop: Spacing.xl,
     },
+    // PANE layout (fillHeight): the section becomes a full-height flex column so the message list can
+    // flex/scroll and the compose bar pins to the true bottom. No top margin — it fills its pane.
+    sectionFill: {
+      flex: 1,
+      marginTop: 0,
+    },
     sectionLabel: {
       marginBottom: 10,
     },
@@ -1135,13 +1171,20 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
     },
     scroll: {
-      maxHeight: 340,
       borderWidth: 1,
       borderColor: c.border,
       borderRadius: Radius.md,
       // Swapped with the friend bubble: the backdrop is the base `surface` so the (now `surfaceAlt`)
       // friend bubbles separate cleanly from it in both light and dark.
       backgroundColor: c.surface,
+    },
+    // EMBEDDED (default): a bounded list inside a larger scrolling page (person detail).
+    scrollEmbedded: {
+      maxHeight: 340,
+    },
+    // PANE (fillHeight): the list fills the available height so the compose sits at the bottom.
+    scrollFill: {
+      flex: 1,
     },
     scrollContent: {
       padding: 12,
@@ -1423,10 +1466,6 @@ const makeStyles = (c: Palette) =>
       color: c.white,
       fontSize: 14,
       fontWeight: '700',
-    },
-    sentNote: {
-      fontSize: 11.5,
-      color: c.accent,
     },
     composeError: {
       fontSize: 11.5,

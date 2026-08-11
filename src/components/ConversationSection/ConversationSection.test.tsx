@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { Linking } from 'react-native';
+import { Linking, StyleSheet } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { DarkColors, LightColors } from '@/constants/theme';
@@ -20,6 +20,7 @@ import {
   foldReactions,
   formatMessageTime,
   formatReactionText,
+  onlyDirectMessages,
   reactionMatchesTarget,
   sourceAppUrl,
 } from './ConversationSection';
@@ -125,6 +126,16 @@ const channelButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance
       typeof n.props.onPress === 'function' &&
       /^Send via /.test(String(n.props.accessibilityLabel)),
   );
+
+// The section's outer container View, by its "Conversations with <name>" accessibility label.
+const sectionContainer = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.find(
+    (n) => typeof n.type === 'string' && n.props.accessibilityLabel === 'Conversations with Ada',
+  );
+
+// The messages ScrollView, by the DOM id the component sets on it.
+const scrollView = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.find((n) => n.props.id === CONVERSATION_SCROLL_ID);
 
 // Every emoji-only fallback reaction bubble, by its "… reaction: reacted …" accessibility label.
 const reactionOnlyLabels = (tree: TestRenderer.ReactTestRenderer): string[] =>
@@ -389,6 +400,21 @@ describe('ConversationSection pure helpers', () => {
     ]);
   });
 
+  it('should keep only 1:1 messages and drop every group-chat row', () => {
+    const items = [
+      item({ id: 'messages:1', text: 'just us' }),
+      item({ id: 'messages:2', text: 'who is driving?', isGroup: true, chatId: 200, chatName: 'Weekend Trip', senderName: 'Bob' }),
+      item({ id: 'whatsapp:3', source: 'whatsapp', text: 'see you' }),
+    ];
+
+    const direct = onlyDirectMessages(items);
+
+    expect(direct.map((i) => i.id)).toEqual(['messages:1', 'whatsapp:3']);
+    // Tolerates a missing/empty input.
+    expect(onlyDirectMessages(undefined)).toEqual([]);
+    expect(onlyDirectMessages([])).toEqual([]);
+  });
+
   it('should build themed-scrollbar CSS scoped to the conversation scroll id, following the palette', () => {
     const darkCss = conversationScrollbarCss(DarkColors);
     const lightCss = conversationScrollbarCss(LightColors);
@@ -479,11 +505,11 @@ describe('ConversationSection', () => {
     );
   });
 
-  it('should render a group message with its sender and group name', async () => {
+  it('should filter out group-chat messages, rendering only the 1:1 conversation', async () => {
     const fetchThread = jest.fn(async () =>
       makeResult({
         items: [
-          item({ id: 'messages:10', text: 'coffee?', macSeconds: 1000, date: '2026-03-14T17:00:00Z' }),
+          item({ id: 'messages:10', text: 'just the two of us', macSeconds: 1000, date: '2026-03-14T17:00:00Z' }),
           item({
             id: 'messages:12',
             text: 'who is driving?',
@@ -502,181 +528,80 @@ describe('ConversationSection', () => {
       <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
     );
 
-    // Groups start collapsed, so expand the Weekend Trip thread to reveal its message row.
-    const groupHeader = groupHeaders(tree)[0];
-    act(() => groupHeader.props.onPress());
-
     const labels = bubbleLabels(tree);
 
-    // The group row is attributed to its sender + group; the 1:1 row keeps its plain label.
-    expect(labels[0]).toContain('Messages message: coffee?');
-    expect(labels[1]).toBe('Messages group Weekend Trip message from Bob: who is driving?');
-    // The sender · group header is visible in the rendered row.
-    expect(hasText(tree, 'Bob · Weekend Trip')).toBe(true);
+    // Only the direct 1:1 message renders; the group row — and its group header / sender / name —
+    // is filtered out entirely, so no group surface appears in a person's conversation.
+    expect(labels).toEqual(['Messages message: just the two of us']);
+    expect(groupHeaders(tree)).toHaveLength(0);
+    expect(hasText(tree, 'who is driving?')).toBe(false);
+    expect(hasText(tree, 'Weekend Trip')).toBe(false);
+    expect(hasText(tree, 'Bob')).toBe(false);
   });
 
-  it('should wrap a group conversation in a collapsible header that is collapsed by default', async () => {
-    const fetchThread = jest.fn(async () =>
-      makeResult({
-        items: [
-          item({
-            id: 'messages:12',
-            text: 'who is driving?',
-            isGroup: true,
-            chatId: 200,
-            chatName: 'Weekend Trip',
-            senderName: 'Bob',
-          }),
-        ],
-      }),
-    );
+  it('should page older instead of showing a false empty state when a whole page is group-only', async () => {
+    // First page is entirely group messages (filtered to nothing) but more history remains; the
+    // auto-pager pulls the OLDER page, which carries the 1:1 message — so no false "no messages".
+    const fetchThread = jest.fn();
+    fetchThread
+      .mockResolvedValueOnce(
+        makeResult({
+          hasMore: true,
+          nextCursor: 500,
+          items: [
+            item({ id: 'messages:12', text: 'group only', macSeconds: 900, isGroup: true, chatId: 200, chatName: 'Weekend Trip', senderName: 'Bob' }),
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeResult({
+          hasMore: false,
+          nextCursor: null,
+          items: [item({ id: 'messages:1', text: 'the direct one', macSeconds: 400 })],
+        }),
+      );
 
     const tree = await renderAsync(
       <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
     );
+    // Flush the auto-pager's older fetch + its state commit.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
 
-    const headers = groupHeaders(tree);
-    const bubbles = bubbleLabels(tree);
-
-    // A single accordion header for the thread, COLLAPSED by default (its message is hidden until the
-    // user expands it), while the header itself stays visible.
-    expect(headers).toHaveLength(1);
-    expect(headers[0].props.accessibilityLabel).toBe(
-      'Weekend Trip group conversation, 1 message. Expand',
-    );
-    expect(headers[0].props.accessibilityState).toEqual({ expanded: false });
-    expect(bubbles).toEqual([]);
+    // Two fetches: the first (group-only) page, then the older page threaded with the raw cursor.
+    expect(fetchThread).toHaveBeenCalledTimes(2);
+    expect(fetchThread).toHaveBeenLastCalledWith(expect.objectContaining({ beforeMacSeconds: 500 }));
+    // The 1:1 message from the older page is what renders — never a false empty state.
+    expect(bubbleLabels(tree)).toEqual(['Messages message: the direct one']);
+    expect(hasText(tree, 'No conversation yet.')).toBe(false);
   });
 
-  it('should expand a collapsed group when its header is tapped, then collapse again', async () => {
-    const fetchThread = jest.fn(async () =>
-      makeResult({
-        items: [
-          item({
-            id: 'messages:12',
-            text: 'who is driving?',
-            isGroup: true,
-            chatId: 200,
-            chatName: 'Weekend Trip',
-            senderName: 'Bob',
-          }),
-        ],
-      }),
+  it('should fill the pane height and pin the compose in fillHeight mode, leaving the embedded default intact', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [item({ id: 'messages:1', text: 'hi there' })] }));
+
+    // PANE: fillHeight → the section container flexes to fill the pane and the messages ScrollView
+    // flexes (no fixed max-height), so the compose bar pins to the bottom.
+    const paneTree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} fillHeight />,
     );
+    expect(StyleSheet.flatten(sectionContainer(paneTree).props.style).flex).toBe(1);
+    const paneScroll = StyleSheet.flatten(scrollView(paneTree).props.style);
+    expect(paneScroll.flex).toBe(1);
+    expect(paneScroll.maxHeight).toBeUndefined();
+    expect(composeInput(paneTree).props.accessibilityLabel).toBe('Message');
 
-    const tree = await renderAsync(
-      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    // EMBEDDED (default): NOT full-height — the section keeps its natural height and the list keeps
+    // its bounded max-height, while the compose still renders.
+    const embeddedTree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} />,
     );
-
-    // Collapsed by default: the group's message is hidden.
-    expect(bubbleLabels(tree)).toEqual([]);
-
-    // Tapping the header expands the group and reveals its message.
-    const header = groupHeaders(tree)[0];
-    act(() => header.props.onPress());
-
-    const afterExpand = bubbleLabels(tree);
-    const expandedHeader = groupHeaders(tree)[0];
-
-    expect(afterExpand).toEqual(['Messages group Weekend Trip message from Bob: who is driving?']);
-    expect(expandedHeader.props.accessibilityState).toEqual({ expanded: true });
-
-    // Tapping again collapses it back (message hidden once more).
-    act(() => expandedHeader.props.onPress());
-
-    expect(bubbleLabels(tree)).toEqual([]);
-  });
-
-  it('should expand each group independently, leaving other groups collapsed', async () => {
-    const fetchThread = jest.fn(async () =>
-      makeResult({
-        items: [
-          item({ id: 'messages:12', text: 'who is driving?', macSeconds: 1000, date: '2026-03-14T17:00:00Z', isGroup: true, chatId: 200, chatName: 'Weekend Trip', senderName: 'Bob' }),
-          item({ id: 'messages:13', text: 'dinner tonight?', macSeconds: 1100, date: '2026-03-14T17:05:00Z', isGroup: true, chatId: 300, chatName: 'Book Club', senderName: 'Cara' }),
-        ],
-      }),
-    );
-
-    const tree = await renderAsync(
-      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
-    );
-
-    // Both groups start collapsed, so neither message renders.
-    expect(bubbleLabels(tree)).toEqual([]);
-
-    // Expand only Weekend Trip: its message shows; Book Club stays collapsed.
-    const weekendHeader = groupHeaders(tree).find((h) =>
-      /Weekend Trip/.test(String(h.props.accessibilityLabel)),
-    )!;
-    act(() => weekendHeader.props.onPress());
-
-    const afterExpand = bubbleLabels(tree);
-    const bookClubHeader = groupHeaders(tree).find((h) =>
-      /Book Club/.test(String(h.props.accessibilityLabel)),
-    )!;
-
-    expect(afterExpand).toEqual(['Messages group Weekend Trip message from Bob: who is driving?']);
-    expect(bookClubHeader.props.accessibilityState).toEqual({ expanded: false });
-  });
-
-  it('should open the source app when a WhatsApp group row is pressed', async () => {
-    const fetchThread = jest.fn(async () =>
-      makeResult({
-        items: [
-          item({
-            id: 'whatsapp:30',
-            source: 'whatsapp',
-            text: 'who is driving?',
-            isGroup: true,
-            chatId: 200,
-            chatName: 'Weekend Trip',
-            senderName: 'Bob',
-          }),
-        ],
-      }),
-    );
-    const tree = await renderAsync(
-      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
-    );
-
-    // Expand the collapsed group first so its message row (the pressable link) is rendered.
-    act(() => groupHeaders(tree)[0].props.onPress());
-
-    const link = linkRows(tree)[0];
-    act(() => link.props.onPress());
-
-    expect(link.props.accessibilityLabel).toBe('Open in WhatsApp');
-    expect(Linking.openURL).toHaveBeenCalledWith('whatsapp://');
-  });
-
-  it('should open Messages when a Messages group row is pressed', async () => {
-    const fetchThread = jest.fn(async () =>
-      makeResult({
-        items: [
-          item({
-            id: 'messages:40',
-            source: 'messages',
-            text: 'dinner tonight?',
-            isGroup: true,
-            chatId: 300,
-            chatName: 'Book Club',
-            senderName: 'Cara',
-          }),
-        ],
-      }),
-    );
-    const tree = await renderAsync(
-      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
-    );
-
-    // Expand the collapsed group first so its message row (the pressable link) is rendered.
-    act(() => groupHeaders(tree)[0].props.onPress());
-
-    const link = linkRows(tree)[0];
-    act(() => link.props.onPress());
-
-    expect(link.props.accessibilityLabel).toBe('Open in Messages');
-    expect(Linking.openURL).toHaveBeenCalledWith('imessage://');
+    expect(StyleSheet.flatten(sectionContainer(embeddedTree).props.style).flex).toBeUndefined();
+    expect(StyleSheet.flatten(scrollView(embeddedTree).props.style).maxHeight).toBe(340);
+    expect(composeInput(embeddedTree).props.accessibilityLabel).toBe('Message');
   });
 
   it('should deep-link a 1:1 Messages row to the person conversation via their handle', async () => {
@@ -1035,7 +960,7 @@ describe('ConversationSection compose bar', () => {
     expect(sendButton(tree).props.accessibilityState).toEqual({ disabled: false });
   });
 
-  it('should send directly, clear the input, log a touchpoint, and reflect the sent message', async () => {
+  it('should send directly, clear the input, log a touchpoint, and reflect the sent message with no "Sent ✓" note', async () => {
     const fetchThread = jest.fn(async () => makeResult({ items: [item({ text: 'earlier' })] }));
     const sendMessage = jest.fn(async () => ({ ok: true }));
     const logTouchpoint = jest.fn();
@@ -1058,7 +983,8 @@ describe('ConversationSection compose bar', () => {
     expect(logTouchpoint).toHaveBeenCalledWith('p1', 'text');
     expect(composeInput(tree).props.value).toBe('');
     expect(bubbleLabels(tree).some((l) => l.includes('message from you: See you at 5'))).toBe(true);
-    expect(hasText(tree, 'Sent ✓')).toBe(true);
+    // The positive "Sent ✓" confirmation caption was removed — the sent bubble itself is the feedback.
+    expect(hasText(tree, 'Sent ✓')).toBe(false);
   });
 
   it('should fall back to copy-and-open on a permission denial, keep the text, and hint one-tap send', async () => {

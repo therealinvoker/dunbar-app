@@ -5,7 +5,6 @@ import {
   type NativeSyntheticEvent,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   TextInput,
   type TextInputKeyPressEventData,
@@ -332,11 +331,13 @@ export default function TodayStream() {
 }
 
 /**
- * The RIGHT pane of the desktop two-pane inbox: a header (avatar + name, pressable
- * to open the full person detail) above the selected friend's live
- * {@link ConversationSection}, with its own vertical scroll. The section is handed
- * the SAME props `person/[id].tsx` passes — `personId`, `personName` (display-name
- * ordered), `handle` (`phone ?? email`), `phone`, `preferredTextChannel` — minus
+ * The RIGHT pane of the desktop two-pane inbox: a fixed header (avatar + name,
+ * pressable to open the full person detail) above the selected friend's live
+ * {@link ConversationSection}, rendered in `fillHeight` (PANE) mode so it fills the
+ * pane — the messages region scrolls and the compose bar pins to the bottom (like
+ * Messages/WhatsApp) rather than flowing inline. The section is handed the SAME props
+ * `person/[id].tsx` passes — `personId`, `personName` (display-name ordered), `handle`
+ * (`phone ?? email`), `phone`, `preferredTextChannel` — plus `fillHeight`, and minus
  * the optional `focus`/`linkedin` (no deep-link context or LinkedIn surface here).
  * `ConversationSection` renders nothing without the desktop message bridge, which is
  * fine: this pane only exists inside the shell, where the bridge is present.
@@ -369,18 +370,18 @@ const RightPaneChat = memo(function RightPaneChat({
           </Muted>
         </View>
       </Pressable>
-      <ScrollView
-        style={styles.rightScroll}
-        contentContainerStyle={styles.rightScrollContent}
-        showsVerticalScrollIndicator={false}>
+      {/* Full-height chat: no outer page-scroll here — `ConversationSection` in `fillHeight` mode owns
+          its own scrolling messages region and pins the compose bar to the bottom of the pane. */}
+      <View style={styles.rightChatFill}>
         <ConversationSection
           personId={person.id}
           personName={name}
           handle={person.phone ?? person.email ?? undefined}
           phone={person.phone ?? undefined}
           preferredTextChannel={person.preferredTextChannel}
+          fillHeight
         />
-      </ScrollView>
+      </View>
     </View>
   );
 });
@@ -851,10 +852,10 @@ const makeStyles = (c: Palette) =>
       fontSize: 12,
       color: c.accent,
     },
-    rightScroll: {
+    // Full-height chat container for the right pane: flexes to fill the pane below the header so the
+    // embedded `ConversationSection` (fillHeight) can scroll its messages and pin its compose bar.
+    rightChatFill: {
       flex: 1,
-    },
-    rightScrollContent: {
       paddingHorizontal: Spacing.xl,
       paddingVertical: Spacing.lg,
     },
