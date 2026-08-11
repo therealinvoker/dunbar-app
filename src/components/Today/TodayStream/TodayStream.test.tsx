@@ -57,6 +57,37 @@ jest.mock('@/lib/text-client', () => {
   return { ...actual, openText: jest.fn(async () => true) };
 });
 
+// Desktop-shell + viewport gate for the two-pane (master/detail) layout. Both default
+// to the single-pane path (no shell, phone-width) so every existing test keeps its
+// navigate-on-press behaviour; the two-pane tests flip them on. `desktopRailInset`
+// mirrors the real 188px rail so the width math matches production.
+let mockIsDesktopShell = false;
+jest.mock('@/lib/desktop-shell', () => ({
+  isDesktopShell: () => mockIsDesktopShell,
+  desktopRailInset: () => (mockIsDesktopShell ? 188 : 0),
+  DESKTOP_RAIL_WIDTH: 188,
+}));
+
+let mockWindowWidth = 390;
+jest.mock('react-native/Libraries/Utilities/useWindowDimensions', () => ({
+  __esModule: true,
+  default: () => ({ width: mockWindowWidth, height: 844, scale: 2, fontScale: 1 }),
+}));
+
+// The right pane renders the heavy ConversationSection (its own bridge/threads). Mock it
+// to a marker exposing the props the pane threaded in, so the two-pane tests can assert
+// the RIGHT person + prop mapping without exercising the desktop message stack in jsdom.
+jest.mock('@/components/ConversationSection', () => {
+  const { Text } = jest.requireActual('react-native');
+  return {
+    ConversationSection: (props: Record<string, unknown>) => (
+      <Text testID="conversation-section" {...props}>
+        conversation-section
+      </Text>
+    ),
+  };
+});
+
 let mockNudges: Person[] = [];
 let mockPeople: Person[] = [];
 let mockSettings: Record<string, string | undefined> = {};
@@ -263,6 +294,8 @@ describe('TodayStream', () => {
     mockOpenText.mockClear().mockResolvedValue(true);
     mockIsWhatsappAutoSendAvailable.mockClear().mockReturnValue(false);
     mockSendWhatsappAuto.mockClear().mockResolvedValue({ ok: false, status: 'unsupported' });
+    mockIsDesktopShell = false;
+    mockWindowWidth = 390;
   });
 
   it('should render the inbox header', () => {
@@ -589,5 +622,146 @@ describe('TodayStream', () => {
     expect(replyToggleFor(tree, 'amy')).toBeUndefined();
     // The row itself still renders and still opens the detail path.
     expect(rowFor(tree, 'amy')).toBeDefined();
+  });
+
+  // ── Desktop two-pane (master/detail) layout ──
+  // Gated on the desktop shell AND a wide-enough usable width (window − 188px rail ≥ 900).
+  // Enable it by flipping the shell flag on and widening the mocked window past the breakpoint.
+  describe('two-pane (desktop master/detail)', () => {
+    /** The mocked ConversationSection marker (only mounted in two-pane mode with a selection). */
+    const conversationSection = (tree: TestRenderer.ReactTestRenderer) =>
+      tree.root.findAll((n) => n.props.testID === 'conversation-section')[0];
+
+    function enableTwoPane(): void {
+      mockIsDesktopShell = true;
+      // 188 rail + 900 usable = 1088; go comfortably above the breakpoint.
+      mockWindowWidth = 1400;
+    }
+
+    it('should keep navigating on row press in single-pane mode (behaviour preserved)', () => {
+      // Wide window but NOT the desktop shell → single-pane; a press must still navigate.
+      mockIsDesktopShell = false;
+      mockWindowWidth = 1400;
+      mockPeople = [makePerson('amy', 'Amy Adams')];
+
+      const tree = render();
+      act(() => {
+        rowFor(tree, 'amy').props.onPress();
+      });
+
+      expect(mockPush).toHaveBeenCalledWith('/person/amy');
+      // No split pane in single-pane mode.
+      expect(conversationSection(tree)).toBeUndefined();
+    });
+
+    it('should stay single-pane in the shell when the viewport is too narrow', () => {
+      mockIsDesktopShell = true;
+      // 700 − 188 rail = 512 usable, below the 900 breakpoint → single-pane.
+      mockWindowWidth = 700;
+      mockPeople = [makePerson('amy', 'Amy Adams')];
+
+      const tree = render();
+      act(() => {
+        rowFor(tree, 'amy').props.onPress();
+      });
+
+      expect(mockPush).toHaveBeenCalledWith('/person/amy');
+    });
+
+    it('should show the empty-state placeholder when nothing is selected', () => {
+      enableTwoPane();
+      mockPeople = [makePerson('amy', 'Amy Adams')];
+
+      const tree = render();
+
+      expect(
+        tree.root.findAll((n) => n.props.testID === 'today-two-pane-empty')[0],
+      ).toBeDefined();
+      // Nothing selected yet → no chat rendered.
+      expect(conversationSection(tree)).toBeUndefined();
+      expect(treeText(tree)).toContain('Select a conversation');
+    });
+
+    it('should select the person and render their ConversationSection on row press (no navigation)', () => {
+      enableTwoPane();
+      mockPeople = [makePerson('amy', 'Amy Adams', { email: 'amy@example.com' })];
+
+      const tree = render();
+      act(() => {
+        rowFor(tree, 'amy').props.onPress();
+      });
+
+      // Two-pane: the press SELECTS instead of navigating.
+      expect(mockPush).not.toHaveBeenCalled();
+      const section = conversationSection(tree);
+      expect(section).toBeDefined();
+      // The right pane threads the SAME prop mapping person/[id].tsx uses.
+      expect(section.props.personId).toBe('amy');
+      expect(section.props.personName).toBe('Amy Adams');
+      expect(section.props.handle).toBe('5551234567'); // phone ?? email
+      expect(section.props.phone).toBe('5551234567');
+      // The empty placeholder is gone once a chat is shown.
+      expect(
+        tree.root.findAll((n) => n.props.testID === 'today-two-pane-empty')[0],
+      ).toBeUndefined();
+    });
+
+    it('should fall back to email as the handle when a friend has no phone', () => {
+      enableTwoPane();
+      mockPeople = [makePerson('amy', 'Amy Adams', { phone: undefined, email: 'amy@x.com' })];
+
+      const tree = render();
+      act(() => {
+        rowFor(tree, 'amy').props.onPress();
+      });
+
+      const section = conversationSection(tree);
+      expect(section.props.handle).toBe('amy@x.com');
+      expect(section.props.phone).toBeUndefined();
+    });
+
+    it('should select from a reminder row press and open the right pane', () => {
+      enableTwoPane();
+      const now = new Date();
+      mockPeople = [
+        makePerson('bday', 'Birthday Friend', {
+          birthday: { month: now.getMonth() + 1, day: now.getDate(), year: null },
+        }),
+      ];
+
+      const tree = render();
+      act(() => {
+        tree.root.findAll((n) => n.props.testID === 'reminder-row-bday')[0].props.onPress();
+      });
+
+      expect(mockPush).not.toHaveBeenCalled();
+      expect(conversationSection(tree).props.personId).toBe('bday');
+    });
+
+    it('should hide the inline reply affordance in two-pane mode (right pane composes)', () => {
+      enableTwoPane();
+      mockPeople = [makePerson('amy', 'Amy Adams')];
+
+      const tree = render();
+
+      // The inline quick-reply is redundant beside the right-pane composer.
+      expect(replyToggleFor(tree, 'amy')).toBeUndefined();
+    });
+
+    it('should open the full person detail from the right-pane header', () => {
+      enableTwoPane();
+      mockPeople = [makePerson('amy', 'Amy Adams')];
+
+      const tree = render();
+      act(() => {
+        rowFor(tree, 'amy').props.onPress();
+      });
+      const header = tree.root.findAll((n) => n.props.testID === 'right-pane-header-amy')[0];
+      act(() => {
+        header.props.onPress();
+      });
+
+      expect(mockPush).toHaveBeenCalledWith('/person/amy');
+    });
   });
 });

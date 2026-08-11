@@ -5,9 +5,11 @@ import {
   type NativeSyntheticEvent,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   TextInput,
   type TextInputKeyPressEventData,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -15,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { ConversationSection } from '@/components/ConversationSection';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { lightCardLift, type Palette, Radius, Spacing } from '@/constants/theme';
 import { addTouchpoint } from '@/data/repository';
@@ -32,7 +35,7 @@ import {
   parseScope,
   selectBirthdaysToday,
 } from '@/lib/birthdays';
-import { desktopRailInset } from '@/lib/desktop-shell';
+import { desktopRailInset, isDesktopShell } from '@/lib/desktop-shell';
 import { openDesktopTextComposer, sendDesktopMessage } from '@/lib/desktop-text';
 import { formatRelative } from '@/lib/format';
 import { getThread, isMessagesThreadAvailable } from '@/lib/messages-bridge';
@@ -62,12 +65,31 @@ import { isWhatsappAutoSendAvailable, sendWhatsappAuto } from '@/lib/whatsapp-se
  * existing person detail; a reminder row's trailing "Text" affordance reaches out
  * through the shared reach-out launcher (`useReachOut`), exactly as on the classic
  * deck's connect card. No new send logic lives here.
+ *
+ * DESKTOP TWO-PANE: inside the Electron shell, when the usable width (window width
+ * minus the {@link desktopRailInset}) clears {@link TWO_PANE_MIN_WIDTH}, the stream
+ * becomes a master/detail split — the list stays on the LEFT and clicking a row
+ * SELECTS that person, opening their full {@link ConversationSection} chat in the
+ * RIGHT pane (empty-state placeholder until something is picked) instead of
+ * navigating to `/person/[id]`. Below the breakpoint, or on the phone / a plain
+ * browser (no shell), the single-pane behaviour is unchanged: a row press still
+ * navigates to the person detail. The split is a pure presentation/layout concern;
+ * `buildTodayStream` ordering is untouched.
  */
 
 /** Max birthday cards to lead with (mirrors the classic deck's cap). */
 const BIRTHDAY_CAP = 6;
 /** Only surface conversations touched within this window as "recent". */
 const CONVERSATION_WINDOW_MS = 45 * 24 * 60 * 60 * 1000;
+/**
+ * Minimum USABLE width (px, window width AFTER subtracting the 188px desktop rail
+ * inset) at which the Today inbox splits into the two-pane master/detail layout on
+ * desktop. Below this the list stays single-pane so the chat pane never gets
+ * squeezed. ~900px leaves a comfortable ~360px list + ~540px chat after the rail.
+ */
+const TWO_PANE_MIN_WIDTH = 900;
+/** Master-list content width (px) in two-pane mode; the rail inset is added on top. */
+const LEFT_PANE_LIST_WIDTH = 360;
 
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 
@@ -179,18 +201,51 @@ export default function TodayStream() {
 
   const railInset = Platform.OS === 'web' ? desktopRailInset() : 0;
 
+  // Two-pane (master/detail) gate: ONLY inside the desktop shell AND once the
+  // usable width (window minus the rail inset) clears the breakpoint. Below it, or
+  // on the phone / a plain browser, we stay single-pane and rows navigate as before.
+  const { width } = useWindowDimensions();
+  const twoPane = isDesktopShell() && width - railInset >= TWO_PANE_MIN_WIDTH;
+
+  // Selection lives HERE (the stream owns the master list): the id of the row whose
+  // chat is shown in the right pane. Only READ in two-pane mode — single-pane rows
+  // navigate instead and never consult it — so a value set on a wide desktop simply
+  // lies dormant if the window is narrowed to one pane, and transparently restores
+  // that person's chat if it's widened back. No effect/cleanup needed.
+  const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
+
   const renderItem = ({ item }: { item: StreamItem }) => {
     switch (item.kind) {
       case 'conversation':
-        return <ConversationRow conversation={item.conversation} styles={styles} />;
+        return (
+          <ConversationRow
+            conversation={item.conversation}
+            styles={styles}
+            twoPane={twoPane}
+            selected={twoPane && selectedPersonId === item.conversation.personId}
+            onSelect={setSelectedPersonId}
+          />
+        );
       case 'birthday':
-        return <ReminderRow person={item.person} variant="birthday" styles={styles} />;
+        return (
+          <ReminderRow
+            person={item.person}
+            variant="birthday"
+            styles={styles}
+            twoPane={twoPane}
+            selected={twoPane && selectedPersonId === item.person.id}
+            onSelect={setSelectedPersonId}
+          />
+        );
       case 'nudge':
         return (
           <ReminderRow
             person={item.person}
             variant={item.reconnect ? 'reconnect' : 'nudge'}
             styles={styles}
+            twoPane={twoPane}
+            selected={twoPane && selectedPersonId === item.person.id}
+            onSelect={setSelectedPersonId}
           />
         );
       case 'caughtUp':
@@ -215,30 +270,129 @@ export default function TodayStream() {
     }
   };
 
+  // In two-pane mode the rail inset is reserved by the LEFT pane wrapper, so the
+  // list's own content padding drops it (avoiding a double inset); single-pane
+  // keeps insetting the list content exactly as before.
+  const list = (
+    <FlatList
+      data={items}
+      keyExtractor={(item) => item.key}
+      renderItem={renderItem}
+      contentContainerStyle={[
+        styles.listContent,
+        {
+          paddingLeft: twoPane ? undefined : railInset,
+          paddingBottom: insets.bottom + Spacing.xxxl,
+        },
+      ]}
+      ListHeaderComponent={
+        <View style={styles.header}>
+          <Eyebrow>{todayLabel()}</Eyebrow>
+          <Display style={styles.headline}>
+            Your <DisplayEm>inbox</DisplayEm>
+          </Display>
+          <Muted style={styles.subhead}>
+            Recent conversations, nudges, and birthdays — all in one place.
+          </Muted>
+        </View>
+      }
+      showsVerticalScrollIndicator={false}
+    />
+  );
+
+  if (twoPane) {
+    const selectedPerson = selectedPersonId ? liveById.get(selectedPersonId) : undefined;
+    return (
+      <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
+        <View style={styles.split}>
+          {/* LEFT: the master list, held to a fixed width and inset past the rail. */}
+          <View style={[styles.leftPane, { paddingLeft: railInset, width: railInset + LEFT_PANE_LIST_WIDTH }]}>
+            {list}
+          </View>
+          {/* RIGHT: the selected person's full chat, or a placeholder when nothing's picked. */}
+          <View style={styles.rightPane}>
+            {selectedPerson ? (
+              <RightPaneChat person={selectedPerson} styles={styles} />
+            ) : (
+              <EmptyPane styles={styles} />
+            )}
+          </View>
+        </View>
+        {assistantDialog}
+      </View>
+    );
+  }
+
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
-      <FlatList
-        data={items}
-        keyExtractor={(item) => item.key}
-        renderItem={renderItem}
-        contentContainerStyle={[
-          styles.listContent,
-          { paddingLeft: railInset, paddingBottom: insets.bottom + Spacing.xxxl },
-        ]}
-        ListHeaderComponent={
-          <View style={styles.header}>
-            <Eyebrow>{todayLabel()}</Eyebrow>
-            <Display style={styles.headline}>
-              Your <DisplayEm>inbox</DisplayEm>
-            </Display>
-            <Muted style={styles.subhead}>
-              Recent conversations, nudges, and birthdays — all in one place.
-            </Muted>
-          </View>
-        }
-        showsVerticalScrollIndicator={false}
-      />
+      {list}
       {assistantDialog}
+    </View>
+  );
+}
+
+/**
+ * The RIGHT pane of the desktop two-pane inbox: a header (avatar + name, pressable
+ * to open the full person detail) above the selected friend's live
+ * {@link ConversationSection}, with its own vertical scroll. The section is handed
+ * the SAME props `person/[id].tsx` passes — `personId`, `personName` (display-name
+ * ordered), `handle` (`phone ?? email`), `phone`, `preferredTextChannel` — minus
+ * the optional `focus`/`linkedin` (no deep-link context or LinkedIn surface here).
+ * `ConversationSection` renders nothing without the desktop message bridge, which is
+ * fine: this pane only exists inside the shell, where the bridge is present.
+ */
+const RightPaneChat = memo(function RightPaneChat({
+  person,
+  styles,
+}: {
+  person: Person;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const router = useRouter();
+  const displayName = useDisplayName();
+  const name = displayName(person.name);
+  return (
+    <View style={styles.rightPaneInner}>
+      <Pressable
+        testID={`right-pane-header-${person.id}`}
+        onPress={() => router.push(`/person/${person.id}`)}
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${name}'s profile`}
+        style={({ pressed }) => [styles.rightHeader, pressed && styles.rowPressed]}>
+        <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={40} />
+        <View style={styles.rightHeaderBody}>
+          <Title style={styles.rightHeaderName} numberOfLines={1}>
+            {name}
+          </Title>
+          <Muted style={styles.rightHeaderHint} numberOfLines={1}>
+            View profile
+          </Muted>
+        </View>
+      </Pressable>
+      <ScrollView
+        style={styles.rightScroll}
+        contentContainerStyle={styles.rightScrollContent}
+        showsVerticalScrollIndicator={false}>
+        <ConversationSection
+          personId={person.id}
+          personName={name}
+          handle={person.phone ?? person.email ?? undefined}
+          phone={person.phone ?? undefined}
+          preferredTextChannel={person.preferredTextChannel}
+        />
+      </ScrollView>
+    </View>
+  );
+});
+
+/** The right pane's resting state: a centred, muted placeholder until a row is picked. */
+function EmptyPane({ styles }: { styles: ReturnType<typeof makeStyles> }) {
+  return (
+    <View style={styles.emptyPane} testID="today-two-pane-empty">
+      <Display style={styles.emptyTitle}>Select a conversation</Display>
+      <Muted style={styles.emptyHint}>
+        Pick someone on the left to see your chat with them here.
+      </Muted>
     </View>
   );
 }
@@ -283,10 +437,19 @@ const ReminderRow = memo(function ReminderRow({
   person,
   variant,
   styles,
+  twoPane,
+  selected,
+  onSelect,
 }: {
   person: Person;
   variant: ReminderVariant;
   styles: ReturnType<typeof makeStyles>;
+  /** Desktop master/detail mode: a row press SELECTS (opens the right pane) instead of navigating. */
+  twoPane: boolean;
+  /** True when this row is the one shown in the right pane — gets the selected background. */
+  selected: boolean;
+  /** Selection setter owned by `TodayStream`; called on press in two-pane mode. */
+  onSelect: (id: string) => void;
 }) {
   const router = useRouter();
   const displayName = useDisplayName();
@@ -306,10 +469,15 @@ const ReminderRow = memo(function ReminderRow({
       <View style={styles.rowLine}>
         <Pressable
           testID={`reminder-row-${person.id}`}
-          onPress={() => router.push(`/person/${person.id}`)}
+          onPress={() => (twoPane ? onSelect(person.id) : router.push(`/person/${person.id}`))}
           accessibilityRole="button"
           accessibilityLabel={`Open ${name}`}
-          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}>
+          accessibilityState={twoPane ? { selected } : undefined}
+          style={({ pressed }) => [
+            styles.row,
+            selected && styles.rowSelected,
+            pressed && styles.rowPressed,
+          ]}>
           <Avatar id={person.id} initials={person.initials} photoUri={person.photoUri} size={46} />
           <View style={styles.rowBody}>
             <View style={styles.rowTop}>
@@ -347,13 +515,28 @@ const ReminderRow = memo(function ReminderRow({
  * resolution + send primitives as the desktop compose bar (see the quick-reply
  * helper), preferring the aggressive WhatsApp auto-send bridge with a prefill
  * fallback. Read-only stream items (birthday/nudge/caughtUp/end) never render it.
+ *
+ * In two-pane mode the inline "Reply" affordance is HIDDEN: the right pane already
+ * hosts a full {@link ConversationSection} composer, so an in-row quick-reply would
+ * be redundant (and would compete with the pane). It stays in single-pane mode,
+ * where there is no side chat. A press then SELECTS the row (opening the right
+ * pane) rather than navigating to `/person/[id]`.
  */
 const ConversationRow = memo(function ConversationRow({
   conversation,
   styles,
+  twoPane,
+  selected,
+  onSelect,
 }: {
   conversation: StreamConversation;
   styles: ReturnType<typeof makeStyles>;
+  /** Desktop master/detail mode: a row press SELECTS (opens the right pane) instead of navigating. */
+  twoPane: boolean;
+  /** True when this row is the one shown in the right pane — gets the selected background. */
+  selected: boolean;
+  /** Selection setter owned by `TodayStream`; called on press in two-pane mode. */
+  onSelect: (id: string) => void;
 }) {
   const router = useRouter();
   const displayName = useDisplayName();
@@ -497,10 +680,19 @@ const ConversationRow = memo(function ConversationRow({
       <View style={styles.rowLine}>
         <Pressable
           testID={`conversation-row-${conversation.personId}`}
-          onPress={() => router.push(`/person/${conversation.personId}`)}
+          onPress={() =>
+            twoPane
+              ? onSelect(conversation.personId)
+              : router.push(`/person/${conversation.personId}`)
+          }
           accessibilityRole="button"
           accessibilityLabel={`Open conversation with ${name}`}
-          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}>
+          accessibilityState={twoPane ? { selected } : undefined}
+          style={({ pressed }) => [
+            styles.row,
+            selected && styles.rowSelected,
+            pressed && styles.rowPressed,
+          ]}>
           <Avatar
             id={conversation.personId}
             initials={conversation.initials}
@@ -521,7 +713,7 @@ const ConversationRow = memo(function ConversationRow({
             ) : null}
           </View>
         </Pressable>
-        {canReply ? (
+        {canReply && !twoPane ? (
           <Pressable
             testID={`conversation-reply-toggle-${conversation.personId}`}
             onPress={() => setReplyOpen((open) => !open)}
@@ -533,7 +725,7 @@ const ConversationRow = memo(function ConversationRow({
           </Pressable>
         ) : null}
       </View>
-      {replyOpen && canReply ? (
+      {replyOpen && canReply && !twoPane ? (
         <View style={styles.replyBox}>
           <View style={styles.replyRow}>
             <TextInput
@@ -620,6 +812,67 @@ const makeStyles = (c: Palette) =>
     listContent: {
       paddingHorizontal: Spacing.xl,
     },
+    // Desktop two-pane (master/detail) shell: the list on the left, the chat on the right.
+    split: {
+      flex: 1,
+      flexDirection: 'row',
+    },
+    // LEFT pane: fixed-width master list (width incl. the rail inset is set inline), with a
+    // hairline separating it from the right chat pane.
+    leftPane: {
+      borderRightWidth: StyleSheet.hairlineWidth,
+      borderRightColor: c.border,
+    },
+    // RIGHT pane: fills the remaining width and hosts the selected chat / empty placeholder.
+    rightPane: {
+      flex: 1,
+    },
+    rightPaneInner: {
+      flex: 1,
+    },
+    // The right pane's header: avatar + name, pressable to open the full person detail.
+    rightHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      paddingHorizontal: Spacing.xl,
+      paddingVertical: Spacing.md,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: c.border,
+    },
+    rightHeaderBody: {
+      flex: 1,
+      gap: 2,
+    },
+    rightHeaderName: {
+      fontSize: 16,
+    },
+    rightHeaderHint: {
+      fontSize: 12,
+      color: c.accent,
+    },
+    rightScroll: {
+      flex: 1,
+    },
+    rightScrollContent: {
+      paddingHorizontal: Spacing.xl,
+      paddingVertical: Spacing.lg,
+    },
+    // The right pane's resting placeholder before a conversation is chosen.
+    emptyPane: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: Spacing.sm,
+      paddingHorizontal: Spacing.xxxl,
+    },
+    emptyTitle: {
+      textAlign: 'center',
+    },
+    emptyHint: {
+      textAlign: 'center',
+      fontSize: 13,
+    },
     header: {
       gap: Spacing.xs,
       paddingBottom: Spacing.lg,
@@ -649,6 +902,16 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
       gap: 12,
       paddingVertical: 12,
+      // Comfortable left inset so the avatar doesn't hug the row/rail edge. Sits on
+      // top of `listContent`'s Spacing.xl gutter (and, on desktop, the rail inset),
+      // giving the avatar clear breathing room while the divider still spans full width.
+      paddingLeft: Spacing.md,
+    },
+    // Selected-row treatment in two-pane mode: a subtle accent wash + rounded corners so
+    // the master list marks which chat the right pane is showing, without shouting.
+    rowSelected: {
+      backgroundColor: c.accentWash,
+      borderRadius: Radius.md,
     },
     rowPressed: {
       opacity: 0.6,
