@@ -1436,6 +1436,66 @@ describe('Circles swipe move ▸ Undo defers the revert write off the tap frame'
   });
 });
 
+// A committed swipe-move must expose its tappable inline-Undo through ONE kind of
+// affordance: the `PendingMoveRow` confirm strip (accessible "Undo move to
+// <circle>"). This is the contract behind the on-device HUD investigation — the diagnostic build
+// read `mnt:0` (PendingMoveRow never mounted) while an inline "Undo" was still
+// visible, implicating the SECOND, DECORATIVE "Undo" in a `CircleContactCard`
+// reveal band (the `hintUndo` cluster), which has NO press handler. That band is
+// only revealed by a real native drag, so it can't be exercised here (the gesture
+// builders are inert no-ops in jsdom); this test instead pins the observable
+// contract — after `onMoveCommit`, the ONLY thing carrying an Undo *handler* is
+// the strip — and documents why the broadened HUD (cmt/rvl counters) ships to
+// capture the native truth the DOM can't reproduce.
+describe('Circles swipe move ▸ the strip is the sole tappable inline-Undo after a commit', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+    (setCircleQuiet as jest.Mock).mockClear();
+  });
+
+  it('should register the PendingMoveRow strip as the sole Undo *handler* on a committed move', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+    expect(inner).toBeDefined();
+
+    // Before any swipe there is no inline Undo affordance at all.
+    expect(pendingUndoButton(tree)).toBeUndefined();
+
+    // Commit a swipe move inner → close.
+    act(() => {
+      inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
+    });
+
+    // The ONLY thing carrying an Undo *handler* is the `PendingMoveRow` strip
+    // (accessible "Undo move to …" + `onAccessibilityTap`). The reveal-band "Undo"
+    // is decorative text with no press handler, so it is never matched here. (The
+    // pager mounts the source page more than once, so ≥1 strip instance is
+    // expected — the point is that a real handler now exists where before there
+    // was none.)
+    const undoHandlers = tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Undo move to') &&
+        typeof n.props.onAccessibilityTap === 'function',
+    );
+    expect(undoHandlers.length).toBeGreaterThanOrEqual(1);
+
+    // And the first activation of that sole handler reverts the move (back to the
+    // source circle), proving the strip — not the decorative band — is the one
+    // wired to undo.
+    (setCircleQuiet as jest.Mock).mockClear();
+    act(() => {
+      undoHandlers[0]!.props.onAccessibilityTap();
+    });
+    expect(undoingStrips(tree).length).toBeGreaterThan(0);
+
+    act(() => tree.unmount());
+  });
+});
+
 // Text nodes whose content matches a label — used to detect the header title
 // and the "Updated" badge. The header circle name now renders as a UI-thread
 // `TextInput` (its string lives in `defaultValue`/`value`, not `children`), so

@@ -173,6 +173,19 @@ const undoDebugSubs = new Set<() => void>();
 let undoDebugRowMounts = 0;
 let undoDebugTouches = 0;
 let undoDebugTaps = 0;
+// Broadened instrumentation (Circles tab): the previous HUD only watched
+// `PendingMoveRow`, which read 0/0/0 during the real repro — so we now ALSO
+// instrument the two OTHER Circles-tab move affordances so the next readback is
+// decisive about which component the user actually taps:
+//   • `cmt`  — `onMoveCommit` entered → a swipe-move genuinely committed
+//              (independent of any strip). If `cmt` climbs but `mnt` stays 0, the
+//              commit fires but `PendingMoveRow` never mounts on native.
+//   • `rvl`  — a raw touch landed on a `CircleContactCard` reveal band, whose
+//              decorative "Undo" (see the `hintUndo` cluster) has NO handler and
+//              stays visible after the card slides off — the likeliest thing the
+//              user is tapping "several times".
+let undoDebugCommits = 0;
+let undoDebugRevealTouches = 0;
 
 /** Push one line into the ring buffer and notify the mounted HUD (if any). */
 function undoDebugLog(line: string): void {
@@ -197,6 +210,28 @@ function undoDebugNoteTouch(): void {
 function undoDebugNoteTap(): void {
   if (!CIRCLES_UNDO_DEBUG) return;
   undoDebugTaps += 1;
+}
+/**
+ * `onMoveCommit` entered → proves a swipe-move actually committed on native,
+ * independent of any confirm strip. `caseB` flags the shared-circle COPY path
+ * (early return, no `PendingMoveRow`), so a `cmt` with `(copy)` explains a
+ * missing strip without a bug. Logs so the HUD header refreshes.
+ */
+function undoDebugNoteCommit(id: string, to: string, caseB: boolean): void {
+  if (!CIRCLES_UNDO_DEBUG) return;
+  undoDebugCommits += 1;
+  undoDebugLog(`COMMIT #${undoDebugCommits} ${id.slice(0, 4)} to=${to}${caseB ? ' (copy)' : ''}`);
+}
+/**
+ * Raw RN touchStart on a `CircleContactCard` reveal band — the band holds a
+ * DECORATIVE "Undo" (no press handler) that stays on screen after the card
+ * slides off. A rising `rvl` while `mnt`/`touch` stay 0 proves the user is
+ * tapping the dead reveal-band "Undo", not the real `PendingMoveRow` strip.
+ */
+function undoDebugNoteRevealTouch(): void {
+  if (!CIRCLES_UNDO_DEBUG) return;
+  undoDebugRevealTouches += 1;
+  undoDebugLog(`REVEAL touch #${undoDebugRevealTouches}`);
 }
 /** Stable JS callback for FlatList `onScrollBeginDrag` (a vertical scroll won). */
 function undoDebugScrollBegin(): void {
@@ -223,6 +258,9 @@ const UndoDebugHud = memo(function UndoDebugHud() {
     <View pointerEvents="none" style={undoHudStyles.wrap}>
       <Text style={undoHudStyles.head}>
         UNDO DBG  taps:{undoDebugTaps} touch:{undoDebugTouches} mnt:{undoDebugRowMounts}
+      </Text>
+      <Text style={undoHudStyles.head}>
+        {'          '}cmt:{undoDebugCommits} rvl:{undoDebugRevealTouches}
       </Text>
       {events.length === 0 ? (
         <Text style={undoHudStyles.line}>swipe a card → tap Undo…</Text>
@@ -1260,6 +1298,10 @@ export default function Circles() {
       const map = sharedByCircleRef.current;
       const toShared = map[target]?.sharedCircleId;
       const fromShared = map[from]?.sharedCircleId;
+      // DEBUG: the swipe-move genuinely committed. Fired for BOTH the normal move
+      // and the shared-circle COPY (Case B) so the HUD's `cmt` counter proves the
+      // gesture reached here even when `PendingMoveRow` never mounts (`mnt` stays 0).
+      if (CIRCLES_UNDO_DEBUG) undoDebugNoteCommit(id, target, !!(toShared && toShared !== fromShared));
       if (toShared && toShared !== fromShared) {
         const label = circleMapRef.current[target]?.label ?? target;
         return applyDragShareActions({ contribute: toShared }, id).then((res) => {
@@ -3132,6 +3174,11 @@ const CircleContactCard = memo(function CircleContactCard({
       ) : null}
       {distantRevealKey ? (
         <Animated.View
+          // DEBUG: this band's "Undo" (below) is decorative — no handler — yet it
+          // stays visible after the card slides off. `onTouchStart` is a passive
+          // listener (the band is NOT inside a GestureDetector) so it can't alter
+          // gesture recognition; it just proves whether the user taps here.
+          onTouchStart={CIRCLES_UNDO_DEBUG ? undoDebugNoteRevealTouch : undefined}
           style={[
             styles.hint,
             styles.hintRow,
@@ -3155,6 +3202,9 @@ const CircleContactCard = memo(function CircleContactCard({
       ) : null}
       {closerRevealKey ? (
         <Animated.View
+          // DEBUG: see the distant band above — passive touch listener on the
+          // decorative reveal "Undo" so the HUD's `rvl` counter can catch it.
+          onTouchStart={CIRCLES_UNDO_DEBUG ? undoDebugNoteRevealTouch : undefined}
           style={[
             styles.hint,
             styles.hintRow,
