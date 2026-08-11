@@ -11,6 +11,7 @@ import { InputDialog } from '@/components/InputDialog';
 import { InvitePicker } from '@/components/InvitePicker';
 import { Screen } from '@/components/Screen';
 import { SettingsTour } from '@/components/SettingsTour';
+import { BuildInfoCard } from '@/components/BuildInfoCard';
 import { Body, Display, Eyebrow, Muted, Title } from '@/components/Text';
 import { TextClientPicker } from '@/components/TextClientPicker';
 import { Toggle } from '@/components/Toggle';
@@ -911,6 +912,13 @@ export default function Settings() {
 
         <Eyebrow style={styles.sectionLabel}>Import history</Eyebrow>
         <ImportHistoryCard />
+
+        {/* Always-visible build / OTA diagnostics: the running update's ID / channel /
+            runtime, so the exact bundle a device is on can be confirmed and
+            cross-referenced against the EAS dashboard (see BuildInfoCard). Sits beside
+            the version footer, which shows the same app version. */}
+        <Eyebrow style={styles.sectionLabel}>About</Eyebrow>
+        <BuildInfoCard />
 
         <Muted style={styles.footer}>
           Dunbar v{getDisplayVersion()} · made for slow, steady friendship
