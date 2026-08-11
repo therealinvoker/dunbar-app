@@ -460,9 +460,8 @@ function mockPeople(): Person[] {
   return PEOPLE.map((p) => ({ ...p, touchpoints: [] }));
 }
 
-async function queryPeople(): Promise<Person[]> {
+function queryPeople(now: number = Date.now()): Person[] {
   if (!db) return mockPeople();
-  const now = Date.now();
   const cadenceDays = getCadenceDaysSync();
   // Permanently-removed people are excluded from every list this feeds
   // (Today, Circles, cross-circle search, Insights).
@@ -512,10 +511,187 @@ async function queryPeople(): Promise<Person[]> {
  */
 let peopleCache: { version: number; promise: Promise<Person[]> } | null = null;
 
+/**
+ * The last FULLY-computed people array, the store version and wall-clock `now`
+ * it reflects, and SQLite's cumulative `total_changes()` at that moment. Backs
+ * the incremental circle-move fold below: instead of re-scanning ~4,700 rows +
+ * re-running `rowToPerson` on every single-row circle change (a move, the
+ * profile picker, an undo — each bumps the store), we can patch just the moved
+ * person(s) into a copy of this snapshot. `now` is reused for the folded person
+ * so its rhythm fields stay consistent with the rest of its (older) cohort.
+ */
+let peopleSnapshot: {
+  version: number;
+  value: Person[];
+  totalChanges: number | null;
+  now: number;
+} | null = null;
+
+/**
+ * Ids whose circle a single-row write (`setCircle` / `setCircleQuiet` /
+ * `removeFromCircle`) changed since {@link peopleSnapshot}, awaiting a cheap
+ * fold-in on the next {@link listPeople}. {@link pendingCirclePatchRowCount} is
+ * the number of such WRITES (a person moved twice counts twice), which must
+ * match the DB's `total_changes()` delta exactly for the fold to be safe — see
+ * {@link tryFoldCirclePatches}.
+ */
+const pendingCirclePatchIds = new Set<string>();
+let pendingCirclePatchRowCount = 0;
+
+// Diagnostic counters proving the fast path is taken — asserted by the
+// incremental-reload test; harmless in production.
+let peopleFullReloadCount = 0;
+let peopleIncrementalFoldCount = 0;
+
+/** Test seam: how many full re-scans vs. cheap circle folds `listPeople` did. */
+export function __getPeopleReloadStats(): { fullReloads: number; incrementalFolds: number } {
+  return { fullReloads: peopleFullReloadCount, incrementalFolds: peopleIncrementalFoldCount };
+}
+
+/** Test seam: reset the reload counters + snapshot/pending state. */
+export function __resetPeopleReloadStats(): void {
+  peopleFullReloadCount = 0;
+  peopleIncrementalFoldCount = 0;
+  peopleSnapshot = null;
+  peopleCache = null;
+  pendingCirclePatchIds.clear();
+  pendingCirclePatchRowCount = 0;
+}
+
+/**
+ * SQLite's cumulative row-change counter, or null when unavailable (web host
+ * client / no db). Every INSERT/UPDATE/DELETE advances it by the rows it
+ * touched, so the DELTA since a snapshot is exactly "how many rows changed" —
+ * the signal the fold uses to prove NOTHING but the circle writes it recorded
+ * happened. Mirrors the store's own reader; guarded because the shape varies
+ * by platform.
+ */
+function readTotalRowChanges(): number | null {
+  const handle = expoDb as { getFirstSync?: (sql: string) => unknown } | null;
+  if (!handle || typeof handle.getFirstSync !== 'function') return null;
+  try {
+    const row = handle.getFirstSync('SELECT total_changes() AS n') as { n?: unknown } | null;
+    return typeof row?.n === 'number' ? row.n : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Record that a single-row circle write changed `id`, so the next
+ * {@link listPeople} can fold it into {@link peopleSnapshot} instead of
+ * re-scanning the whole table. Called by every circle writer AFTER its `.run()`.
+ * Cheap and side-effect-free beyond the two counters; the fold's own
+ * `total_changes()` gate is what keeps it SAFE if anything else also wrote.
+ */
+function recordCirclePatch(id: string): void {
+  pendingCirclePatchIds.add(id);
+  pendingCirclePatchRowCount += 1;
+}
+
+/**
+ * Recompute ONE person's UI shape (with the moved circle now stored) exactly as
+ * {@link queryPeople} would, but with O(1) single-row reads instead of the full
+ * grouped scans. A circle move never touches a person's calendar/skip
+ * touchpoints, so `hasMeetings` and the durable skip anchor are re-read cheaply
+ * for just this id. `now` is the snapshot's clock so the folded person's rhythm
+ * matches its cohort. Returns null (→ caller falls back to a full reload) if the
+ * row vanished or was hidden out from under us.
+ */
+function reloadOnePerson(id: string, now: number): Person | null {
+  if (!db) return null;
+  const row = db
+    .select()
+    .from(schema.people)
+    .where(and(eq(schema.people.id, id), eq(schema.people.hidden, 0)))
+    .get();
+  if (!row) return null;
+  const cadenceDays = getCadenceDaysSync();
+  const hasMeeting = !!db
+    .select({ personId: schema.touchpoints.personId })
+    .from(schema.touchpoints)
+    .where(and(eq(schema.touchpoints.personId, id), eq(schema.touchpoints.source, 'calendar')))
+    .get();
+  const skipRow = db
+    .select({ last: max(schema.touchpoints.occurredAt) })
+    .from(schema.touchpoints)
+    .where(
+      and(
+        eq(schema.touchpoints.personId, id),
+        eq(schema.touchpoints.source, SKIP_TOUCHPOINT_SOURCE),
+        isNull(schema.touchpoints.demotedAt),
+      ),
+    )
+    .get();
+  const latestSkipAt = skipRow?.last != null ? Number(skipRow.last) : null;
+  return rowToPerson(row, now, cadenceDays, hasMeeting, latestSkipAt);
+}
+
+/**
+ * Try to serve the next people array by patching just the circle-changed rows
+ * into {@link peopleSnapshot}, avoiding the full ~4,700-row scan + `rowToPerson`
+ * map. Returns the patched array, or null to signal "do a full reload instead".
+ *
+ * The fold is taken ONLY when it is provably equivalent to a full reload: the
+ * DB's `total_changes()` must have advanced by EXACTLY the number of circle
+ * writes we recorded ({@link pendingCirclePatchRowCount}). If anything else
+ * touched the DB — a touchpoint/quick-log, an edit, an import, a device-sync
+ * snapshot apply (thousands of rows), the shared-circle auto-contribute — the
+ * delta won't match and we fall back to the full scan, so correctness never
+ * depends on classifying writes. The moved rows themselves are re-read
+ * per-person (their circle-derived fields recomputed); everyone else keeps their
+ * existing object reference, so the per-card memo skips them.
+ */
+function tryFoldCirclePatches(): Person[] | null {
+  if (!db) return null;
+  const snap = peopleSnapshot;
+  if (!snap || snap.totalChanges == null) return null;
+  if (pendingCirclePatchRowCount === 0) return null;
+  const total = readTotalRowChanges();
+  if (total == null) return null;
+  // Anything other than our own circle writes moved the DB → not safe to fold.
+  if (total - snap.totalChanges !== pendingCirclePatchRowCount) return null;
+  const next = snap.value.slice();
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < next.length; i++) indexById.set(next[i].id, i);
+  for (const id of pendingCirclePatchIds) {
+    const at = indexById.get(id);
+    // The id wasn't in the snapshot (e.g. a just-added person) — the full reload
+    // is the only thing that can place them correctly.
+    if (at === undefined) return null;
+    const updated = reloadOnePerson(id, snap.now);
+    if (!updated) return null;
+    next[at] = updated;
+  }
+  return next;
+}
+
+/** Fold or full-scan, then refresh the snapshot/cache and clear pending patches. */
+function computePeople(version: number): Person[] {
+  const folded = tryFoldCirclePatches();
+  const now = Date.now();
+  const value = folded ?? queryPeople(now);
+  if (folded) peopleIncrementalFoldCount += 1;
+  else peopleFullReloadCount += 1;
+  // `queryPeople`/`reloadOnePerson` only READ, so `total_changes()` here still
+  // equals the DB state `value` reflects (nothing wrote since the fold's gate).
+  peopleSnapshot = {
+    version,
+    value,
+    totalChanges: readTotalRowChanges(),
+    // A fold reuses the snapshot's clock (already applied inside the fold); a
+    // full scan used `now`.
+    now: folded ? (peopleSnapshot?.now ?? now) : now,
+  };
+  pendingCirclePatchIds.clear();
+  pendingCirclePatchRowCount = 0;
+  return value;
+}
+
 export async function listPeople(): Promise<Person[]> {
   const version = getVersion();
   if (peopleCache?.version === version) return peopleCache.promise;
-  const promise = queryPeople();
+  const promise = Promise.resolve(computePeople(version));
   peopleCache = { version, promise };
   return promise;
 }
@@ -1005,6 +1181,9 @@ export async function setCircle(id: string, circle: CircleKey): Promise<void> {
     .set(manualCircleMovePatch(circle))
     .where(eq(schema.people.id, id))
     .run();
+  // Let the next `listPeople` fold just this row in instead of re-scanning the
+  // whole table (see `tryFoldCirclePatches`).
+  recordCirclePatch(id);
   // Match recordSkip / addTouchpoint: don't rely solely on the native SQLite
   // listener — move + move-undo need an immediate store bump so lists refresh.
   bumpVersion();
@@ -1022,6 +1201,9 @@ export async function setCircleQuiet(id: string, circle: CircleKey): Promise<voi
     .set(manualCircleMovePatch(circle))
     .where(eq(schema.people.id, id))
     .run();
+  // The caller coalesces the reload via `bumpVersionSoon`; record the row so
+  // that reload folds instead of re-scanning (see `tryFoldCirclePatches`).
+  recordCirclePatch(id);
 }
 
 /**
@@ -1037,6 +1219,7 @@ export async function removeFromCircle(id: string): Promise<void> {
     .set(manualCircleMovePatch('network'))
     .where(eq(schema.people.id, id))
     .run();
+  recordCirclePatch(id);
   bumpVersion();
 }
 

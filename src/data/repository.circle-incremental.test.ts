@@ -1,0 +1,237 @@
+/**
+ * @jest-environment node
+ */
+/// <reference types="jest" />
+
+/**
+ * The incremental circle-move fold in `listPeople`, against a REAL SQLite.
+ *
+ * A single-row circle change (a swipe move, the profile picker, an undo) bumps
+ * the store, which re-runs `listPeople`. The fix here is that such a change must
+ * NOT re-scan the whole people table + re-run `rowToPerson` over every row:
+ * `listPeople` folds just the moved person(s) into the previous snapshot,
+ * proven safe by SQLite's `total_changes()` delta. This suite drives that end to
+ * end on a live sql.js-backed Drizzle instance (mirrors
+ * `repository.group-circles.test.ts`).
+ */
+
+import { drizzle } from 'drizzle-orm/expo-sqlite';
+import { eq, getTableColumns, getTableName, is } from 'drizzle-orm';
+import { SQLiteTable } from 'drizzle-orm/sqlite-core';
+import { type SqlJsStatic } from 'sql.js';
+
+import { DDL } from './ddl';
+import * as schema from './schema';
+import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
+import {
+  __getPeopleReloadStats,
+  __resetPeopleReloadStats,
+  listPeople,
+  removeFromCircle,
+  setCircle,
+  setCircleQuiet,
+} from './repository';
+import { bumpVersion } from './store';
+
+let mockClient: SqlJsClient | null = null;
+let mockDrizzle: ReturnType<typeof drizzle> | null = null;
+jest.mock('@/data/db', () => ({
+  get db() {
+    return mockDrizzle;
+  },
+  get expoDb() {
+    return mockClient;
+  },
+  get hasDatabase() {
+    return !!mockDrizzle;
+  },
+}));
+
+jest.mock('@/lib/avatar-storage', () => ({
+  isEphemeralContactPhotoUri: () => false,
+  isRemoteContactPhotoUri: () => false,
+  parseDataImageUri: () => null,
+  persistContactPhoto: async () => undefined,
+}));
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const initSqlJs = require('sql.js/dist/sql-asm.js') as (config?: unknown) => Promise<SqlJsStatic>;
+
+let SQL: SqlJsStatic;
+
+beforeAll(async () => {
+  SQL = await initSqlJs();
+});
+
+const NOW = 1_700_000_000_000;
+
+/** Add any columns newer than the original DDL, so the fixture can't drift. */
+function migrateToCurrentSchema(client: SqlJsClient): void {
+  for (const table of Object.values(schema)) {
+    if (!is(table, SQLiteTable)) continue;
+    const name = getTableName(table);
+    const existing = new Set(
+      client.getAllSync<{ name: string }>(`PRAGMA table_info(${name})`).map((c) => c.name),
+    );
+    for (const column of Object.values(getTableColumns(table))) {
+      if (existing.has(column.name)) continue;
+      const literal = typeof column.default === 'string' ? `'${column.default}'` : column.default;
+      const constraint = column.hasDefault ? ` NOT NULL DEFAULT ${literal}` : '';
+      client.execSync(
+        `ALTER TABLE ${name} ADD COLUMN ${column.name} ${column.getSQLType()}${
+          column.notNull ? constraint : ''
+        }`,
+      );
+    }
+  }
+}
+
+/** Insert a minimal person row in a known circle. */
+function seedPerson(id: string, circle: string, name: string): void {
+  mockDrizzle!
+    .insert(schema.people)
+    .values({
+      id,
+      name,
+      initials: name.slice(0, 2).toUpperCase(),
+      circle: circle as never,
+      cadence: 'Weekly',
+      lastContactAt: NOW,
+      createdAt: NOW,
+    })
+    .run();
+}
+
+const findPerson = async (id: string) => (await listPeople()).find((p) => p.id === id);
+
+beforeEach(() => {
+  mockClient = createSqlJsClient(SQL, null);
+  mockClient.execSync(DDL);
+  migrateToCurrentSchema(mockClient);
+  mockDrizzle = drizzle(mockClient as never, { schema });
+  seedPerson('p1', 'inner', 'Ada Lovelace');
+  seedPerson('p2', 'friends', 'Bell Hooks');
+  seedPerson('p3', 'network', 'Carl Sagan');
+  // Discard any snapshot/total_changes baseline captured against a PRIOR test's
+  // (now-closed) sql.js connection, so each test starts from a clean fold state.
+  __resetPeopleReloadStats();
+});
+
+afterEach(() => {
+  jest.resetModules();
+  mockClient = null;
+  mockDrizzle = null;
+});
+
+describe('listPeople — incremental circle-move fold', () => {
+  it('should fold a single circle change in without a full re-scan', async () => {
+    await listPeople(); // baseline snapshot (one full scan)
+    const before = __getPeopleReloadStats();
+
+    await setCircle('p3', 'friends');
+    const moved = await findPerson('p3');
+    const after = __getPeopleReloadStats();
+
+    expect(moved?.circle).toBe('friends');
+    expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
+    expect(after.fullReloads).toBe(before.fullReloads); // no extra full scan
+  });
+
+  it('should recompute the moved person\u2019s circle-derived fields exactly as a full scan would', async () => {
+    await listPeople();
+
+    await setCircle('p3', 'inner');
+    const folded = await findPerson('p3');
+
+    // Force a full re-scan of the SAME db state and compare the moved person.
+    __resetPeopleReloadStats();
+    const full = (await listPeople()).find((p) => p.id === 'p3');
+
+    expect(__getPeopleReloadStats().fullReloads).toBe(1); // the forced full scan
+    expect(folded?.circle).toBe(full?.circle);
+    expect(folded?.cadence).toBe(full?.cadence);
+    expect(folded?.intervalDays).toBe(full?.intervalDays);
+    expect(folded?.rhythmProgress).toBe(full?.rhythmProgress);
+  });
+
+  it('should keep the SAME object reference for people that did not move', async () => {
+    const first = await listPeople();
+    const p1Before = first.find((p) => p.id === 'p1');
+
+    await setCircle('p3', 'friends');
+    const second = await listPeople();
+    const p1After = second.find((p) => p.id === 'p1');
+
+    // Only the moved card should be a fresh object; every other card is reused
+    // so the per-card memo skips re-rendering it.
+    expect(p1After).toBe(p1Before);
+    expect(second).not.toBe(first);
+  });
+
+  it('should fold a coalesced burst of quiet moves in a single pass', async () => {
+    await listPeople();
+    const before = __getPeopleReloadStats();
+
+    // Two quiet writes (the swipe path), then ONE coalesced bump — mirrors
+    // `setCircleQuiet` x N + a single `bumpVersionSoon` fire.
+    await setCircleQuiet('p1', 'network');
+    await setCircleQuiet('p2', 'network');
+    bumpVersion();
+    const people = await listPeople();
+    const after = __getPeopleReloadStats();
+
+    expect(people.find((p) => p.id === 'p1')?.circle).toBe('network');
+    expect(people.find((p) => p.id === 'p2')?.circle).toBe('network');
+    expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
+    expect(after.fullReloads).toBe(before.fullReloads);
+  });
+
+  it('should land last-write-wins across repeated moves of the same person', async () => {
+    await listPeople();
+
+    await setCircle('p1', 'network');
+    await setCircle('p1', 'friends');
+    const moved = await findPerson('p1');
+
+    expect(moved?.circle).toBe('friends');
+    // Both moves took the cheap path; neither triggered a full re-scan.
+    expect(__getPeopleReloadStats().fullReloads).toBe(1); // only the baseline
+  });
+
+  it('should fold a de-circle (removeFromCircle) back to Network', async () => {
+    await listPeople();
+    const before = __getPeopleReloadStats();
+
+    await removeFromCircle('p1');
+    const moved = await findPerson('p1');
+    const after = __getPeopleReloadStats();
+
+    expect(moved?.circle).toBe('network');
+    expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
+    expect(after.fullReloads).toBe(before.fullReloads);
+  });
+
+  it('should FALL BACK to a full re-scan when a non-circle write also landed', async () => {
+    await listPeople();
+    const before = __getPeopleReloadStats();
+
+    // A circle move (records a patch) AND an unrelated people-row edit (does
+    // not) both land before the reload. The `total_changes()` delta (2) no
+    // longer matches the one recorded circle write, so the fold is skipped and
+    // BOTH changes are picked up by the full scan.
+    await setCircleQuiet('p3', 'inner');
+    mockDrizzle!
+      .update(schema.people)
+      .set({ name: 'Carl E. Sagan' })
+      .where(eq(schema.people.id, 'p3'))
+      .run();
+    bumpVersion();
+    const moved = await findPerson('p3');
+    const after = __getPeopleReloadStats();
+
+    expect(moved?.circle).toBe('inner');
+    expect(moved?.name).toBe('Carl E. Sagan');
+    expect(after.fullReloads).toBe(before.fullReloads + 1);
+    expect(after.incrementalFolds).toBe(before.incrementalFolds);
+  });
+});
