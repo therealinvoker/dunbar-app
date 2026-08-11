@@ -771,7 +771,11 @@ export function ConversationSection({
     <View
       style={[styles.section, fillHeight && styles.sectionFill]}
       accessibilityLabel={`Conversations with ${personName}`}>
-      <Eyebrow style={styles.sectionLabel}>Conversations</Eyebrow>
+      {/* PANE (fillHeight) hides this label: the two-pane right pane (TodayStream's RightPaneChat)
+          renders its own header (avatar + name + View profile), so a second "Conversations" eyebrow
+          would be redundant. EMBEDDED (person detail) keeps it — that surface has no other header. The
+          accessible section label stays on the container above for screen readers in BOTH modes. */}
+      {fillHeight ? null : <Eyebrow style={styles.sectionLabel}>Conversations</Eyebrow>}
 
       {showLinkedin && linkedin ? <LinkedinRow linkedin={linkedin} styles={styles} /> : null}
 
@@ -796,7 +800,7 @@ export function ConversationSection({
           <ScrollView
             ref={scrollRef}
             id={CONVERSATION_SCROLL_ID}
-            style={[styles.scroll, fillHeight ? styles.scrollFill : styles.scrollEmbedded]}
+            style={fillHeight ? styles.scrollFill : styles.scrollEmbedded}
             contentContainerStyle={styles.scrollContent}
             onScroll={onScroll}
             scrollEventThrottle={16}
@@ -872,6 +876,25 @@ export function ConversationSection({
               editable={!sending}
               accessibilityLabel="Message"
             />
+            {/* Channel hint: the brand glyph of the app this send will route through (`targetChannel`),
+                shown ALWAYS whenever a send is possible — not only when the segmented toggle is visible.
+                So when the channel is already resolved (toggle hidden) the user still sees whether it
+                goes via Messages or WhatsApp. It's the SAME mark the toggle + per-row source badges use;
+                tinted with the channel's brand color (WhatsApp green / Messages blue) so it reads in both
+                themes without needing a colored dot backdrop. When the toggle IS showing it duplicates
+                the selected channel — that's intentional: keeping it on Send makes the routing legible at
+                the moment of sending regardless of the toggle, and the small glyph stays visually clean. */}
+            <View
+              testID="send-channel-hint"
+              accessibilityLabel={`Sends via ${targetChannel === 'whatsapp' ? 'WhatsApp' : 'Messages'}`}
+              style={styles.sendHint}>
+              <BrandLogo
+                name={targetChannel === 'whatsapp' ? 'whatsapp' : 'imessage'}
+                size={15}
+                color={SOURCE_COLOR[targetChannel]}
+                accessibilityLabel=""
+              />
+            </View>
             <Pressable
               onPress={handleSend}
               disabled={!canSend}
@@ -1170,19 +1193,20 @@ const makeStyles = (c: Palette) =>
       paddingVertical: Spacing.md,
       alignItems: 'center',
     },
-    scroll: {
+    // EMBEDDED (default): a bounded list inside a larger scrolling page (person detail). Keeps the
+    // bordered/rounded "card" box (border + radius + `surface` backdrop) so the timeline reads as a
+    // contained block on that page. The backdrop is the base `surface` so the (now `surfaceAlt`) friend
+    // bubbles separate cleanly from it in both light and dark.
+    scrollEmbedded: {
+      maxHeight: 340,
       borderWidth: 1,
       borderColor: c.border,
       borderRadius: Radius.md,
-      // Swapped with the friend bubble: the backdrop is the base `surface` so the (now `surfaceAlt`)
-      // friend bubbles separate cleanly from it in both light and dark.
       backgroundColor: c.surface,
     },
-    // EMBEDDED (default): a bounded list inside a larger scrolling page (person detail).
-    scrollEmbedded: {
-      maxHeight: 340,
-    },
-    // PANE (fillHeight): the list fills the available height so the compose sits at the bottom.
+    // PANE (fillHeight): the list fills the available height so the compose sits at the bottom, and it
+    // sits FLUSH on the app background — NO card box (no border/radius/backdrop) — so the two-pane chat
+    // reads as a full-bleed conversation like Messages/WhatsApp (the pane already owns its own header).
     scrollFill: {
       flex: 1,
     },
@@ -1436,6 +1460,13 @@ const makeStyles = (c: Palette) =>
       flexDirection: 'row',
       alignItems: 'flex-end',
       gap: 8,
+    },
+    // The always-on channel hint glyph beside Send: a small brand mark (Messages/WhatsApp) sized to sit
+    // cleanly with the Send label, aligned to the button's vertical center.
+    sendHint: {
+      alignSelf: 'center',
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     composeInput: {
       flex: 1,

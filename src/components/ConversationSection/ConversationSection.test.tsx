@@ -118,6 +118,16 @@ const sendButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
     (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === 'Send',
   );
 
+// The always-on Send channel hint (brand glyph beside Send), by its stable testID.
+const sendChannelHint = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.find((n) => n.props.testID === 'send-channel-hint');
+
+// The brand-mark name (`imessage` | `whatsapp`) the hint's BrandLogo renders with.
+const hintBrandName = (tree: TestRenderer.ReactTestRenderer): string =>
+  sendChannelHint(tree).find(
+    (n) => n.props.name === 'imessage' || n.props.name === 'whatsapp',
+  ).props.name as string;
+
 // The inline Messages/WhatsApp channel-toggle options, in render order.
 const channelButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll(
@@ -604,6 +614,46 @@ describe('ConversationSection', () => {
     expect(composeInput(embeddedTree).props.accessibilityLabel).toBe('Message');
   });
 
+  it('should hide the "Conversations" eyebrow in pane (fillHeight) mode but keep it embedded', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [item({ id: 'messages:1', text: 'hi' })] }));
+
+    // PANE: the two-pane right pane owns its own header, so the redundant eyebrow is suppressed — but
+    // the accessible section label stays on the container for screen readers.
+    const paneTree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} fillHeight />,
+    );
+    expect(hasText(paneTree, 'Conversations')).toBe(false);
+    expect(sectionContainer(paneTree).props.accessibilityLabel).toBe('Conversations with Ada');
+
+    // EMBEDDED (default): the eyebrow renders, since that surface has no other header.
+    const embeddedTree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} />,
+    );
+    expect(hasText(embeddedTree, 'Conversations')).toBe(true);
+  });
+
+  it('should drop the card box behind the timeline in pane mode but keep it embedded', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [item({ id: 'messages:1', text: 'hi' })] }));
+
+    // PANE: full-bleed — the messages ScrollView has NO border/radius/backdrop box.
+    const paneTree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} fillHeight />,
+    );
+    const paneScroll = StyleSheet.flatten(scrollView(paneTree).props.style);
+    expect(paneScroll.borderWidth).toBeUndefined();
+    expect(paneScroll.borderRadius).toBeUndefined();
+    expect(paneScroll.backgroundColor).toBeUndefined();
+
+    // EMBEDDED (default): keeps its bordered/rounded card look on the `surface` backdrop.
+    const embeddedTree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} />,
+    );
+    const embeddedScroll = StyleSheet.flatten(scrollView(embeddedTree).props.style);
+    expect(embeddedScroll.borderWidth).toBe(1);
+    expect(embeddedScroll.borderRadius).toBeGreaterThan(0);
+    expect(embeddedScroll.backgroundColor).toBeDefined();
+  });
+
   it('should deep-link a 1:1 Messages row to the person conversation via their handle', async () => {
     const fetchThread = jest.fn(async () =>
       makeResult({ items: [item({ id: 'messages:50', source: 'messages', text: 'just the two of us' })] }),
@@ -1087,6 +1137,47 @@ describe('ConversationSection compose bar', () => {
 
     expect(sendMessage).toHaveBeenCalledWith('+15551234567', 'Hello');
     expect(Linking.openURL).not.toHaveBeenCalledWith(expect.stringContaining('whatsapp://send'));
+  });
+
+  it('should show the Send channel hint as the Messages glyph when the channel resolves to Messages', async () => {
+    // phone + preferredTextChannel="messages" → resolvedChannel is "messages" (toggle hidden), so the
+    // always-on hint must still tell the user the send routes via Messages.
+    const fetchThread = jest.fn(async () => makeResult({ items: [] }));
+
+    const tree = await renderAsync(
+      <ConversationSection
+        personId="p1"
+        personName="Ada"
+        handle="+15551234567"
+        phone="+15551234567"
+        preferredTextChannel="messages"
+        fetchThread={fetchThread}
+      />,
+    );
+
+    // Resolved → no segmented toggle, but the hint still renders the Messages (imessage) glyph.
+    expect(channelButtons(tree)).toHaveLength(0);
+    expect(sendChannelHint(tree).props.accessibilityLabel).toBe('Sends via Messages');
+    expect(hintBrandName(tree)).toBe('imessage');
+  });
+
+  it('should show the Send channel hint as the WhatsApp glyph when the channel resolves to WhatsApp', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ whatsappAvailable: true, items: [] }));
+
+    const tree = await renderAsync(
+      <ConversationSection
+        personId="p1"
+        personName="Ada"
+        handle="+1 (555) 123-4567"
+        phone="+1 (555) 123-4567"
+        preferredTextChannel="whatsapp"
+        fetchThread={fetchThread}
+      />,
+    );
+
+    expect(channelButtons(tree)).toHaveLength(0);
+    expect(sendChannelHint(tree).props.accessibilityLabel).toBe('Sends via WhatsApp');
+    expect(hintBrandName(tree)).toBe('whatsapp');
   });
 
   it('should show a Messages/WhatsApp toggle when both are viable and unresolved, persisting + routing a pick', async () => {
