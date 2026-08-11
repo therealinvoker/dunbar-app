@@ -1,10 +1,11 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useSyncExternalStore } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
 import {
   UNDO_DEBUG,
   getUndoDebugCounters,
   getUndoDebugEvents,
+  getVersion,
   subscribe,
 } from '@/lib/undo-debug';
 
@@ -27,13 +28,20 @@ import {
  *   rt             — passive touchStart reaching the React root
  */
 export const UndoDebugHud = memo(function UndoDebugHud() {
-  const [, force] = useState(0);
-  useEffect(() => subscribe(() => force((n) => n + 1)), []);
+  // React Compiler opt-out (`experiments.reactCompiler: true` in app.json). This
+  // component's data comes from a mutable module-level store whose reads aren't a
+  // tracked reactive input, so the compiler would memoize them and freeze the HUD
+  // at 0. `babel-plugin-react-compiler@1.0.0` honors this directive per-function.
+  'use no memo';
+  // Live subscription to the shared diagnostic store. The version bumps on every
+  // `emit()`, forcing a re-render; the counter/event reads happen AFTER it (and
+  // return fresh copies) so their values are always the current snapshot.
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
   if (!UNDO_DEBUG) return null;
   const c = getUndoDebugCounters();
   const events = getUndoDebugEvents();
   return (
-    <View pointerEvents="none" style={styles.wrap}>
+    <View pointerEvents="none" style={styles.wrap} testID={`undo-hud-v${version}`}>
       <Text style={styles.head}>
         UNDO DBG  sc:{c.setCircle} scq:{c.setCircleQuiet} rfc:{c.removeFromCircle}
       </Text>

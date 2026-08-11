@@ -64,8 +64,22 @@ const events: UndoDebugEvent[] = [];
 const MAX_EVENTS = 10;
 const subs = new Set<() => void>();
 
+/**
+ * Monotonic store version, bumped on EVERY `emit()`. The HUD reads this through
+ * `useSyncExternalStore(subscribe, getVersion)` so it re-renders on each change
+ * even under the React Compiler — the counters/events objects are read AFTER the
+ * version, so the compiler can't hoist their (previously reference-stable) reads.
+ */
+let version = 0;
+
 function emit(): void {
+  version += 1;
   subs.forEach((fn) => fn());
+}
+
+/** Current store version. Changes on every counter/event mutation. */
+export function getVersion(): number {
+  return version;
 }
 
 /** Push one line into the ring buffer and notify subscribers (the HUD). */
@@ -84,12 +98,17 @@ export function subscribe(fn: () => void): () => void {
   };
 }
 
-/** Snapshot accessors for the HUD (kept read-only for callers). */
+/**
+ * Snapshot accessors for the HUD (kept read-only for callers). Both return a
+ * FRESH copy each call so the reference changes every render — belt-and-braces
+ * against any memoization that reads them from a stable module-level reference
+ * (the original frozen-HUD bug).
+ */
 export function getUndoDebugEvents(): readonly UndoDebugEvent[] {
-  return events;
+  return events.slice();
 }
 export function getUndoDebugCounters(): Readonly<UndoDebugCounters> {
-  return counters;
+  return { ...counters };
 }
 
 // ── Data-layer notes ─────────────────────────────────────────────────────────
