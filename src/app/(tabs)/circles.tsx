@@ -207,6 +207,19 @@ const PENDING_MOVE_FADE_MS = 350;
  */
 const UNDO_SPINNER_MS = 450;
 /**
+ * Hard upper bound on how long the deferred Undo revert write may wait after the
+ * tap. `InteractionManager.runAfterInteractions` is the FAST path (fires the
+ * instant interaction handles are idle), but it only runs once EVERY handle has
+ * cleared — a still-settling swipe/undo Reanimated animation, an active pan, or a
+ * foreground pair/sync can hold a handle and STARVE the callback until the next
+ * interaction (the user's second tap) flushes the queue. That starvation is the
+ * reported "press Undo twice" bug. This timer races `runAfterInteractions` so the
+ * revert always lands on the FIRST tap within a bounded time. ~2 frames: long
+ * enough for the "Undoing…" loader to paint first (the win from cf1a8d6), short
+ * enough that the coalesced reload still lands well within `UNDO_SPINNER_MS`.
+ */
+const UNDO_WRITE_FALLBACK_MS = 32;
+/**
  * Stable empty default for a circle's `sharedTargetKeys` (see `onMoveCommit` /
  * `useCircleSwipeMove`) — a module-level frozen constant so cards in non-shared
  * contexts don't get a fresh `[]` each render (which would churn the gesture).
@@ -1055,20 +1068,34 @@ export default function Circles() {
       next.add(id);
       return next;
     });
-    // Defer the revert write off the interaction frame, mirroring the circle-picker fix (c4432a8).
+    // Defer the revert write off the interaction frame, mirroring the circle-picker fix (c4432a8):
     // `setCircleQuiet` runs its SQLite write inline in this tap's tick (and on iOS the native
     // change hook fires synchronously during that write), and `bumpVersionSoon` then reloads the
     // whole people list (`usePeople`) + re-buckets the board on the JS thread. Run inline, that
-    // work queues behind (and stalls) the paint of the "Undoing…" loader and starves the strip's
-    // return-to-card swap. Running it after interactions lets the loader paint first; the coalesced
-    // reload then lands and swaps the strip back to the real card. Order is preserved (FIFO, so a
-    // burst of undos stays last-write-wins), the write is never cancelled (the revert persists even
-    // if the user navigates away), and it still completes well within `UNDO_SPINNER_MS` so the
-    // person is back in their circle before the strip is removed below.
-    InteractionManager.runAfterInteractions(() => {
+    // work queues behind (and stalls) the paint of the "Undoing…" loader and the strip's
+    // return-to-card swap. Deferring lets the loader paint first; the coalesced reload then lands
+    // and swaps the strip back to the real card.
+    //
+    // BUT `runAfterInteractions` alone is STARVABLE — it only fires once every interaction handle
+    // clears, so a still-settling swipe/undo animation, an active pan, or a foreground pair/sync
+    // can hold a handle and delay the revert until the NEXT interaction (the user's second tap)
+    // flushes the queue. That was the "press Undo twice" regression. So we RACE the fast
+    // `runAfterInteractions` path against a hard fallback timer that always fires; whichever wins
+    // runs the (idempotent) revert exactly once and cancels the other. The write is guaranteed on
+    // the FIRST tap within `UNDO_WRITE_FALLBACK_MS`, even while animations/gestures/a sync are
+    // active. Order is preserved (FIFO), and the write is never cancelled, so the revert persists
+    // even if the user navigates away before it lands.
+    let reverted = false;
+    let revertFallback: ReturnType<typeof setTimeout>;
+    const revert = () => {
+      if (reverted) return;
+      reverted = true;
+      clearTimeout(revertFallback);
       void setCircleQuiet(move.id, move.from);
       bumpVersionSoon();
-    });
+    };
+    InteractionManager.runAfterInteractions(revert);
+    revertFallback = setTimeout(revert, UNDO_WRITE_FALLBACK_MS);
     timers.set(
       id,
       setTimeout(() => {

@@ -1293,6 +1293,80 @@ describe('Circles swipe move ▸ Undo defers the revert write off the tap frame'
     spy.mockRestore();
     act(() => tree.unmount());
   });
+
+  // The REGRESSION guard (the reported "press Undo twice" bug): deferring the revert
+  // via `InteractionManager.runAfterInteractions` alone is STARVABLE — while a
+  // swipe/undo animation, an active pan, or a foreground sync holds an interaction
+  // handle, the callback never runs until the NEXT interaction (a second tap) flushes
+  // the queue, so the first tap looks ignored. Here we SIMULATE that starvation:
+  // `runAfterInteractions` captures the task but never runs it, and no second tap is
+  // fired. A single tap must STILL land the revert write, via the hard fallback timer.
+  it('should revert on a SINGLE tap even when runAfterInteractions is starved (no second tap)', () => {
+    jest.useFakeTimers();
+    // The fallback races runAfterInteractions; keep the two windows independent so
+    // advancing to the fallback can't accidentally also fire the strip-removal timer.
+    const UNDO_WRITE_FALLBACK_MS = 32;
+    const UNDO_SPINNER_MS = 450;
+    try {
+      mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+      const tree = render();
+      const inner = cardFor(tree, 'inner');
+      expect(inner).toBeDefined();
+
+      act(() => {
+        inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
+      });
+
+      const undo = pendingUndoButton(tree);
+      expect(undo).toBeDefined();
+
+      // Only the UNDO path's write is under test — clear the move's own write.
+      (setCircleQuiet as jest.Mock).mockClear();
+
+      // STARVATION: capture the deferred task but NEVER run it, mimicking an
+      // interaction handle that never clears. The pre-fix code would leave the
+      // revert write un-run until a second tap drained this queue.
+      const starved: (() => void)[] = [];
+      const spy = jest
+        .spyOn(InteractionManager, 'runAfterInteractions')
+        .mockImplementation((task) => {
+          if (typeof task === 'function') starved.push(task as () => void);
+          return { then: () => undefined, done: () => undefined, cancel: () => undefined } as never;
+        });
+
+      // ONE tap.
+      act(() => {
+        undo!.props.onPress();
+      });
+
+      // Off the tap frame: not written synchronously.
+      expect(setCircleQuiet as jest.Mock).not.toHaveBeenCalled();
+
+      // Advance ONLY to the fallback window — no second tap, and runAfterInteractions
+      // is still starved (its captured task is never invoked).
+      act(() => {
+        jest.advanceTimersByTime(UNDO_WRITE_FALLBACK_MS);
+      });
+
+      // It WAS starved (proving the fast path didn't fire the write)…
+      expect(starved.length).toBeGreaterThan(0);
+      starved.forEach((t) => expect(t).toEqual(expect.any(Function)));
+      // …yet the revert still landed exactly once, back to the source circle, on one tap.
+      expect(setCircleQuiet as jest.Mock).toHaveBeenCalledTimes(1);
+      expect((setCircleQuiet as jest.Mock).mock.calls[0]).toEqual(['p1', 'inner']);
+
+      spy.mockRestore();
+      // Flush the strip-removal timer so it can't leak past the test, then unmount.
+      act(() => {
+        jest.advanceTimersByTime(UNDO_SPINNER_MS);
+      });
+      act(() => tree.unmount());
+    } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    }
+  });
 });
 
 // Text nodes whose content matches a label — used to detect the header title
