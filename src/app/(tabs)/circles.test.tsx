@@ -2576,29 +2576,8 @@ describe('Circles pinned "You" card (native Inner circle)', () => {
   });
 });
 
-// TEMPORARY: guards the on-screen Undo diagnostic HUD (remove with the bug). The
-// only contract that matters is that the overlay renders and can NEVER capture a
-// touch — otherwise it would corrupt the very interaction it's meant to measure.
-describe('Circles Undo diagnostic HUD', () => {
-  afterEach(() => {
-    mockPeople = [];
-  });
-
-  it('renders a non-interactive (pointerEvents="none") overlay without crashing', () => {
-    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
-
-    const tree = render();
-
-    // The HUD header always renders; its label is split across template children.
-    const [head] = tree.root.findAll(
-      (n) =>
-        Array.isArray(n.props.children) &&
-        n.props.children.some((c: unknown) => typeof c === 'string' && c.includes('UNDO DBG')),
-    );
-    expect(head).toBeTruthy();
-    // The wrapping overlay must be pointer-transparent so it can't eat Undo taps.
-    expect(head!.parent!.props.pointerEvents).toBe('none');
-
-    act(() => tree.unmount());
-  });
-});
+// NOTE: the Undo diagnostic HUD moved OUT of this screen — it is now a single
+// GLOBAL overlay rendered from the root layout (`src/app/_layout.tsx`) reading the
+// shared buffer in `@/lib/undo-debug`. Its render/pointer-events contract is
+// guarded by `src/components/UndoDebugHud.test.tsx`. This screen keeps only the
+// (now-delegating) `undoDebug*` instrumentation call-sites.

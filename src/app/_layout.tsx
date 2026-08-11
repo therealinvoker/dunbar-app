@@ -8,7 +8,7 @@ import { DefaultTheme, Stack, ThemeProvider, usePathname } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
-import { AppState, InteractionManager, Platform } from 'react-native';
+import { AppState, InteractionManager, Platform, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -26,6 +26,7 @@ import { ResortPrompt } from '@/components/ResortPrompt';
 import { SuccessToast } from '@/components/SuccessToast';
 import { SyncStatusIndicatorHost } from '@/components/SyncStatusIndicatorHost';
 import { SyncUnreachableNotice } from '@/components/SyncUnreachableNotice';
+import { UndoDebugHud } from '@/components/UndoDebugHud';
 import { UndoToast } from '@/components/UndoToast';
 import { ageOutNewPeople, ensureCirclesSorted } from '@/data/repository';
 import { initDatabaseSync } from '@/data/init';
@@ -54,6 +55,9 @@ import {
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import { pullSharedCircles, startSharedCirclePolling } from '@/lib/shared-circles/scheduler';
 import { backfillContactThumbnails } from '@/lib/thumbnail-backfill';
+// TEMPORARY (Circles undo diagnostic): root-mounted global HUD + a passive root
+// touch counter. Remove with the rest of the diagnostic.
+import { UNDO_DEBUG, noteRootTouch } from '@/lib/undo-debug';
 import { beginUserDataVersionSpan, traceUserDataVersion } from '@/lib/user-data-version-trace';
 import {
   autoSyncContacts,
@@ -340,6 +344,15 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
+      {/* TEMPORARY (Circles undo diagnostic): a PASSIVE root touch counter. This
+          outer View uses a bare `onTouchStart` — the SAME passive-listener pattern
+          the Circles reveal band / confirm strip already use. It never sets
+          `onStartShouldSetResponder`, so it does NOT participate in responder
+          negotiation and can NOT capture, consume, or alter touch delivery to
+          anything below. It just bumps `rootTouches`, proving whether ANY touch
+          reaches the React tree during the undo attempts (rules out a frozen JS
+          thread / OS-level touch loss / a full-screen overlay). */}
+      <View style={{ flex: 1 }} onTouchStart={UNDO_DEBUG ? noteRootTouch : undefined}>
       <SafeAreaProvider>
         <StatusBar style={isDark ? 'light' : 'dark'} />
         {/* App-wide themed scrollbar (web only, no-op on native). Token-driven so
@@ -392,7 +405,12 @@ export default function RootLayout() {
         {/* Web re-sort confirmation ("Re-sort your circles?"). Root-mounted so an
             import completing on any route surfaces the app's Yes/No dialog. */}
         <ResortPrompt />
+        {/* TEMPORARY: single GLOBAL undo diagnostic HUD (pointerEvents="none"),
+            reading the shared buffer in `@/lib/undo-debug`. Shows on every screen.
+            Renders nothing when `UNDO_DEBUG` is off. Remove with the diagnostic. */}
+        <UndoDebugHud />
       </SafeAreaProvider>
+      </View>
     </GestureHandlerRootView>
   );
 }

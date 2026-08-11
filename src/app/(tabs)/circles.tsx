@@ -149,162 +149,60 @@ import {
   type SectionedModel,
   type SectionRow,
 } from '@/lib/section-index';
+import {
+  UNDO_DEBUG,
+  noteCommit,
+  noteEvent,
+  noteRevealTouch,
+  noteRowMount,
+  noteStripTouch,
+  noteTap,
+} from '@/lib/undo-debug';
 import type { Person } from '@/data/types';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// TEMPORARY: on-screen Circles "Undo" tap diagnostic HUD.
+// TEMPORARY: Circles "Undo" diagnostic — now ROUTED INTO THE SHARED BUFFER.
 //
-// This entire block (plus the `<UndoDebugHud />` render, the `undoDebug*` calls
-// sprinkled into `useUndoSwipe` / `makePagerPan` / `cancelPendingMove` /
-// `PendingMoveRow`, and the FlatList `onScrollBeginDrag={undoDebugScrollBegin}`
-// hooks) exists ONLY to capture ground-truth about the "must tap Undo 6–7 times"
-// bug. Flip `CIRCLES_UNDO_DEBUG` to false to make it inert, or delete the block +
-// its call-sites to remove it entirely. It is NON-BEHAVIORAL: it never claims a
-// touch responder, the HUD renders with `pointerEvents="none"`, and every hook is
-// a pure side-effect (a log push) that cannot change gesture recognition.
+// The buffer, counters and the on-screen HUD moved to `@/lib/undo-debug` +
+// `@/components/UndoDebugHud` so the data layer (repository circle writes) and the
+// UI both feed ONE global HUD rendered from the root layout (visible on every
+// screen). The `undoDebug*` wrappers below are thin delegators so the existing
+// call-sites (in `useUndoSwipe` / `makePagerPan` / `cancelPendingMove` /
+// `PendingMoveRow` / `CircleContactCard` / the FlatLists' `onScrollBeginDrag`)
+// are unchanged. Still NON-BEHAVIORAL: every helper is a pure side effect (a
+// counter bump + a log push) that never claims a touch responder. Flip
+// `UNDO_DEBUG` in `@/lib/undo-debug` to disable the whole diagnostic.
 // ─────────────────────────────────────────────────────────────────────────────
-const CIRCLES_UNDO_DEBUG = true;
+const CIRCLES_UNDO_DEBUG = UNDO_DEBUG;
 
-type UndoDebugEvent = { at: number; line: string };
-/** Ring buffer of the last few undo-related events (newest last). */
-const undoDebugEvents: UndoDebugEvent[] = [];
-const undoDebugSubs = new Set<() => void>();
-/** Cumulative counters shown in the HUD header. */
-let undoDebugRowMounts = 0;
-let undoDebugTouches = 0;
-let undoDebugTaps = 0;
-// Broadened instrumentation (Circles tab): the previous HUD only watched
-// `PendingMoveRow`, which read 0/0/0 during the real repro — so we now ALSO
-// instrument the two OTHER Circles-tab move affordances so the next readback is
-// decisive about which component the user actually taps:
-//   • `cmt`  — `onMoveCommit` entered → a swipe-move genuinely committed
-//              (independent of any strip). If `cmt` climbs but `mnt` stays 0, the
-//              commit fires but `PendingMoveRow` never mounts on native.
-//   • `rvl`  — a raw touch landed on a `CircleContactCard` reveal band, whose
-//              decorative "Undo" (see the `hintUndo` cluster) has NO handler and
-//              stays visible after the card slides off — the likeliest thing the
-//              user is tapping "several times".
-let undoDebugCommits = 0;
-let undoDebugRevealTouches = 0;
-
-/** Push one line into the ring buffer and notify the mounted HUD (if any). */
+/** Push a freeform line into the shared ring buffer (gesture-arena traces). */
 function undoDebugLog(line: string): void {
-  if (!CIRCLES_UNDO_DEBUG) return;
-  undoDebugEvents.push({ at: Date.now(), line });
-  while (undoDebugEvents.length > 8) undoDebugEvents.shift();
-  undoDebugSubs.forEach((fn) => fn());
+  noteEvent(line);
 }
-/** PendingMoveRow mounted → count remounts-under-finger. */
+/** PendingMoveRow mounted → the strip carrying the ONLY real undo handler. */
 function undoDebugNoteRowMount(id: string): void {
-  if (!CIRCLES_UNDO_DEBUG) return;
-  undoDebugRowMounts += 1;
-  undoDebugLog(`ROW mount #${undoDebugRowMounts} ${id.slice(0, 4)}`);
+  noteRowMount(id);
 }
-/** Raw RN touchStart on the strip region → proves the OS touch arrived at all. */
+/** Raw RN touchStart on the real confirm strip → proves the OS touch arrived. */
 function undoDebugNoteTouch(): void {
-  if (!CIRCLES_UNDO_DEBUG) return;
-  undoDebugTouches += 1;
-  undoDebugLog(`TOUCH #${undoDebugTouches} hit strip`);
+  noteStripTouch();
 }
-/** Count how many times the Undo handler actually entered. */
+/** The undo handler (`cancelPendingMove`) actually entered. */
 function undoDebugNoteTap(): void {
-  if (!CIRCLES_UNDO_DEBUG) return;
-  undoDebugTaps += 1;
+  noteTap();
 }
-/**
- * `onMoveCommit` entered → proves a swipe-move actually committed on native,
- * independent of any confirm strip. `caseB` flags the shared-circle COPY path
- * (early return, no `PendingMoveRow`), so a `cmt` with `(copy)` explains a
- * missing strip without a bug. Logs so the HUD header refreshes.
- */
+/** `onMoveCommit` entered — the swipe-move committed (copy path flagged). */
 function undoDebugNoteCommit(id: string, to: string, caseB: boolean): void {
-  if (!CIRCLES_UNDO_DEBUG) return;
-  undoDebugCommits += 1;
-  undoDebugLog(`COMMIT #${undoDebugCommits} ${id.slice(0, 4)} to=${to}${caseB ? ' (copy)' : ''}`);
+  noteCommit(id, to, caseB);
 }
-/**
- * Raw RN touchStart on a `CircleContactCard` reveal band — the band holds a
- * DECORATIVE "Undo" (no press handler) that stays on screen after the card
- * slides off. A rising `rvl` while `mnt`/`touch` stay 0 proves the user is
- * tapping the dead reveal-band "Undo", not the real `PendingMoveRow` strip.
- */
+/** Raw RN touchStart on a `CircleContactCard` reveal band (decorative Undo). */
 function undoDebugNoteRevealTouch(): void {
-  if (!CIRCLES_UNDO_DEBUG) return;
-  undoDebugRevealTouches += 1;
-  undoDebugLog(`REVEAL touch #${undoDebugRevealTouches}`);
+  noteRevealTouch();
 }
 /** Stable JS callback for FlatList `onScrollBeginDrag` (a vertical scroll won). */
 function undoDebugScrollBegin(): void {
-  undoDebugLog('LIST scroll begin');
+  noteEvent('LIST scroll begin');
 }
-
-/**
- * Compact, fixed, semi-transparent monospace overlay in the bottom-left showing
- * the last ~8 undo-related events with inter-event deltas (so gaps between failed
- * taps are visible) plus running counters. `pointerEvents="none"` so it can NEVER
- * eat the very touches it measures.
- */
-const UndoDebugHud = memo(function UndoDebugHud() {
-  const [, force] = useState(0);
-  useEffect(() => {
-    const fn = () => force((n) => n + 1);
-    undoDebugSubs.add(fn);
-    return () => {
-      undoDebugSubs.delete(fn);
-    };
-  }, []);
-  const events = undoDebugEvents;
-  return (
-    <View pointerEvents="none" style={undoHudStyles.wrap}>
-      <Text style={undoHudStyles.head}>
-        UNDO DBG  taps:{undoDebugTaps} touch:{undoDebugTouches} mnt:{undoDebugRowMounts}
-      </Text>
-      <Text style={undoHudStyles.head}>
-        {'          '}cmt:{undoDebugCommits} rvl:{undoDebugRevealTouches}
-      </Text>
-      {events.length === 0 ? (
-        <Text style={undoHudStyles.line}>swipe a card → tap Undo…</Text>
-      ) : (
-        events.map((e, i) => {
-          const prev = i > 0 ? events[i - 1]!.at : e.at;
-          const delta = e.at - prev;
-          return (
-            <Text key={`${e.at}:${i}`} style={undoHudStyles.line} numberOfLines={1}>
-              {`+${String(delta).padStart(4, ' ')}ms ${e.line}`}
-            </Text>
-          );
-        })
-      )}
-    </View>
-  );
-});
-
-const undoHudStyles = StyleSheet.create({
-  wrap: {
-    position: 'absolute',
-    left: 6,
-    bottom: 6,
-    maxWidth: 300,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: 'rgba(0,0,0,0.72)',
-    zIndex: 9999,
-  },
-  head: {
-    color: '#7CFC7C',
-    fontSize: 10,
-    lineHeight: 14,
-    marginBottom: 2,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-  },
-  line: {
-    color: '#EAEAEA',
-    fontSize: 10,
-    lineHeight: 13,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-  },
-});
 
 /**
  * Handoff for the empty-board sample demo's "Next, add your contacts." success
@@ -2603,9 +2501,9 @@ export default function Circles() {
         />
       ) : null}
 
-      {/* TEMPORARY: on-screen Undo tap logger (pointerEvents="none"; see the
-          CIRCLES_UNDO_DEBUG block at the top of this file). Remove with the bug. */}
-      {CIRCLES_UNDO_DEBUG ? <UndoDebugHud /> : null}
+      {/* TEMPORARY: the Undo diagnostic HUD is now GLOBAL — rendered once from the
+          root layout (`src/app/_layout.tsx`) so it shows on every screen and reads
+          the shared buffer in `@/lib/undo-debug`. Nothing to render here. */}
     </View>
   );
 }

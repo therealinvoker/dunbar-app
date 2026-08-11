@@ -25,6 +25,10 @@ import type {
   Touchpoint,
 } from '@/data/types';
 import { mapWithConcurrency } from '@/lib/async-pool';
+// TEMPORARY (Circles undo diagnostic): data-layer capture of EVERY circle
+// mutation into the shared HUD buffer, regardless of which UI path triggered it.
+// No-op when `UNDO_DEBUG` is off. Remove with the rest of the diagnostic.
+import { noteRepoWrite } from '@/lib/undo-debug';
 import {
   type BirthdayBackfillTarget,
   selectBirthdayBackfillUpdates,
@@ -1172,6 +1176,7 @@ export function resortCirclePatch(circle: CircleKey): { circle: CircleKey; caden
 }
 
 export async function setCircle(id: string, circle: CircleKey): Promise<void> {
+  noteRepoWrite('setCircle', id, circle);
   if (!db) return;
   // A manual choice locks the circle so auto-scoring never overrides it, and
   // stamps `circleUpdatedAt` so the device-sync merge can pick the most recent
@@ -1196,6 +1201,7 @@ export async function setCircle(id: string, circle: CircleKey): Promise<void> {
  * single reload instead of one full (thousands-of-rows) reload per swipe.
  */
 export async function setCircleQuiet(id: string, circle: CircleKey): Promise<void> {
+  noteRepoWrite('setCircleQuiet', id, circle);
   if (!db) return;
   db.update(schema.people)
     .set(manualCircleMovePatch(circle))
@@ -1212,6 +1218,7 @@ export async function setCircleQuiet(id: string, circle: CircleKey): Promise<voi
  * immediately re-file them — the user can re-sort from the triage view.
  */
 export async function removeFromCircle(id: string): Promise<void> {
+  noteRepoWrite('removeFromCircle', id, 'network');
   if (!db) return;
   // De-circling back to Network is itself a manual move: stamp it so a peer that
   // still has the person in a curated circle loses to this more-recent choice.
