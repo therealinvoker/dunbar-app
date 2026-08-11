@@ -28,6 +28,12 @@ export type StreamConversation = {
   snippet?: string;
   /** True when the most recent message was sent by the user (for a "You: …" prefix). */
   fromMe?: boolean;
+  /**
+   * Display-only subtitle to show when no `snippet` is known — e.g. on the phone,
+   * where conversation bodies aren't available (see the module header). Purely
+   * presentational and never affects ordering.
+   */
+  fallbackSubtitle?: string;
   photoUri?: string;
   circle?: CircleKey;
 };
