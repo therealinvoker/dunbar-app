@@ -3,12 +3,30 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 
 import {
+  __resetSyncUnreachableForTests,
+  __setUnreachableStoreForTests,
   dismissSyncUnreachable,
   noteSyncUnreachable,
-  resetSyncUnreachable,
 } from '@/hooks/use-sync-unreachable';
 
 import { SyncUnreachableNotice } from './SyncUnreachableNotice';
+
+// The notice throttle now persists a 15-day "last shown" clock to a durable KV store; back it with a
+// map so each test starts from a clean install rather than inheriting the previous test's clock.
+function makeAsyncStore() {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key: string) => Promise.resolve(map.get(key) ?? null),
+    setItem: (key: string, value: string) => {
+      map.set(key, value);
+      return Promise.resolve();
+    },
+    removeItem: (key: string) => {
+      map.delete(key);
+      return Promise.resolve();
+    },
+  };
+}
 
 // The theme hook reaches through the repository to the SQLite-backed db, which has no native binding
 // under Jest. Stub it to the no-db path (same as the other root-mounted component tests).
@@ -58,12 +76,13 @@ function control(tree: TestRenderer.ReactTestRenderer, name: string): ReactTestI
 describe('SyncUnreachableNotice', () => {
   beforeEach(() => {
     mockPush.mockClear();
-    resetSyncUnreachable();
+    __setUnreachableStoreForTests(makeAsyncStore());
+    __resetSyncUnreachableForTests();
   });
 
   afterEach(() => {
     act(() => {
-      resetSyncUnreachable();
+      __resetSyncUnreachableForTests();
     });
   });
 
@@ -102,7 +121,7 @@ describe('SyncUnreachableNotice', () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
-  it('should re-arm itself after a retry, so a retry that fails again is not swallowed by the cooldown', () => {
+  it('should re-arm itself after a retry, so a retry that fails again is not swallowed by the 15-day cap', () => {
     const tree = render();
 
     act(() => {
@@ -115,7 +134,8 @@ describe('SyncUnreachableNotice', () => {
     // The card goes away while the retry runs…
     expect(controls(tree)).toHaveLength(0);
 
-    // …and a pass that fails again moments later (well inside the throttle window) still reports.
+    // …and a pass that fails again moments later (well inside the 15-day window) still reports,
+    // because "Try again" armed a one-shot bypass of the passive cap.
     act(() => {
       noteSyncUnreachable(jest.fn(), 2_000);
     });
@@ -185,7 +205,7 @@ describe('SyncUnreachableNotice', () => {
     act(() => {
       dismissSyncUnreachable();
     });
-    // Still inside the cooldown, so the next failing pass stays quiet — dismissing must not become
+    // Still inside the 15-day cap, so the next failing pass stays quiet — dismissing must not become
     // an invitation to nag.
     act(() => {
       noteSyncUnreachable(jest.fn(), 2_000);
