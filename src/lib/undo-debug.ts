@@ -14,9 +14,18 @@
 // Flip `UNDO_DEBUG` to false to make the whole thing inert (all `note*` helpers
 // early-return and the HUD renders nothing). Delete this file + its call-sites to
 // remove the diagnostic entirely.
+//
+// The on-screen HUD has since been removed; the SAME buffer is now streamed to a
+// laptop log server over the LAN (see the "LAN debug forwarder" section at the
+// bottom of this file, and `scripts/debug-log-server.mjs`). Nothing here changed
+// behaviorally — the forwarder is a pure, fire-and-forget side effect hooked into
+// the existing `emit()`/`noteEvent` path.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Master switch. When false every helper is a no-op and the HUD renders null. */
+import { Platform } from 'react-native';
+import * as Updates from 'expo-updates';
+
+/** Master switch. When false every helper is a no-op and no forwarding happens. */
 export const UNDO_DEBUG = true;
 
 export type UndoDebugEvent = { at: number; line: string };
@@ -75,6 +84,9 @@ let version = 0;
 function emit(): void {
   version += 1;
   subs.forEach((fn) => fn());
+  // Additive, non-behavioral: fan the same change out to the LAN forwarder. It
+  // batches on a timer and swallows every error, so it can never affect the UI.
+  scheduleForward();
 }
 
 /** Current store version. Changes on every counter/event mutation. */
@@ -82,11 +94,15 @@ export function getVersion(): number {
   return version;
 }
 
-/** Push one line into the ring buffer and notify subscribers (the HUD). */
+/** Push one line into the ring buffer and notify subscribers. */
 export function noteEvent(line: string): void {
   if (!UNDO_DEBUG) return;
   events.push({ at: Date.now(), line });
   while (events.length > MAX_EVENTS) events.shift();
+  // Queue the line for the next LAN batch (see the forwarder section below). The
+  // ring buffer above is trimmed for the display; the forwarder keeps every line
+  // that hasn't been flushed yet so nothing is lost between flushes.
+  if (forwardingEnabled) pendingLines.push(line);
   emit();
 }
 
@@ -177,4 +193,163 @@ export function noteRootTouch(): void {
   if (!UNDO_DEBUG) return;
   counters.rootTouches += 1;
   emit();
+}
+
+// ── LAN debug forwarder (TEMPORARY) ──────────────────────────────────────────
+// Streams the SAME counters + event lines the HUD used to show to a laptop log
+// server on the local network, so the diagnostic can be read on the Mac instead
+// of on the phone screen. Purely additive and non-behavioral: it hooks the
+// existing `emit()`/`noteEvent` path, batches on a timer, and swallows EVERY
+// error (the server may be down or the phone off-Wi-Fi) — it never throws, never
+// blocks the UI, and never alters any move/undo behavior.
+//
+// Payload shapes (each POST is one JSON object; the server also accepts arrays):
+//   session-start: { type:'session-start', updateId, channel, runtimeVersion, platform, at }
+//   batch:         { updateId, channel, runtimeVersion, at, counters:{…}, lines:[…] }
+// EVERY payload carries the Expo Update ID so the laptop log confirms exactly
+// which build produced it.
+
+/**
+ * The temporary LAN debug sink. Set to '' to disable forwarding entirely (no
+ * timers, no network) without touching `UNDO_DEBUG`. Points at the developer's
+ * Mac on the shared Wi-Fi; the app already has iOS Local Network permission from
+ * paired-device sync, so no new prompt appears.
+ */
+export const DEBUG_LOG_URL = 'http://192.168.1.105:19999/log';
+
+/** How long new activity is coalesced before a batch is POSTed (rootTouches floods). */
+const FLUSH_INTERVAL_MS = 700;
+
+// Keep unit suites hermetic: under Jest we skip the real timers + network by
+// default so unrelated suites don't emit LAN traffic or leave open sockets. The
+// forwarder's own test opts back in via `__setForwardingEnabledForTests`. A real
+// device never sets JEST_WORKER_ID, so this is inert in production.
+const IS_JEST =
+  typeof process !== 'undefined' &&
+  !!(process as { env?: Record<string, string | undefined> }).env?.JEST_WORKER_ID;
+
+let forwardingEnabled = UNDO_DEBUG && DEBUG_LOG_URL.length > 0 && !IS_JEST;
+
+/** Event lines noted since the last flush (kept whole, unlike the trimmed HUD ring buffer). */
+let pendingLines: string[] = [];
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let sessionStarted = false;
+
+type BuildTag = {
+  updateId: string | null;
+  channel: string | null;
+  runtimeVersion: string | null;
+};
+let buildTag: BuildTag | null = null;
+
+/**
+ * Read the running build's identity from `expo-updates`, defensively. In dev
+ * clients / Expo Go these accessors can be null OR throw, so each read is wrapped
+ * and the whole thing can never blow up. Cached after the first successful read.
+ * `updateId` falls back to `'embedded'` when the accessor returns nothing (an
+ * embedded, non-OTA bundle) and to `null` only when the read throws.
+ */
+function getBuildTag(): BuildTag {
+  if (buildTag) return buildTag;
+  let updateId: string | null;
+  try {
+    const raw = Updates.updateId;
+    updateId = typeof raw === 'string' && raw.length > 0 ? raw : 'embedded';
+  } catch {
+    updateId = null;
+  }
+  let channel: string | null;
+  try {
+    channel = typeof Updates.channel === 'string' && Updates.channel.length > 0 ? Updates.channel : null;
+  } catch {
+    channel = null;
+  }
+  let runtimeVersion: string | null;
+  try {
+    runtimeVersion =
+      typeof Updates.runtimeVersion === 'string' && Updates.runtimeVersion.length > 0
+        ? Updates.runtimeVersion
+        : null;
+  } catch {
+    runtimeVersion = null;
+  }
+  buildTag = { updateId, channel, runtimeVersion };
+  return buildTag;
+}
+
+/** Fire-and-forget POST. Swallows sync throws AND async rejections — never throws. */
+function post(record: unknown): void {
+  try {
+    void fetch(DEBUG_LOG_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(record),
+    }).catch(() => {
+      // Server down / off-LAN — expected. Diagnostics must never surface here.
+    });
+  } catch {
+    // `fetch` unavailable or a synchronous failure — swallow it.
+  }
+}
+
+/** POST the one-time session-start record so the FIRST laptop line confirms the build. */
+function emitSessionStart(): void {
+  if (sessionStarted) return;
+  sessionStarted = true;
+  const tag = getBuildTag();
+  post({
+    type: 'session-start',
+    updateId: tag.updateId,
+    channel: tag.channel,
+    runtimeVersion: tag.runtimeVersion,
+    platform: Platform.OS,
+    at: Date.now(),
+  });
+}
+
+/** Flush one batch: the current counter snapshot + every line noted since last flush. */
+function flushForward(): void {
+  flushTimer = null;
+  const lines = pendingLines;
+  pendingLines = [];
+  const tag = getBuildTag();
+  post({
+    updateId: tag.updateId,
+    channel: tag.channel,
+    runtimeVersion: tag.runtimeVersion,
+    at: Date.now(),
+    counters: { ...counters },
+    lines,
+  });
+}
+
+/**
+ * Called on every `emit()`. Ensures the session-start line is sent once, then
+ * arms a single coalescing timer so a burst of activity becomes ONE batch.
+ */
+function scheduleForward(): void {
+  if (!forwardingEnabled) return;
+  emitSessionStart();
+  if (flushTimer == null) {
+    flushTimer = setTimeout(flushForward, FLUSH_INTERVAL_MS);
+    // Don't let the batch timer keep a Node process alive (matters for tooling/
+    // tests); no-op on the React Native timer, which returns a number.
+    (flushTimer as unknown as { unref?: () => void }).unref?.();
+  }
+}
+
+/**
+ * TEST-ONLY: toggle the forwarder and reset its transient state. Production code
+ * uses the module-level gating above (`UNDO_DEBUG && DEBUG_LOG_URL` off Jest);
+ * this exists so the forwarder's own suite can drive the real flush path.
+ */
+export function __setForwardingEnabledForTests(enabled: boolean): void {
+  forwardingEnabled = enabled;
+  if (flushTimer != null) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  pendingLines = [];
+  sessionStarted = false;
+  buildTag = null;
 }

@@ -163,10 +163,11 @@ import type { Person } from '@/data/types';
 // ─────────────────────────────────────────────────────────────────────────────
 // TEMPORARY: Circles "Undo" diagnostic — now ROUTED INTO THE SHARED BUFFER.
 //
-// The buffer, counters and the on-screen HUD moved to `@/lib/undo-debug` +
-// `@/components/UndoDebugHud` so the data layer (repository circle writes) and the
-// UI both feed ONE global HUD rendered from the root layout (visible on every
-// screen). The `undoDebug*` wrappers below are thin delegators so the existing
+// The buffer + counters live in `@/lib/undo-debug`, which the data layer
+// (repository circle writes) and the UI both feed. The on-screen HUD has been
+// removed; that shared buffer is now streamed to a laptop log server over the LAN
+// (see `@/lib/undo-debug` + `scripts/debug-log-server.mjs`). The `undoDebug*`
+// wrappers below are thin delegators so the existing
 // call-sites (in `useUndoSwipe` / `makePagerPan` / `cancelPendingMove` /
 // `PendingMoveRow` / `CircleContactCard` / the FlatLists' `onScrollBeginDrag`)
 // are unchanged. Still NON-BEHAVIORAL: every helper is a pure side effect (a

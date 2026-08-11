@@ -2669,8 +2669,8 @@ describe('Circles pinned "You" card (native Inner circle)', () => {
   });
 });
 
-// NOTE: the Undo diagnostic HUD moved OUT of this screen — it is now a single
-// GLOBAL overlay rendered from the root layout (`src/app/_layout.tsx`) reading the
-// shared buffer in `@/lib/undo-debug`. Its render/pointer-events contract is
-// guarded by `src/components/UndoDebugHud.test.tsx`. This screen keeps only the
+// NOTE: the Undo diagnostic no longer renders anything on screen — the HUD has
+// been removed and the shared buffer in `@/lib/undo-debug` (counters + event
+// lines) is streamed to a laptop log server over the LAN instead (the forwarder
+// is guarded by `src/lib/undo-debug.test.ts`). This screen keeps only the
 // (now-delegating) `undoDebug*` instrumentation call-sites.

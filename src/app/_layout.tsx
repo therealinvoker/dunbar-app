@@ -26,7 +26,6 @@ import { ResortPrompt } from '@/components/ResortPrompt';
 import { SuccessToast } from '@/components/SuccessToast';
 import { SyncStatusIndicatorHost } from '@/components/SyncStatusIndicatorHost';
 import { SyncUnreachableNotice } from '@/components/SyncUnreachableNotice';
-import { UndoDebugHud } from '@/components/UndoDebugHud';
 import { UndoToast } from '@/components/UndoToast';
 import { ageOutNewPeople, ensureCirclesSorted } from '@/data/repository';
 import { initDatabaseSync } from '@/data/init';
@@ -55,8 +54,9 @@ import {
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import { pullSharedCircles, startSharedCirclePolling } from '@/lib/shared-circles/scheduler';
 import { backfillContactThumbnails } from '@/lib/thumbnail-backfill';
-// TEMPORARY (Circles undo diagnostic): root-mounted global HUD + a passive root
-// touch counter. Remove with the rest of the diagnostic.
+// TEMPORARY (Circles undo diagnostic): a passive root touch counter feeding the
+// shared buffer that is streamed to the laptop log server. Remove with the rest
+// of the diagnostic.
 import { UNDO_DEBUG, noteRootTouch } from '@/lib/undo-debug';
 import { beginUserDataVersionSpan, traceUserDataVersion } from '@/lib/user-data-version-trace';
 import {
@@ -405,10 +405,10 @@ export default function RootLayout() {
         {/* Web re-sort confirmation ("Re-sort your circles?"). Root-mounted so an
             import completing on any route surfaces the app's Yes/No dialog. */}
         <ResortPrompt />
-        {/* TEMPORARY: single GLOBAL undo diagnostic HUD (pointerEvents="none"),
-            reading the shared buffer in `@/lib/undo-debug`. Shows on every screen.
-            Renders nothing when `UNDO_DEBUG` is off. Remove with the diagnostic. */}
-        <UndoDebugHud />
+        {/* TEMPORARY (Circles undo diagnostic): the on-screen HUD has been removed;
+            the shared buffer in `@/lib/undo-debug` (counters + event lines) is now
+            streamed to the laptop log server over the LAN instead. The passive root
+            touch counter above still feeds it. Remove with the rest of the diagnostic. */}
       </SafeAreaProvider>
       </View>
     </GestureHandlerRootView>

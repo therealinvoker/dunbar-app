@@ -82,6 +82,7 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "publish:ota": "node ./scripts/publish-ota.mjs",
+    "debug:logserver": "node scripts/debug-log-server.mjs",
     "publish:ota:dry": "node ./scripts/publish-ota.mjs --dry-run",
     "test": "jest",
     "test:scripts": "node --test \"scripts/**/*.test.mjs\"",

@@ -44,3 +44,6 @@ example
 # generated native folders
 /ios
 /android
+
+# TEMPORARY: laptop-side sink for the Circles undo diagnostic (debug-log-server.mjs)
+debug-logs/
