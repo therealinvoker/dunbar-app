@@ -16,7 +16,7 @@ import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 
 import { initDatabaseSync } from '@/data/init';
-import { getSetting, listBirthdayPeople } from '@/data/repository';
+import { getSetting, listBirthdayPeople, setSetting } from '@/data/repository';
 import { buildBirthdaysNotification } from '@/lib/birthday-copy';
 import {
   BIRTHDAY_DEFAULT_HOUR,
@@ -43,6 +43,34 @@ const isNative = Platform.OS === 'ios' || Platform.OS === 'android';
 const TASK_NAME = 'dunbar-birthday-sync';
 /** Birthdays move slowly; waking a couple times a day to advance the window is plenty. */
 const BACKGROUND_INTERVAL_MIN = 720;
+
+/** Settings key holding the epoch-ms of the last foreground prime (throttle cursor). */
+export const BIRTHDAY_LAST_PRIME_SETTING = 'birthday_last_prime';
+
+/**
+ * Foreground {@link primeBirthdayNotifications} runs at most this often. Priming
+ * cancels + reschedules the WHOLE birthday-notification window via many native
+ * calls (measured >10s on a large address book) — the single heaviest cold-start
+ * maintenance step. It only needs to advance the window about once a day (the
+ * registered background task advances it too), so a persisted cursor turns every
+ * extra foreground/relaunch within the window into a no-op instead of re-paying
+ * that cost on the startup JS thread.
+ */
+export const BIRTHDAY_PRIME_THROTTLE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * PURE: whether a foreground birthday-prime is due, given the last-prime cursor
+ * and now. An absent/unparseable cursor always allows a prime (first run /
+ * corrupted). Mirrors `shouldPullInfoRequests` in `info-request-sync.ts`.
+ */
+export function shouldPrimeBirthdays(
+  lastPrime: number | undefined,
+  now: number,
+  throttleMs: number = BIRTHDAY_PRIME_THROTTLE_MS,
+): boolean {
+  if (lastPrime === undefined || !Number.isFinite(lastPrime)) return true;
+  return now - lastPrime >= throttleMs;
+}
 
 /**
  * Settings keys backing the Birthday reminders preferences. The canonical
@@ -156,6 +184,20 @@ export async function syncBirthdayNotifications(): Promise<boolean> {
  */
 export async function primeBirthdayNotifications(): Promise<void> {
   if (!isNative) return;
+  // COLD-START THROTTLE: skip the heavy cancel-and-reschedule when we've already
+  // primed within BIRTHDAY_PRIME_THROTTLE_MS. The FIRST run on a fresh install has
+  // no cursor and so always runs — which is also where the one-time permission
+  // prompt happens — and a genuine day-later foreground falls through and advances
+  // the window. Fail-open: if the cursor can't be read, prime anyway.
+  try {
+    const raw = await getSetting(BIRTHDAY_LAST_PRIME_SETTING);
+    const last = raw !== undefined ? Number(raw) : undefined;
+    if (!shouldPrimeBirthdays(Number.isFinite(last as number) ? (last as number) : undefined, Date.now())) {
+      return;
+    }
+  } catch {
+    // Unreadable cursor → fall through and prime (best-effort).
+  }
   try {
     const settings = await readBirthdaySettings();
     if (settings.enabled && (await getNotificationPermissionStatus()) === 'undetermined') {
@@ -166,6 +208,13 @@ export async function primeBirthdayNotifications(): Promise<void> {
     // Best-effort: still run the silent sync so an already-granted install schedules.
   }
   await syncBirthdayNotifications();
+  // Stamp the cursor AFTER the sync so a crash mid-sync simply retries next
+  // foreground rather than skipping a whole throttle window.
+  try {
+    await setSetting(BIRTHDAY_LAST_PRIME_SETTING, String(Date.now()));
+  } catch {
+    // Non-fatal: worst case we prime again on the next foreground.
+  }
 }
 
 /**

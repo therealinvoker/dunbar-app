@@ -85,6 +85,18 @@ const FOREGROUND_SYNC_DEBOUNCE_MS = 60_000;
 // re-subscribing; a foreground within FOREGROUND_SYNC_DEBOUNCE_MS is skipped.
 let lastForegroundSyncAt = 0;
 
+/**
+ * How long after interactions settle to run the DEFERRED birthday-notification
+ * prime. It is the single heaviest maintenance step (cancels + reschedules the
+ * whole birthday window via many native calls — measured ~10.7s on a large book)
+ * and is never needed in the first seconds, so it is pulled OFF the awaited
+ * cold-start cascade and pushed clear of the first-interaction window (device logs
+ * showed the first tab presses landing ~16s into launch). Paired with the
+ * once-a-day self-throttle inside `primeBirthdayNotifications`, most launches skip
+ * it entirely and a first-of-day launch pays it well after the initial navigation.
+ */
+const BIRTHDAY_PRIME_STARTUP_DELAY_MS = 15_000;
+
 export default function RootLayout() {
   const [loaded] = useFonts({
     Newsreader_500Medium,
@@ -152,6 +164,9 @@ export default function RootLayout() {
   const appState = useRef(AppState.currentState);
   useEffect(() => {
     if (!ready) return;
+    // Pending handle for the deferred birthday prime, cleared on unmount so a late
+    // fire can't run against a torn-down tree.
+    let birthdayPrimeTimer: ReturnType<typeof setTimeout> | undefined;
     const foregroundSync = () => {
       // Skip a redundant re-run if the whole battery ran within the debounce
       // window (see FOREGROUND_SYNC_DEBOUNCE_MS). Stamp BEFORE deferring so a
@@ -262,13 +277,11 @@ export default function RootLayout() {
           await traceUserDataVersion('drainPendingImessageCircleOps', () =>
             timeMaintenance('drainPendingImessageCircleOps', () => drainPendingImessageCircleOps()),
           );
-          // Reschedule the in-scope birthday reminders each foreground so the
-          // window advances and reflects any newly-added/edited birthdays. Because
-          // birthday reminders now default ON, this also requests notification
-          // permission once on the first foreground where it's still undetermined.
-          await traceUserDataVersion('primeBirthdayNotifications', () =>
-            timeMaintenance('primeBirthdayNotifications', () => primeBirthdayNotifications()),
-          );
+          // NOTE: `primeBirthdayNotifications` used to run HERE, inside the awaited
+          // cascade. It is the heaviest step (~10.7s on a large book) and isn't
+          // needed at cold start, so it is now scheduled separately + deferred well
+          // past first interaction (see the birthdayPrimeTimer below) and
+          // self-throttled to once/day, keeping it off the startup hot path.
           // If the user linked their own contact card, re-read it by id and sync
           // the display name when it changed. Best-effort + no-ops when nothing is
           // linked; guards a deleted contact without clearing the saved name.
@@ -281,6 +294,19 @@ export default function RootLayout() {
           // trace flag `traceUserDataVersion` re-throws after logging the delta, so keep that from
           // surfacing as an unhandled rejection in a diagnostic build.
         });
+
+        // Birthday priming (DEFERRED): pulled out of the awaited cascade above —
+        // it is the heaviest step and isn't needed at cold start. Fire it well past
+        // the first-interaction window; it self-throttles to once/day, so a rapid
+        // re-foreground (or a repeat launch within the day) is a cheap no-op. Tracked
+        // so the effect cleanup cancels a pending run; a previous pending timer is
+        // cleared first so overlapping foregrounds never stack duplicate primes.
+        if (birthdayPrimeTimer) clearTimeout(birthdayPrimeTimer);
+        birthdayPrimeTimer = setTimeout(() => {
+          void traceUserDataVersion('primeBirthdayNotifications', () =>
+            timeMaintenance('primeBirthdayNotifications', () => primeBirthdayNotifications()),
+          );
+        }, BIRTHDAY_PRIME_STARTUP_DELAY_MS);
       });
     };
     foregroundSync();
@@ -332,6 +358,7 @@ export default function RootLayout() {
       sub.remove();
       stopInfoRequestPolling();
       stopSharedCirclePolling();
+      if (birthdayPrimeTimer) clearTimeout(birthdayPrimeTimer);
     };
   }, [ready]);
 
