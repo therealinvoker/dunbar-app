@@ -364,6 +364,21 @@ const OVERSCROLL_RESISTANCE = 0.22;
 const UNDO_SWIPE_THRESHOLD = 56;
 
 export default function Circles() {
+  // OPT OUT OF THE REACT COMPILER for this screen. `app.json` enables
+  // `experiments.reactCompiler`, and on device the compiler memoized the pager's
+  // list-render JSX so it only recomputed when `people` (the external `usePeople`
+  // store) changed — i.e. on a DB reload. That FROZE the optimistic Undo: tapping
+  // Undo updates local `pendingMoves` / `revertedCircles` state (dropping the
+  // strip, snapping the card back), but the compiler-memoized board did NOT
+  // re-render until the deferred `setCircleQuiet` write + `listPeople` reload
+  // finally changed `people` — so the strip lingered and the card didn't return
+  // until the write landed (exactly the on-device report; Jest never caught it
+  // because jest-expo runs babel-preset-expo WITHOUT the compiler). This screen is
+  // already hand-memoized throughout (`byCircle`, `visiblePeople`,
+  // `circleRenderers`, `sectionedByKey`, …), so opting out costs no meaningful
+  // perf while restoring correct state-driven re-renders. Same class of
+  // compiler-freeze bug previously hit the diagnostic HUD and the header label.
+  'use no memo';
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const isDark = useIsDark();
@@ -1379,13 +1394,40 @@ export default function Circles() {
     [N, W, tx, startTx, reportedPage, settleSV],
   );
 
+  // While a pending confirm strip (move or delete) is showing, the strip owns the
+  // interaction: its inline Undo must win any press. The horizontal pager PAN is
+  // an ANCESTOR of the strip (it wraps the whole pager row), and a cross-component
+  // `blocksExternalGesture(pagerRef)` from the freshly-mounted strip to that
+  // long-lived ancestor proved unreliable on device — a slow/deliberate tap was
+  // still stolen by the pager (`PAGER activate (pager won)`, no `TAP begin`). So
+  // we DETERMINISTICALLY suppress the pager pan whenever a strip is up: a disabled
+  // gesture leaves the arena entirely, so the strip's tap/swipe always receive the
+  // touch. The strip is transient (auto-dismisses, or clears on Undo), and the
+  // edge paging strips are already hidden while it's up, so paging simply pauses
+  // for that brief window. Swipe-to-undo (the strip's OWN pan) and vertical list
+  // scroll are unaffected.
+  const pagerSuppressed = pendingMoves.size > 0 || pendingDeletes.size > 0;
   // Row pan keeps the ref so contact-card drags can block it; header + edge
   // strips are separate detectors (no cards under them once lists are inset).
-  // eslint-disable-next-line react-hooks/refs -- gesture ref is attached via withRef, not read during render
-  const pagerPan = useMemo(() => makePagerPan().withRef(pagerRef), [makePagerPan]);
+  const pagerPan = useMemo(
+    () =>
+      // eslint-disable-next-line react-hooks/refs -- gesture ref is attached via withRef, not read during render
+      makePagerPan().withRef(pagerRef).enabled(!pagerSuppressed),
+    [makePagerPan, pagerSuppressed],
+  );
   const headerPan = useMemo(() => makePagerPan(), [makePagerPan]);
   const edgePanLeft = useMemo(() => makePagerPan(), [makePagerPan]);
   const edgePanRight = useMemo(() => makePagerPan(), [makePagerPan]);
+
+  // DEBUG: positively confirm on the laptop log that the pager pan is suppressed
+  // while a strip is up (so a subsequent Undo tap can't be stolen), and released
+  // again when the strip clears. Paired with the strip's `TAP begin`/`cancelPendingMove`
+  // lines, the next device run reads unambiguously: `PAGER suppressed` → `TAP …`
+  // with NO `PAGER activate (pager won)` in between.
+  useEffect(() => {
+    if (!CIRCLES_UNDO_DEBUG) return;
+    undoDebugLog(pagerSuppressed ? 'PAGER suppressed (strip up)' : 'PAGER released');
+  }, [pagerSuppressed]);
 
   // Concentric rings for the header diagram, outermost → innermost. Labels are
   // intentionally blank so it reads as clean rings (counts live in the header
@@ -2721,10 +2763,16 @@ function useUndoSwipe(
       // the Undo tap never landed. Blocking the pager here means a press on the
       // strip is recognised as the Undo tap, not consumed by horizontal paging.
       .blocksExternalGesture(pagerRef)
-      // Keep a normal press reliably readable as a TAP (not misread as a pan):
-      // allow the finger to rest briefly and wobble a few px before lifting.
-      .maxDuration(500)
-      .maxDistance(16)
+      // Keep a SLOW / DELIBERATE press reliably readable as a TAP. The default
+      // `maxDuration` (500ms) reclassified an unhurried press as a non-tap, so a
+      // slow single tap fell through to the pager pan (`PAGER activate (pager
+      // won)`, no `TAP`). A very high cap means dwell time never fails the tap;
+      // the widened `maxDistance` tolerates finger wobble/roll without failing to
+      // a pan. (The pager pan is also suppressed while the strip is up — see
+      // `pagerSuppressed` — so this is belt-and-suspenders for the first frame
+      // before that state propagates.)
+      .maxDuration(100000)
+      .maxDistance(24)
       .onBegin(() => {
         if (CIRCLES_UNDO_DEBUG) runOnJS(undoDebugLog)(`TAP begin ${tag}`);
       })
@@ -2894,9 +2942,15 @@ const PendingMoveRow = memo(function PendingMoveRow({
   const { dx, gesture: swipe } = useUndoSwipe(pagerRef, move.id, onUndo);
 
   // DEBUG: count how often this strip remounts (a remount reattaches the gesture
-  // detector and can drop a touch that lands mid-remount). Fires once per mount.
+  // detector and can drop a touch that lands mid-remount). Fires once per mount,
+  // and logs UNMOUNT on teardown so the laptop stream proves the FIRST Undo tap
+  // actually drops the strip (a `ROW unmount` line right after `undo optimistic`,
+  // with NO further `hit strip` touches) — i.e. the optimistic re-render landed.
   useEffect(() => {
-    if (CIRCLES_UNDO_DEBUG) undoDebugNoteRowMount(move.id);
+    if (!CIRCLES_UNDO_DEBUG) return;
+    undoDebugNoteRowMount(move.id);
+    const tag = move.id.slice(0, 4);
+    return () => undoDebugLog(`ROW unmount ${tag}`);
   }, [move.id]);
 
   // Fade only (fixed row height) when the hold elapses, resuming from

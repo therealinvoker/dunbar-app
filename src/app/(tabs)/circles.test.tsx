@@ -1545,6 +1545,94 @@ describe('Circles swipe move ▸ Undo is synchronous (optimistic) and re-entrant
   });
 });
 
+// RENDER-SOURCE regression (why the device failed while the old optimistic test
+// passed): the old test used the no-op `setCircleQuiet` mock, so the person NEVER
+// actually moved to the destination circle — the moved card stayed in `inner` the
+// whole time and the `revertedCircles` override was never exercised. On device the
+// swipe write + reload DOES move the person to `close`; the FIRST Undo tap then has
+// to (a) drop the strip AND (b) pull the card back OUT of `close` and INTO `inner`
+// via the optimistic override applied at the actual render source (`visiblePeople`
+// → `byCircle` → the FlatList data), with NO deferred write / reload. This test
+// reproduces the device state by having the mocked `setCircleQuiet` move the person
+// (returning a NEW people array, exactly like a reload), then asserts the board's
+// RENDERED cards reflect the undo on the first tap WITHOUT draining timers/interactions.
+describe('Circles swipe move ▸ Undo re-buckets the RENDERED board on the first tap (device-faithful)', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+    (setCircleQuiet as jest.Mock).mockReset();
+  });
+
+  // The DISTINCT circles a given person's card is currently rendered in (the pager
+  // can mount a page more than once, so de-dupe to the set of circles).
+  const renderedCirclesFor = (tree: TestRenderer.ReactTestRenderer, id: string): string[] =>
+    [
+      ...new Set(
+        contactCards(tree)
+          .filter((c) => c.props.person.id === id)
+          .map((c) => c.props.person.circle as string),
+      ),
+    ].sort();
+
+  it('should move the card OUT of the destination and back to the origin ring on the first tap, with the strip gone — no timers/interactions drained', () => {
+    jest.useFakeTimers();
+    try {
+      mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+      // Device-faithful: the quiet write moves the person AND hands back a fresh
+      // people array (like `listPeople` after the reload), so `visiblePeople`
+      // recomputes and the board actually re-buckets — instead of the no-op mock
+      // that left the person in `inner` and hid the override entirely.
+      (setCircleQuiet as jest.Mock).mockImplementation((id: string, circle: string) => {
+        mockPeople = mockPeople.map((p) => (p.id === id ? { ...p, circle } : p));
+      });
+
+      const tree = render();
+      const inner = cardFor(tree, 'inner');
+      expect(inner).toBeDefined();
+
+      // Commit a swipe move inner → close. The write moves p1 to `close`; the
+      // resulting render shows the strip in `inner` AND p1's card in `close`.
+      act(() => {
+        inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
+      });
+      expect(pendingUndoButton(tree)).toBeDefined();
+      expect(renderedCirclesFor(tree, 'p1')).toEqual(['close']);
+
+      // Freeze the deferred revert so ONLY the optimistic override is under test:
+      // capture (don't run) the interaction task, and never advance timers, so the
+      // DB write + reload cannot be what moves the card. The re-buckets we assert
+      // below are therefore purely the on-tap optimistic re-render.
+      const spy = jest
+        .spyOn(InteractionManager, 'runAfterInteractions')
+        .mockImplementation((task) => {
+          void task; // captured, intentionally never invoked
+          return { then: () => undefined, done: () => undefined, cancel: () => undefined } as never;
+        });
+      (setCircleQuiet as jest.Mock).mockClear();
+
+      const undo = pendingUndoButton(tree);
+      act(() => {
+        undo!.props.onAccessibilityTap();
+      });
+
+      // The deferred revert did NOT run (no write, interactions not drained)…
+      expect(setCircleQuiet as jest.Mock).not.toHaveBeenCalled();
+      // …yet the RENDERED board already reflects the undo: the strip is gone, and
+      // p1's card is back in `inner` and NO LONGER in `close`.
+      expect(pendingUndoButton(tree)).toBeUndefined();
+      expect(undoingStrips(tree).length).toBe(0);
+      expect(renderedCirclesFor(tree, 'p1')).toEqual(['inner']);
+
+      spy.mockRestore();
+      act(() => tree.unmount());
+    } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    }
+  });
+});
+
 // GROUND-TRUTH bug (on-device HUD): after a swipe-move commits, the PendingMoveRow
 // Undo strip mounts (`mnt:1`) and touches reach it (`rt:19`), yet the Undo handler
 // never fires (`taps:0`, `touch:0`) because the horizontal PAGER pan wins the
@@ -1622,6 +1710,75 @@ describe('Circles swipe move ▸ the Undo tap shares the pager gesture arena (be
     // The tap is bounded so a normal press reliably reads as a tap, not a pan.
     const tapMethods = undoTap!.calls.map((c) => c.method);
     expect(tapMethods).toEqual(expect.arrayContaining(['maxDuration', 'maxDistance']));
+
+    act(() => tree.unmount());
+  });
+
+  // The DETERMINISTIC half of the fix (the cross-arena `blocksExternalGesture`
+  // relation proved unreliable on device for a slow/deliberate tap): while a
+  // confirm strip is up, the pager PAN — an ancestor that wraps the whole pager
+  // row — is DISABLED, so it leaves the arena entirely and physically cannot win
+  // the press. We assert the config the arena would honour: the `.withRef(pagerRef)`
+  // pan is `.enabled(true)` with no strip and `.enabled(false)` once one is up.
+  const lastPagerEnabled = (): boolean | undefined => {
+    const pagers = mockGestureBuilders.filter(
+      (r) => r.kind === 'Pan' && r.calls.some((c) => c.method === 'withRef'),
+    );
+    const last = pagers[pagers.length - 1];
+    if (!last) return undefined;
+    const enabledCalls = last.calls.filter((c) => c.method === 'enabled');
+    return enabledCalls.length
+      ? (enabledCalls[enabledCalls.length - 1].args[0] as boolean)
+      : undefined;
+  };
+
+  it('should DISABLE the pager pan while a confirm strip is up so it cannot steal the Undo press', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    // Fresh recorder → capture the no-strip pager pan built on this render.
+    mockGestureBuilders.length = 0;
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+    expect(inner).toBeDefined();
+    // No strip yet: the pager pages normally.
+    expect(lastPagerEnabled()).toBe(true);
+
+    // Commit the move → strip up. Re-inspect only the gestures built on THIS
+    // re-render; the pager pan is now rebuilt disabled.
+    mockGestureBuilders.length = 0;
+    act(() => {
+      inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
+    });
+    expect(pendingUndoButton(tree)).toBeDefined();
+    expect(lastPagerEnabled()).toBe(false);
+
+    act(() => tree.unmount());
+  });
+
+  it('should relax the Undo tap so a SLOW / deliberate press still reads as a tap (not reclassified to a pan)', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    mockGestureBuilders.length = 0;
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+    expect(inner).toBeDefined();
+    act(() => {
+      inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
+    });
+    expect(pendingUndoButton(tree)).toBeDefined();
+
+    const pagerRef = pagerRefFromRecorder();
+    const undoTap = blocks('Tap', pagerRef);
+    expect(undoTap).toBeDefined();
+
+    const argOf = (method: string): number => {
+      const call = undoTap!.calls.find((c) => c.method === method);
+      return call ? (call.args[0] as number) : NaN;
+    };
+    // Dwell time must NOT fail the tap (default 500ms reclassified a slow press);
+    // and the finger may wobble further before it counts as a swipe.
+    expect(argOf('maxDuration')).toBeGreaterThan(500);
+    expect(argOf('maxDistance')).toBeGreaterThanOrEqual(24);
 
     act(() => tree.unmount());
   });
