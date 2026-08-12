@@ -25,6 +25,7 @@ import * as schema from './schema';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
 import {
   __getPeopleReloadStats,
+  __notePeopleTableChangeForTest,
   __resetPeopleReloadStats,
   listPeople,
   removeFromCircle,
@@ -226,6 +227,94 @@ describe('listPeople — incremental circle-move fold', () => {
       .where(eq(schema.people.id, 'p3'))
       .run();
     bumpVersion();
+    const moved = await findPerson('p3');
+    const after = __getPeopleReloadStats();
+
+    expect(moved?.circle).toBe('inner');
+    expect(moved?.name).toBe('Carl E. Sagan');
+    expect(after.fullReloads).toBe(before.fullReloads + 1);
+    expect(after.incrementalFolds).toBe(before.incrementalFolds);
+  });
+
+  // The core regression: a single circle move should STILL fold even though an
+  // always-on background poll wrote an unrelated, people-irrelevant table in the
+  // same window — the case where the old exact `total_changes()` gate bailed to a
+  // full scan. The native change stream (fed here via the test seam, since the
+  // sql.js host fires no events) proves the extra churn missed the people inputs.
+  it('should fold a single circle move even when an unrelated table also changed', async () => {
+    await listPeople(); // baseline snapshot
+    const before = __getPeopleReloadStats();
+
+    // The user's move (a real people-row write) …
+    await setCircleQuiet('p3', 'friends');
+    __notePeopleTableChangeForTest('people');
+    // … racing an unrelated background poll write to a people-irrelevant table.
+    mockDrizzle!
+      .insert(schema.placeCoords)
+      .values({ location: 'Cafe', lat: 1, lng: 2, status: 'ok', geocodedAt: NOW })
+      .run();
+    __notePeopleTableChangeForTest('place_coords');
+    bumpVersion();
+
+    const moved = await findPerson('p3');
+    const after = __getPeopleReloadStats();
+
+    expect(moved?.circle).toBe('friends');
+    // Folded despite the extra (irrelevant) write — no full re-scan.
+    expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
+    expect(after.fullReloads).toBe(before.fullReloads);
+  });
+
+  it('should produce the SAME output as a full scan when it folds past an unrelated write', async () => {
+    await listPeople();
+
+    await setCircleQuiet('p3', 'inner');
+    __notePeopleTableChangeForTest('people');
+    mockDrizzle!
+      .insert(schema.placeCoords)
+      .values({ location: 'Park', lat: 3, lng: 4, status: 'ok', geocodedAt: NOW })
+      .run();
+    __notePeopleTableChangeForTest('place_coords');
+    bumpVersion();
+
+    const folded = await listPeople();
+    expect(__getPeopleReloadStats().incrementalFolds).toBeGreaterThan(0);
+
+    // Force a full re-scan of the SAME db state and compare the whole list.
+    __resetPeopleReloadStats();
+    const full = await listPeople();
+    expect(__getPeopleReloadStats().fullReloads).toBe(1);
+
+    const shape = (list: Awaited<ReturnType<typeof listPeople>>) =>
+      list
+        .map((p) => ({
+          id: p.id,
+          circle: p.circle,
+          cadence: p.cadence,
+          intervalDays: p.intervalDays,
+          rhythmProgress: p.rhythmProgress,
+        }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+    expect(shape(folded)).toEqual(shape(full));
+  });
+
+  it('should still FULL-scan a genuine people change even with full change visibility', async () => {
+    await listPeople();
+    const before = __getPeopleReloadStats();
+
+    // A recorded circle move …
+    await setCircleQuiet('p3', 'inner');
+    __notePeopleTableChangeForTest('people');
+    // … plus a genuine, unrecorded people-row edit (affects the list). Even with
+    // every event observed, input-table churn beyond our move must force a scan.
+    mockDrizzle!
+      .update(schema.people)
+      .set({ name: 'Carl E. Sagan' })
+      .where(eq(schema.people.id, 'p3'))
+      .run();
+    __notePeopleTableChangeForTest('people');
+    bumpVersion();
+
     const moved = await findPerson('p3');
     const after = __getPeopleReloadStats();
 

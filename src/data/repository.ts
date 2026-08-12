@@ -3,6 +3,7 @@ import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, like, l
 import type { CircleKey } from '@/constants/theme';
 import { getCirclesSync, setCircleCadenceDays } from '@/data/circles';
 import { db, expoDb } from '@/data/db';
+import { addDatabaseChangeListener } from '@/data/native-sqlite';
 import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
 import {
@@ -529,7 +530,109 @@ let peopleSnapshot: {
   value: Person[];
   totalChanges: number | null;
   now: number;
+  // Per-table change classification clocks (see {@link noteTableChange}) captured
+  // alongside `totalChanges`, so the fold can tell whether the DB churn since this
+  // snapshot was confined to people-IRRELEVANT tables (poll/maintenance scratch,
+  // shared-circle caches, info-request rows, …) or actually touched an input the
+  // people list derives from.
+  changeSeqAll: number;
+  changeSeqInput: number;
+  changeSeqUnknown: number;
 } | null = null;
+
+/**
+ * The ONLY tables whose rows {@link computePeople} derives from: the people rows
+ * themselves, the touchpoints it groups (calendar meetings + the durable Skip
+ * anchor), and the circle registry (per-circle cadence → every row's
+ * `intervalDays`/rhythm). A change to any of these can alter the people list, so
+ * a fold must fall back to a full scan unless the ONLY input-table writes since
+ * the snapshot were the circle moves it recorded.
+ */
+const PEOPLE_INPUT_TABLES = new Set<string>(['people', 'touchpoints', 'circles']);
+
+/**
+ * Tables written by the always-on background polls + periodic maintenance that
+ * do NOT feed {@link computePeople} (verified against {@link queryPeople} /
+ * {@link rowToPerson}: only `people` + `touchpoints` are read, with cadence from
+ * the `circles` registry). Their writes bump SQLite's global `total_changes()`
+ * between a user's circle move and the next `listPeople`, which used to force a
+ * full re-scan — the bottleneck this fixes. Anything NOT in this set and NOT in
+ * {@link PEOPLE_INPUT_TABLES} is treated as UNKNOWN and conservatively forces a
+ * full scan, so an unforeseen people-affecting write can never be folded past.
+ */
+const PEOPLE_IRRELEVANT_TABLES = new Set<string>([
+  // Per-device sync/import bookkeeping (mirrors store's BOOKKEEPING_TABLES).
+  'paired_desktop',
+  'import_events',
+  'shared_circle_op_cursors',
+  'shared_circle_outbox',
+  // Shared-/group-circle relay caches (rosters, contributions, evictions).
+  'shared_circles',
+  'shared_circle_members',
+  'shared_circle_contributions',
+  'shared_circle_evictions',
+  'group_circles',
+  'group_circle_members',
+  // Assistant info-request rows (the answer's people-side write, when any, lands
+  // on `people` and is caught as an input change on its own).
+  'info_requests',
+  // Geocode cache + the legacy per-day skip store (no longer written).
+  'place_coords',
+  'daily_skips',
+]);
+
+/**
+ * Monotonic clocks fed by the native SQLite change listener: total row-change
+ * events observed, the subset touching a {@link PEOPLE_INPUT_TABLES}, and the
+ * subset touching an UNKNOWN table (neither input nor known-irrelevant). The
+ * fold reconciles these against the synchronous `total_changes()` delta to prove
+ * every row-change has been observed AND that the extra churn missed the people
+ * inputs. On platforms with no native listener (web/desktop sql.js) these stay
+ * flat, so the fold there relies solely on the exact `total_changes()` match and
+ * degrades safely to a full scan whenever anything else wrote.
+ */
+let changeSeqAll = 0;
+let changeSeqInput = 0;
+let changeSeqUnknown = 0;
+
+/** Classify one observed row-change by its table for the fold's change gate. */
+function noteTableChange(tableName: string): void {
+  changeSeqAll += 1;
+  if (PEOPLE_INPUT_TABLES.has(tableName)) changeSeqInput += 1;
+  else if (!PEOPLE_IRRELEVANT_TABLES.has(tableName)) changeSeqUnknown += 1;
+}
+
+let peopleChangeListenerSub: { remove: () => void } | null = null;
+
+/**
+ * Subscribe (once) to the native per-row change stream so {@link noteTableChange}
+ * can classify DB churn by table. Guarded + best-effort: a no-op on web/desktop
+ * (the listener there is a stub) and if the platform throws, leaving the fold to
+ * fall back to the exact `total_changes()` gate.
+ */
+function ensurePeopleChangeListener(): void {
+  if (peopleChangeListenerSub || !expoDb) return;
+  try {
+    peopleChangeListenerSub = addDatabaseChangeListener((event) => {
+      const name = (event as { tableName?: string } | null)?.tableName;
+      if (name) noteTableChange(name);
+    });
+  } catch {
+    peopleChangeListenerSub = null;
+  }
+}
+
+ensurePeopleChangeListener();
+
+/**
+ * Test seam: simulate a native change event for `tableName`. Native platforms
+ * fire this via the SQLite update hook; the web/sql.js test host does not, so
+ * suites that exercise the fold's cross-table change gate feed the events they
+ * just wrote through here.
+ */
+export function __notePeopleTableChangeForTest(tableName: string): void {
+  noteTableChange(tableName);
+}
 
 /**
  * Ids whose circle a single-row write (`setCircle` / `setCircleQuiet` /
@@ -636,25 +739,56 @@ function reloadOnePerson(id: string, now: number): Person | null {
  * into {@link peopleSnapshot}, avoiding the full ~4,700-row scan + `rowToPerson`
  * map. Returns the patched array, or null to signal "do a full reload instead".
  *
- * The fold is taken ONLY when it is provably equivalent to a full reload: the
- * DB's `total_changes()` must have advanced by EXACTLY the number of circle
- * writes we recorded ({@link pendingCirclePatchRowCount}). If anything else
- * touched the DB — a touchpoint/quick-log, an edit, an import, a device-sync
- * snapshot apply (thousands of rows), the shared-circle auto-contribute — the
- * delta won't match and we fall back to the full scan, so correctness never
- * depends on classifying writes. The moved rows themselves are re-read
- * per-person (their circle-derived fields recomputed); everyone else keeps their
- * existing object reference, so the per-card memo skips them.
+ * The fold is taken ONLY when it is provably equivalent to a full reload. The
+ * cheap, portable proof is the exact case: the DB's `total_changes()` advanced by
+ * EXACTLY the number of circle writes we recorded ({@link
+ * pendingCirclePatchRowCount}) and nothing else wrote at all.
+ *
+ * The common failure that used to force a full scan is that two always-on
+ * background polls + periodic maintenance bump `total_changes()` between the
+ * user's move and this reload, so the exact match never held even for a single
+ * move. So when the delta is LARGER than our recorded writes we do NOT give up:
+ * using the native change listener's per-table classification ({@link
+ * noteTableChange}) we fold anyway IF we can prove the extra churn was confined
+ * to people-IRRELEVANT tables. That proof requires (1) every row-change since the
+ * snapshot to have been observed as an event (`changeSeqAll` delta ==
+ * `total_changes()` delta — so nothing is still in flight/unclassified), (2) no
+ * UNKNOWN-table change, and (3) the input-table changes to equal EXACTLY our
+ * recorded circle writes. Any genuine people/touchpoint/circle-registry change
+ * beyond our moves fails (3); anything the listener hasn't caught (or a platform
+ * without one) fails (1) — either way we correctly fall back to the full scan, so
+ * correctness never depends on trusting the classification alone.
+ *
+ * The moved rows themselves are re-read per-person (their circle-derived fields
+ * recomputed); everyone else keeps their existing object reference, so the
+ * per-card memo skips them.
  */
 function tryFoldCirclePatches(): Person[] | null {
   if (!db) return null;
   const snap = peopleSnapshot;
   if (!snap || snap.totalChanges == null) return null;
-  if (pendingCirclePatchRowCount === 0) return null;
+  const recorded = pendingCirclePatchRowCount;
+  if (recorded === 0) return null;
   const total = readTotalRowChanges();
   if (total == null) return null;
-  // Anything other than our own circle writes moved the DB → not safe to fold.
-  if (total - snap.totalChanges !== pendingCirclePatchRowCount) return null;
+  const delta = total - snap.totalChanges;
+  // Fewer changes than we recorded should be impossible; treat as unsafe.
+  if (delta < recorded) return null;
+  if (delta !== recorded) {
+    // Unrelated writes also landed since the snapshot. Fold only if we can PROVE
+    // (via the observed per-table change stream) that they all missed the people
+    // inputs — otherwise fall back to a correct full scan.
+    const seenAll = changeSeqAll - snap.changeSeqAll;
+    const seenInput = changeSeqInput - snap.changeSeqInput;
+    const seenUnknown = changeSeqUnknown - snap.changeSeqUnknown;
+    // (1) Every row-change must have been observed + classified (no listener, or
+    // events still in flight → we can't prove it, so scan).
+    if (seenAll !== delta) return null;
+    // (2) A table we don't recognise changed — assume it could affect the list.
+    if (seenUnknown !== 0) return null;
+    // (3) The only input-table writes were our recorded circle moves.
+    if (seenInput !== recorded) return null;
+  }
   const next = snap.value.slice();
   const indexById = new Map<string, number>();
   for (let i = 0; i < next.length; i++) indexById.set(next[i].id, i);
@@ -690,6 +824,11 @@ function computePeople(version: number): Person[] {
     // A fold reuses the snapshot's clock (already applied inside the fold); a
     // full scan used `now`.
     now: folded ? (peopleSnapshot?.now ?? now) : now,
+    // Baseline the per-table change clocks against this snapshot's `total_changes()`
+    // so the next fold can reconcile the two (see {@link tryFoldCirclePatches}).
+    changeSeqAll,
+    changeSeqInput,
+    changeSeqUnknown,
   };
   pendingCirclePatchIds.clear();
   pendingCirclePatchRowCount = 0;
