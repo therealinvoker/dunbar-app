@@ -95,7 +95,7 @@ import { FIELD_CHIP_LABELS, hasInfoField, INFO_FIELD_ORDER } from '@/lib/info-re
 import { formatPhonePretty, normalizeEmail, relativeDayLabel } from '@/lib/format';
 // TEMPORARY (picker-latency diagnostic): stamps the launcher press so the picker
 // can report its open/ready milestones as a delta. Remove with the diagnostic.
-import { notePickerPress } from '@/lib/undo-debug';
+import { UNDO_DEBUG, notePerf, notePickerPress } from '@/lib/undo-debug';
 import type { Person } from '@/data/types';
 
 /** Diameter of the placeholder avatar shown in the enlarged photo viewer when
@@ -108,6 +108,9 @@ const ENLARGED_AVATAR_SIZE = 200;
  * store bumps that fire on every write anywhere in the app.
  */
 const NO_LINKED_PEOPLE: ReadonlyMap<string, Person> = new Map();
+
+/** Only breadcrumb a render that actually cost something (see the `PERF person render` probe). */
+const SLOW_RENDER_MS = 8;
 
 /** How many of the most-recent touchpoints the "Recent touchpoints" list shows before the "more"
  *  toggle. A DISPLAY cap only — the full history stays in the record and is one tap away. */
@@ -249,6 +252,8 @@ async function pickAndPersistContactPhoto(personId: string): Promise<string | un
 }
 
 export default function PersonDetail() {
+  // eslint-disable-next-line react-hooks/purity -- diagnostic-only wall-clock read; gated OFF in production and never feeds render output
+  const renderStartedAt = UNDO_DEBUG ? Date.now() : 0;
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const circleColors = useCircleColors();
@@ -1693,6 +1698,14 @@ export default function PersonDetail() {
       {assistantDialog}
     </Screen>
   );
+
+  // TEMPORARY (per-bump cascade diagnostic): this screen re-renders on every store bump, and it was
+  // the standing suspect for the span the `PERF load`/`PERF hook` probes don't name. Its own body cost
+  // now says so directly. Child render + native commit still land outside this span; if the log shows
+  // a gap with no `PERF person render` in it, the remaining time is the commit, not JS.
+  // eslint-disable-next-line react-hooks/purity -- diagnostic-only wall-clock read; gated OFF in production and never feeds render output
+  const renderMs = UNDO_DEBUG ? Date.now() - renderStartedAt : 0;
+  if (renderMs >= SLOW_RENDER_MS) notePerf(`person render ${renderMs}ms`);
 
   // Desktop web: present as a right-hand side panel instead of a bottom sheet
   // (the SAME panel the loading placeholder above already mounted, now filled

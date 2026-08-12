@@ -47,19 +47,56 @@ import {
 } from '@/lib/birthdays';
 import { type ConnectionOverlap, EMPTY_OVERLAP } from '@/lib/connection-overlap';
 import { computeTopInteractionsByYear, type YearInteractions } from '@/lib/top-interactions';
-import { buildMeetups, type Meetup } from '@/lib/where-timeline';
+import { buildMeetups, type Meetup, type MeetupTouchpoint } from '@/lib/where-timeline';
+// TEMPORARY (per-bump cascade diagnostic): name what each reactive loader costs. No-op when the flag
+// is off; remove with the rest of the diagnostic.
+import { UNDO_DEBUG, notePerf } from '@/lib/undo-debug';
+
+/**
+ * Only breadcrumb a loader that actually cost something — below this it is noise.
+ */
+const SLOW_HOOK_MS = 8;
+
+/**
+ * TEMPORARY (per-bump cascade diagnostic): time one reactive loader from call to resolved value and,
+ * when `UNDO_DEBUG` is on, breadcrumb it as `PERF hook <label> <ms>` if it ran long.
+ *
+ * The repository-side `PERF load` probes only cover the synchronous query. This wraps the WHOLE loader,
+ * so post-query work in the hook (grouping, mapping) lands inside the span too — that is where
+ * `buildMeetups` hid while the device log showed an unattributed ~1.4s between the last named `PERF
+ * load` and the board's next `PERF bucketing`. No-op (not even a clock read) when the flag is off.
+ */
+function trackLoad<T>(label: string, run: () => Promise<T>): Promise<T> {
+  if (!UNDO_DEBUG) return run();
+  const t0 = Date.now();
+  return run().then((value) => {
+    const ms = Date.now() - t0;
+    if (ms >= SLOW_HOOK_MS) notePerf(`hook ${label} ${ms}ms`);
+    return value;
+  });
+}
+
+/** The breadcrumb name for a loader: an explicit label, else the function's own name. */
+function loadLabel(loader: () => unknown, label?: string): string {
+  return label ?? (loader.name || 'anon');
+}
 
 /**
  * Run an async repository loader and re-run it whenever the database changes,
  * so screens reflect quick-logs and imports without manual refresh.
  */
-function useDbValue<T>(loader: () => Promise<T>, initial: T, deps: unknown[] = []): T {
+function useDbValue<T>(
+  loader: () => Promise<T>,
+  initial: T,
+  deps: unknown[] = [],
+  label?: string,
+): T {
   const version = useSyncExternalStore(subscribe, getVersion, getVersion);
   const [value, setValue] = useState<T>(initial);
 
   useEffect(() => {
     let alive = true;
-    loader().then((v) => {
+    trackLoad(loadLabel(loader, label), loader).then((v) => {
       if (alive) setValue(v);
     });
     return () => {
@@ -71,10 +108,10 @@ function useDbValue<T>(loader: () => Promise<T>, initial: T, deps: unknown[] = [
   return value;
 }
 
-/** A reactive DB value alongside whether a (re)computation is currently in flight. */
+/** A reactive DB value alongside whether its FIRST computation is still in flight. */
 export type DbValueStatus<T> = {
   value: T;
-  /** true until the loader has resolved at least once for the current version */
+  /** true until the loader has resolved at least once for the current subject (see `deps`) */
   loading: boolean;
 };
 
@@ -84,24 +121,37 @@ export type DbValueStatus<T> = {
  * screen can show a loading affordance instead of flashing an empty state, and
  * keeps the prior value while a post-change recompute is in flight (so a bump
  * from `bumpVersion` never blanks the screen mid-recompute).
+ *
+ * "Not computed yet" is scoped to the SUBJECT (`deps`), not to the store version — a bump refreshes
+ * what is already on screen and is never reported as loading.
  */
 function useDbValueWithStatus<T>(
   loader: () => Promise<T>,
   initial: T,
   deps: unknown[] = [],
+  label?: string,
 ): DbValueStatus<T> {
   const version = useSyncExternalStore(subscribe, getVersion, getVersion);
   const [value, setValue] = useState<T>(initial);
   const [loading, setLoading] = useState(true);
 
+  // Re-arm the loading state for a new SUBJECT only. A version bump is a refresh of the subject we are
+  // already showing — the prior value stays on screen throughout — so flipping `loading` for one just
+  // published two extra renders of the whole surface per bump (and, with the Where spinner, risked
+  // flashing it over a map that already had its data). A dep change is a genuinely different question,
+  // where "not computed yet" must be distinguishable from "computed → empty" again.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a new subject genuinely has no answer yet
+    setLoading(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+
   useEffect(() => {
     let alive = true;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- signal loading before the deferred, version-triggered DB read
-    setLoading(true);
     // Defer the (potentially heavy, synchronous) loader until after interactions
     // so the loading state paints first, then the compute runs and populates.
     const task = InteractionManager.runAfterInteractions(() => {
-      loader().then((v) => {
+      trackLoad(loadLabel(loader, label), loader).then((v) => {
         if (!alive) return;
         setValue(v);
         setLoading(false);
@@ -364,13 +414,44 @@ export function useImportEvents(): ImportEventRow[] {
 }
 
 const NO_MEETUPS: Meetup[] = [];
+
+/**
+ * The last grouping and the touchpoint array it was built from.
+ *
+ * `listCalendarMeetups` is read-set gated, so an unchanged reload hands back the SAME array — but the
+ * grouping still ran on it, and `buildMeetups` locale-collates the titles, descriptions and attendees of
+ * every meet-up. Keying off input IDENTITY (not contents) makes that a pointer compare, and hands the
+ * SAME `Meetup[]` back out so the map's `useMemo`s downstream skip as well. A genuinely changed reload
+ * arrives as a different array and regroups, so nothing goes stale.
+ */
+let lastMeetupSource: readonly MeetupTouchpoint[] | null = null;
+let lastMeetupGrouping: Meetup[] = NO_MEETUPS;
+
+function groupMeetupsMemoized(rows: MeetupTouchpoint[]): Meetup[] {
+  if (rows === lastMeetupSource) return lastMeetupGrouping;
+  lastMeetupSource = rows;
+  lastMeetupGrouping = buildMeetups(rows);
+  return lastMeetupGrouping;
+}
+
+/** Test seam: forget the memoized grouping so a suite starts from a cold cache. */
+export function __resetMeetupGroupingForTest(): void {
+  lastMeetupSource = null;
+  lastMeetupGrouping = NO_MEETUPS;
+}
+
 /**
  * Calendar meet-ups grouped by day + place for the Where timeline, most-recent
  * ordering handled downstream. Reactive to imports so a fresh calendar re-scan
  * surfaces new places without a manual refresh.
  */
 export function useCalendarMeetups(): Meetup[] {
-  return useDbValue(async () => buildMeetups(await listCalendarMeetups()), NO_MEETUPS);
+  return useDbValue(
+    async () => groupMeetupsMemoized(await listCalendarMeetups()),
+    NO_MEETUPS,
+    [],
+    'calendarMeetups',
+  );
 }
 
 /**
@@ -382,7 +463,12 @@ export function useCalendarMeetups(): Meetup[] {
  * first paint and the prior value is kept across a version-bump recompute.
  */
 export function useCalendarMeetupsWithStatus(): DbValueStatus<Meetup[]> {
-  return useDbValueWithStatus(async () => buildMeetups(await listCalendarMeetups()), NO_MEETUPS);
+  return useDbValueWithStatus(
+    async () => groupMeetupsMemoized(await listCalendarMeetups()),
+    NO_MEETUPS,
+    [],
+    'calendarMeetups',
+  );
 }
 
 const NO_PLACE_COORDS: PlaceCoordRow[] = [];

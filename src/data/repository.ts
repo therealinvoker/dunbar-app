@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, max, ne, notInArray, notLike, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, getTableName, gt, gte, inArray, isNotNull, isNull, like, lt, max, ne, notInArray, notLike, or, sql } from 'drizzle-orm';
 
 import type { CircleKey } from '@/constants/theme';
 import { getCirclesSync, setCircleCadenceDays } from '@/data/circles';
@@ -659,6 +659,7 @@ function noteTableChange(tableName: string): void {
   if (PEOPLE_INPUT_TABLES.has(tableName)) changeSeqInput += 1;
   else if (!PEOPLE_IRRELEVANT_TABLES.has(tableName)) changeSeqUnknown += 1;
   tablesChangedSinceSnapshot.set(tableName, (tablesChangedSinceSnapshot.get(tableName) ?? 0) + 1);
+  tableChangeSeq.set(tableName, (tableChangeSeq.get(tableName) ?? 0) + 1);
 }
 
 let peopleChangeListenerSub: { remove: () => void } | null = null;
@@ -755,6 +756,133 @@ function readTotalRowChanges(): number | null {
 function recordCirclePatch(id: string): void {
   pendingCirclePatchIds.add(id);
   pendingCirclePatchRowCount += 1;
+  circleOnlyWriteRows += 1;
+}
+
+// ── Read-set gating for the reactive loaders ─────────────────────────────────
+//
+// EVERY store bump re-runs EVERY `useDbValue` loader in the mounted tree, and most of them cannot
+// possibly have a new answer: a circle move rewrote one person's ring, and the Where tab's calendar
+// meet-ups re-scanned every touchpoint, every person row and every contact point to rebuild the exact
+// same list — 378–706ms of it, on every pick (`PERF load calendarMeetups` in the device log). What
+// `listPeople` already does with its snapshot + `total_changes()` fold, these loaders can do with a
+// coarser question: "did any table I read change at all?".
+
+/**
+ * Monotonic per-table row-change counts fed by {@link noteTableChange}.
+ *
+ * Distinct from {@link tablesChangedSinceSnapshot}, which is re-baselined inside every
+ * {@link computePeople} and therefore usable by exactly one reader. These are never reset, so any
+ * number of independent caches can each hold their own baseline and compare against it.
+ */
+const tableChangeSeq = new Map<string, number>();
+
+function tableChangeCount(table: string): number {
+  return tableChangeSeq.get(table) ?? 0;
+}
+
+/**
+ * Monotonic count of rows written by the CIRCLE-ONLY writers (`setCircle`, `setCircleQuiet`,
+ * `removeFromCircle`) — every one of which writes exactly {@link manualCircleMovePatch}: `circle`,
+ * `cadence`, `circleLocked`, `circleUpdatedAt` and sometimes `enteredNewAt`.
+ *
+ * That column set is DISJOINT from what the gated loaders read off a person row, which is why a circle
+ * move is allowed to leave their caches intact. `repository.read-set-gate.test.ts` pins the disjointness
+ * so a future column added to the move patch fails a test instead of silently serving stale meet-ups.
+ */
+let circleOnlyWriteRows = 0;
+
+/** What the tables a loader reads looked like when its cached answer was computed. */
+export type ReadSetBaseline = {
+  totalChanges: number;
+  changeSeqAll: number;
+  circleOnlyRows: number;
+  /** Per-table change counts, index-aligned with the table list the baseline was captured for. */
+  perTable: readonly number[];
+};
+
+/** Snapshot the change clocks for `tables`, or null where `total_changes()` is unavailable (web host). */
+export function captureReadSet(tables: readonly string[]): ReadSetBaseline | null {
+  const totalChanges = readTotalRowChanges();
+  if (totalChanges == null) return null;
+  return {
+    totalChanges,
+    changeSeqAll,
+    circleOnlyRows: circleOnlyWriteRows,
+    perTable: tables.map(tableChangeCount),
+  };
+}
+
+/**
+ * Can a loader over `tables` reuse the answer it computed at `baseline`?
+ *
+ * Two independent proofs, cheapest first:
+ *
+ *  1. EXACT, and delivery-independent: `total_changes()` advanced by exactly the number of circle-only
+ *     rows we recorded ourselves, synchronously, as we wrote them. Nothing else wrote, and what we did
+ *     write touches no column any of these loaders read. This is the path a circle pick takes, and it
+ *     has to be — iOS delivers the change EVENT for that write 640–840ms later, long after the reload
+ *     it triggered, so a proof that waited for the event stream would never fire in time.
+ *  2. Otherwise, fall back to the observed per-table stream: every row-change since the baseline must
+ *     have been seen and classified (`changeSeqAll` moved exactly as much as `total_changes()`, so
+ *     nothing is still in flight), and none of them may have landed on a table in the read set — except
+ *     `people`, which may absorb exactly the circle-only writes for the reason above.
+ *
+ * Anything unproven answers false and the loader recomputes, so a platform with no counter, no listener,
+ * or events still in flight degrades to exactly today's behaviour.
+ */
+export function readSetUnchanged(
+  baseline: ReadSetBaseline | null,
+  tables: readonly string[],
+): boolean {
+  if (!baseline) return false;
+  const total = readTotalRowChanges();
+  if (total == null) return false;
+  const delta = total - baseline.totalChanges;
+  const circleOnly = circleOnlyWriteRows - baseline.circleOnlyRows;
+  // Either counter going backwards means something reset under us; re-read rather than guess.
+  if (delta < 0 || circleOnly < 0) return false;
+  if (delta === circleOnly) return true;
+  if (changeSeqAll - baseline.changeSeqAll !== delta) return false;
+  for (let i = 0; i < tables.length; i++) {
+    const allowed = tables[i] === getTableName(schema.people) ? circleOnly : 0;
+    if (tableChangeCount(tables[i]) - baseline.perTable[i] !== allowed) return false;
+  }
+  return true;
+}
+
+/** A loader's memoized answer plus the change clocks it was computed against. */
+type ReadSetCache<T> = { baseline: ReadSetBaseline | null; value: T | null };
+
+/** Serve `compute`'s previous answer while none of `tables` has changed; otherwise recompute + rebaseline. */
+function serveFromReadSet<T>(
+  cache: ReadSetCache<T>,
+  tables: readonly string[],
+  compute: () => T,
+): T {
+  if (cache.value !== null && readSetUnchanged(cache.baseline, tables)) return cache.value;
+  const value = compute();
+  // Captured AFTER the read: `compute` only reads, so the clocks still describe the state `value`
+  // reflects, and anything that writes later correctly lands above this baseline.
+  cache.baseline = captureReadSet(tables);
+  cache.value = value;
+  return value;
+}
+
+/** Test seam: forget every gated loader's cached answer and the change clocks behind it. */
+export function __resetReadSetCachesForTest(): void {
+  tableChangeSeq.clear();
+  circleOnlyWriteRows = 0;
+  calendarMeetupCache.baseline = null;
+  calendarMeetupCache.value = null;
+  addedLocationCache.baseline = null;
+  addedLocationCache.value = null;
+  addedLocationsSnapshot = [];
+}
+
+/** Test seam: how many rows the circle-only writers have written this session. */
+export function __getCircleOnlyWriteRows(): number {
+  return circleOnlyWriteRows;
 }
 
 /**
@@ -2707,36 +2835,47 @@ export function sameAddedLocations(
  */
 let addedLocationsSnapshot: AddedLocationPerson[] = [];
 
+/** {@link listPeopleAddedLocations} reads person rows and nothing else. */
+const ADDED_LOCATION_TABLES = [getTableName(schema.people)];
+const addedLocationCache: ReadSetCache<AddedLocationPerson[]> = { baseline: null, value: null };
+
 export async function listPeopleAddedLocations(): Promise<AddedLocationPerson[]> {
   if (!db) return [];
-  return timedLoad('addedLocations', () => {
-    const rows = db!
-      .select({
-        id: schema.people.id,
-        name: schema.people.name,
-        initials: schema.people.initials,
-        lat: schema.people.addedLat,
-        lng: schema.people.addedLng,
-        hidden: schema.people.hidden,
-      })
-      .from(schema.people)
-      .all();
-    const out: AddedLocationPerson[] = [];
-    for (const r of rows) {
-      if (r.hidden) continue;
-      if (r.lat == null || r.lng == null) continue;
-      if (!Number.isFinite(r.lat) || !Number.isFinite(r.lng)) continue;
-      out.push({ id: r.id, name: r.name, initials: r.initials, lat: r.lat, lng: r.lng });
-    }
-    // This reloads on EVERY store bump, and a circle move (or any of the always-on background polls)
-    // cannot move a pin — yet a fresh array per bump invalidated the map's marker memos and re-rendered
-    // the whole Where surface each time, which is part of the reload cascade a single pick pays for.
-    // Holding the previous array when the answer is identical makes the `setValue` a no-op React bails
-    // out of. Same trick as `sameSharedCircleLinks` in `use-person-shared-circles`.
-    if (sameAddedLocations(addedLocationsSnapshot, out)) return addedLocationsSnapshot;
-    addedLocationsSnapshot = out;
-    return out;
-  });
+  // Two layers, because they catch different things: the read-set gate skips the 8,300-row scan
+  // entirely when nobody wrote a person row (or only a circle move did), and `sameAddedLocations` below
+  // still holds the previous array when a write that DID land — a rename, a new touchpoint — moved no
+  // pin. The scan was 77–139ms per bump before the gate.
+  return timedLoad('addedLocations', () =>
+    serveFromReadSet(addedLocationCache, ADDED_LOCATION_TABLES, queryPeopleAddedLocations),
+  );
+}
+
+/** The synchronous body of {@link listPeopleAddedLocations}, split out so the gate can skip it whole. */
+function queryPeopleAddedLocations(): AddedLocationPerson[] {
+  const rows = db!
+    .select({
+      id: schema.people.id,
+      name: schema.people.name,
+      initials: schema.people.initials,
+      lat: schema.people.addedLat,
+      lng: schema.people.addedLng,
+      hidden: schema.people.hidden,
+    })
+    .from(schema.people)
+    .all();
+  const out: AddedLocationPerson[] = [];
+  for (const r of rows) {
+    if (r.hidden) continue;
+    if (r.lat == null || r.lng == null) continue;
+    if (!Number.isFinite(r.lat) || !Number.isFinite(r.lng)) continue;
+    out.push({ id: r.id, name: r.name, initials: r.initials, lat: r.lat, lng: r.lng });
+  }
+  // A write that DID land on `people` still usually moves no pin (a rename, a new touchpoint), so hold
+  // the previous array whenever the answer is identical and let React bail out of the `setValue`. Same
+  // trick as `sameSharedCircleLinks` in `use-person-shared-circles`.
+  if (sameAddedLocations(addedLocationsSnapshot, out)) return addedLocationsSnapshot;
+  addedLocationsSnapshot = out;
+  return out;
 }
 
 // --- Multi-value contact points (phone/email per friend) -----------------
@@ -6244,14 +6383,35 @@ export async function recomputeCalendarPeople(emails: string[]): Promise<void> {
 }
 
 /**
+ * What {@link queryCalendarMeetups} reads: the calendar touchpoints, every person row (hidden included,
+ * for attendee resolution) and the contact points those identities are matched through. Named off the
+ * schema rather than spelled out, because the gate compares these against the table names the native
+ * change stream reports — a typo here would silently stop it noticing a real write.
+ */
+const CALENDAR_MEETUP_TABLES = [
+  getTableName(schema.touchpoints),
+  getTableName(schema.people),
+  getTableName(schema.contactPoints),
+];
+
+/**
  * Every calendar-sourced meeting row paired with its (non-hidden) person, for
  * the Where timeline. Returns the raw per-attendee touchpoints; grouping into
  * meet-ups by day + place is the pure `buildMeetups` helper's job. Empty on web
  * / no-database. Mirrors `queryPeople`'s two-scan + JS-join style (the repo
  * doesn't use SQL joins).
  */
+const calendarMeetupCache: ReadSetCache<MeetupTouchpoint[]> = { baseline: null, value: null };
+
 export async function listCalendarMeetups(): Promise<MeetupTouchpoint[]> {
-  return timedLoad('calendarMeetups', queryCalendarMeetups);
+  // Gated because this is the single most expensive reactive loader in the app — a full touchpoint
+  // scan, a full 9-column scan of every person, and a locale-collated sort of every visible one, which
+  // the device log clocked at 378–706ms on EVERY store bump while the Where tab is mounted. Serving the
+  // previous array also keeps its identity stable, so `buildMeetups` and the map's marker memos below
+  // it skip too.
+  return timedLoad('calendarMeetups', () =>
+    serveFromReadSet(calendarMeetupCache, CALENDAR_MEETUP_TABLES, queryCalendarMeetups),
+  );
 }
 
 /** The synchronous body of {@link listCalendarMeetups}, split out only so it can be timed as one span. */
