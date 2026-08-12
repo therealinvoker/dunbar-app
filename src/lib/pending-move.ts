@@ -85,6 +85,21 @@ export function removePendingMove(
  * FlatList key for a circle row. Pending confirm strips use a distinct key so
  * React Native does not recycle the mid-swipe contact-card native view (and its
  * stuck `translateX`) into the Undo strip.
+ *
+ * The pending key is also made UNIQUE PER COMMIT by appending `committedAt`. A
+ * plain `pending:<id>` key RECURS identically every time the SAME contact is
+ * swiped to the SAME circle (commit → undo → commit …), and FlatList /
+ * VirtualizedList then reuses the pooled cell it retired for that key last cycle.
+ * The remounted `PendingMoveRow`'s `GestureDetector` (react-native-gesture-handler)
+ * ends up bound to that recycled/detached native view, so it receives NO touches —
+ * this is the "every other Undo does nothing" alternation seen on device (a
+ * FAILING cycle logs the commit + strip mount but ZERO gesture events). Because
+ * `committedAt` is fresh on every commit (`onMoveCommit`), `pending:<id>:<committedAt>`
+ * is never reused, forcing React/FlatList to mount a brand-new cell + a fresh,
+ * gesture-live `GestureDetector` each cycle. The suffix only affects the pending
+ * row's identity while the strip is up; on undo the key reverts to the plain `id`,
+ * and the fade/`fromIndex` placement are anchored to `committedAt`/`fromIndex`
+ * (not the key), so neither is affected.
  */
 export function circleListKey(
   id: string,
@@ -92,7 +107,7 @@ export function circleListKey(
   pendingMoves: ReadonlyMap<string, PendingMove>,
 ): string {
   const pending = pendingMoves.get(id);
-  if (pending && pending.from === circleKey) return `pending:${id}`;
+  if (pending && pending.from === circleKey) return `pending:${id}:${pending.committedAt}`;
   return id;
 }
 

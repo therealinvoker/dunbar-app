@@ -1387,7 +1387,7 @@ describe('Circles swipe move ▸ Undo is optimistic and defers the revert write 
   // never reached a handler. The Undo control used to be a nested
   // `react-native-gesture-handler` `Pressable`, a SEPARATE gesture arena competing
   // with the strip's own swipe pan; the committed move REMOUNTS the row the instant
-  // it lands (`circleListKey` flips the FlatList key `id`→`pending:${id}`), so on
+  // it lands (`circleListKey` flips the FlatList key `id`→`pending:${id}:${committedAt}`), so on
   // the first frame the freshly-attached pan (with its `blocksExternalGesture`
   // pager relation still settling) held the touch and the Pressable's press never
   // resolved. The fix moves the tap INTO the strip's own detector (a
@@ -1623,6 +1623,140 @@ describe('Circles swipe move ▸ Undo re-buckets the RENDERED board on the first
       expect(pendingUndoButton(tree)).toBeUndefined();
       expect(undoingStrips(tree).length).toBe(0);
       expect(renderedCirclesFor(tree, 'p1')).toEqual(['inner']);
+
+      spy.mockRestore();
+      act(() => tree.unmount());
+    } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    }
+  });
+});
+
+// REGRESSION (re-swiping the SAME contact into the SAME circle): the optimistic
+// revert override (`revertedCircles`) is honoured ONLY while the person is still
+// in `to`, and is otherwise self-inerting. But an override left in the map from a
+// PRIOR undo would REACTIVATE the instant the same contact is re-committed back to
+// that same `to` circle — snapping the just-moved card straight back OUT of its new
+// destination (so the destination card never renders and the strip/card land in an
+// inconsistent slot). `onMoveCommit` therefore CLEARS any existing override for the
+// committing id (see the `setRevertedCircles(prev => …delete(id)…)` in
+// `onMoveCommit`, added in 2be389c). Without that clear, the SECOND commit of a
+// commit→undo→commit(same id,same target) sequence renders NO card at the
+// destination — this test pins that exact derived-board contract at the render
+// source, and proves it holds for N consecutive cycles (not just two).
+describe('Circles swipe move ▸ re-committing the same contact to the same circle does not reactivate a stale undo override', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+    (setCircleQuiet as jest.Mock).mockReset();
+  });
+
+  const renderedCirclesFor = (tree: TestRenderer.ReactTestRenderer, id: string): string[] =>
+    [
+      ...new Set(
+        contactCards(tree)
+          .filter((c) => c.props.person.id === id)
+          .map((c) => c.props.person.circle as string),
+      ),
+    ].sort();
+
+  it('renders the card at the DESTINATION after the SECOND commit (stale override cleared), and returns it to origin on the SECOND undo', () => {
+    jest.useFakeTimers();
+    try {
+      mockPeople = [makePerson('p1', 'Ada Lovelace', 'close')];
+      // Device-faithful: the quiet write moves the person AND hands back a fresh
+      // people array (like `listPeople` after the reload), so `visiblePeople`
+      // recomputes and the board actually re-buckets.
+      (setCircleQuiet as jest.Mock).mockImplementation((id: string, circle: string) => {
+        mockPeople = mockPeople.map((p) => (p.id === id ? { ...p, circle } : p));
+      });
+      // Run the deferred revert as soon as it is scheduled (the fast on-device path).
+      const spy = jest
+        .spyOn(InteractionManager, 'runAfterInteractions')
+        .mockImplementation((task) => {
+          if (typeof task === 'function') (task as () => void)();
+          return { then: () => undefined, done: () => undefined, cancel: () => undefined } as never;
+        });
+
+      const tree = render();
+
+      // ── Cycle 1 ── commit close → inner, then undo back to close.
+      act(() => {
+        cardForId(tree, 'p1')!.props.onMove('p1', 'close', 'Ada Lovelace', 'inner', 0);
+      });
+      expect(pendingUndoButton(tree)).toBeDefined();
+      expect(renderedCirclesFor(tree, 'p1')).toEqual(['inner']);
+
+      act(() => {
+        pendingUndoButton(tree)!.props.onAccessibilityTap();
+      });
+      act(() => {
+        jest.advanceTimersByTime(64);
+      });
+      expect(pendingUndoButton(tree)).toBeUndefined();
+      expect(renderedCirclesFor(tree, 'p1')).toEqual(['close']);
+
+      // ── Cycle 2 ── re-commit the SAME contact into the SAME circle. This is the
+      // frame that regresses WITHOUT the override clear: the card must render at the
+      // destination `inner` (a fresh move), NOT be snapped back to `close` (which
+      // would leave `renderedCirclesFor` === [] — the destination card missing).
+      act(() => {
+        cardForId(tree, 'p1')!.props.onMove('p1', 'close', 'Ada Lovelace', 'inner', 0);
+      });
+      expect(pendingUndoButton(tree)).toBeDefined();
+      expect(renderedCirclesFor(tree, 'p1')).toEqual(['inner']);
+
+      // …and the SECOND undo still registers and returns the card to its origin.
+      act(() => {
+        pendingUndoButton(tree)!.props.onAccessibilityTap();
+      });
+      act(() => {
+        jest.advanceTimersByTime(64);
+      });
+      expect(pendingUndoButton(tree)).toBeUndefined();
+      expect(renderedCirclesFor(tree, 'p1')).toEqual(['close']);
+
+      spy.mockRestore();
+      act(() => tree.unmount());
+    } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    }
+  });
+
+  it('holds for N consecutive commit→undo cycles (no drift, no stale-override reactivation)', () => {
+    jest.useFakeTimers();
+    try {
+      mockPeople = [makePerson('p1', 'Ada Lovelace', 'close')];
+      (setCircleQuiet as jest.Mock).mockImplementation((id: string, circle: string) => {
+        mockPeople = mockPeople.map((p) => (p.id === id ? { ...p, circle } : p));
+      });
+      const spy = jest
+        .spyOn(InteractionManager, 'runAfterInteractions')
+        .mockImplementation((task) => {
+          if (typeof task === 'function') (task as () => void)();
+          return { then: () => undefined, done: () => undefined, cancel: () => undefined } as never;
+        });
+
+      const tree = render();
+
+      for (let cycle = 1; cycle <= 5; cycle++) {
+        act(() => {
+          cardForId(tree, 'p1')!.props.onMove('p1', 'close', 'Ada Lovelace', 'inner', 0);
+        });
+        expect(pendingUndoButton(tree)).toBeDefined();
+        expect(renderedCirclesFor(tree, 'p1')).toEqual(['inner']);
+
+        act(() => {
+          pendingUndoButton(tree)!.props.onAccessibilityTap();
+        });
+        act(() => {
+          jest.advanceTimersByTime(64);
+        });
+        expect(pendingUndoButton(tree)).toBeUndefined();
+        expect(renderedCirclesFor(tree, 'p1')).toEqual(['close']);
+      }
 
       spy.mockRestore();
       act(() => tree.unmount());

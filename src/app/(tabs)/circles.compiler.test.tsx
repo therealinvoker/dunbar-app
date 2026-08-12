@@ -137,3 +137,61 @@ describe('Circles ▸ react-compiler ▸ Undo re-buckets the RENDERED board on t
     }
   });
 });
+
+// COMPILER-ON regression for re-swiping the SAME contact into the SAME circle.
+// Under the React Compiler (as shipped), the board's row children are memoised, so
+// a stale `revertedCircles` override reactivating on the second commit is exactly
+// the kind of subtle re-render dependency a compiled build can get wrong. This
+// mirrors the default-project guard: after commit→undo→commit(same id,same target)
+// the destination card must render (the override was cleared in `onMoveCommit`),
+// and the SECOND undo must return the card to its origin — for N cycles.
+describe('Circles ▸ react-compiler ▸ re-commit to same circle does not reactivate a stale undo override', () => {
+  afterEach(() => {
+    setMockPeople([]);
+    setMockSettings({});
+    (setCircleQuiet as jest.Mock).mockReset();
+  });
+
+  it('destination card renders after the SECOND commit, and the SECOND undo returns it — for N cycles', () => {
+    jest.useFakeTimers();
+    try {
+      setMockPeople([makePerson('p1', 'Ada Lovelace', 'close')]);
+      (setCircleQuiet as jest.Mock).mockImplementation((id: string, circle: string) => {
+        setMockPeople(getMockPeople().map((p) => (p.id === id ? { ...p, circle } : p)));
+      });
+      const spy = jest
+        .spyOn(InteractionManager, 'runAfterInteractions')
+        .mockImplementation((task) => {
+          if (typeof task === 'function') (task as () => void)();
+          return { then: () => undefined, done: () => undefined, cancel: () => undefined } as never;
+        });
+
+      const tree = render();
+
+      for (let cycle = 1; cycle <= 4; cycle++) {
+        act(() => {
+          cardFor(tree, 'close')!.props.onMove('p1', 'close', 'Ada Lovelace', 'inner', 0);
+        });
+        // Fresh move each cycle: the card is at the destination, never snapped back
+        // out by a leftover override from the previous undo.
+        expect(pendingUndoButton(tree)).toBeDefined();
+        expect(renderedCirclesFor(tree, 'p1')).toEqual(['inner']);
+
+        act(() => {
+          pendingUndoButton(tree)!.props.onAccessibilityTap();
+        });
+        act(() => {
+          jest.advanceTimersByTime(64);
+        });
+        expect(pendingUndoButton(tree)).toBeUndefined();
+        expect(renderedCirclesFor(tree, 'p1')).toEqual(['close']);
+      }
+
+      spy.mockRestore();
+      act(() => tree.unmount());
+    } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    }
+  });
+});

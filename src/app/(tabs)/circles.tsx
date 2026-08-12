@@ -2782,7 +2782,7 @@ const getItemLayout = (_: ArrayLike<Person> | null | undefined, index: number) =
  * relation the pan blocks. Previously the Undo control was a SEPARATE
  * `react-native-gesture-handler` `Pressable`, whose handler tree competed with
  * this pan from a different arena. Because a committed move REMOUNTS the row the
- * instant it lands (its FlatList key flips `id`→`pending:${id}` in
+ * instant it lands (its FlatList key flips `id`→`pending:${id}:${committedAt}` in
  * `circleListKey`), this detector — and its `blocksExternalGesture(pagerRef)`
  * relation — is brand-new on the first frame the strip appears; the first touch
  * landed on the freshly-attached pan, which held the responder, so the separate
@@ -3015,12 +3015,23 @@ const PendingMoveRow = memo(function PendingMoveRow({
   // and logs UNMOUNT on teardown so the laptop stream proves the FIRST Undo tap
   // actually drops the strip (a `ROW unmount` line right after `undo optimistic`,
   // with NO further `hit strip` touches) — i.e. the optimistic re-render landed.
+  //
+  // `STRIP gesture mount` is the confirmation breadcrumb for the recycling fix:
+  // because `circleListKey` now keys the pending row per-commit
+  // (`pending:<id>:<committedAt>`), every commit mounts a FRESH cell — so this
+  // effect (and thus the row's `GestureDetector`, created in `useUndoSwipe`) is
+  // brand-new each cycle. On device, a FAILING cycle previously showed the strip
+  // with NO gesture activity; after the fix EVERY cycle must log
+  // `STRIP gesture mount <id>` followed by the tap landing (`TAP begin` →
+  // `cancelPendingMove … found=true`). The `move.committedAt` dep makes the effect
+  // re-fire even in the (defensive) case a cell is somehow reused for the same id.
   useEffect(() => {
     if (!CIRCLES_UNDO_DEBUG) return;
     undoDebugNoteRowMount(move.id);
     const tag = move.id.slice(0, 4);
+    undoDebugLog(`STRIP gesture mount ${tag}`);
     return () => undoDebugLog(`ROW unmount ${tag}`);
-  }, [move.id]);
+  }, [move.id, move.committedAt]);
 
   // Fade only (fixed row height) when the hold elapses, resuming from
   // `committedAt` so a remount doesn't restart it. Removal is owned by the parent
