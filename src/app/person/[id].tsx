@@ -214,6 +214,29 @@ export function applyExtraEmailEdit(
   return out;
 }
 
+/**
+ * Pick an image from the library and localize it into the persistent avatars dir,
+ * returning the stored URI (or `undefined` if the user cancelled or a step failed).
+ *
+ * Lives at module scope, OUTSIDE `PersonDetail`, on purpose: the React Compiler's
+ * HIR builder bails on `try`/`catch`/`finally` and on value blocks (optional
+ * chaining, conditionals) inside them, and any such bail inside a component
+ * disables memoization for the ENTIRE component. Keeping this async flow out of the
+ * component body lets `PersonDetail` compile and memoize — so opening the circle
+ * picker (and every other state change) no longer re-renders the whole screen.
+ * Each step guards itself with `.catch()`, so this never throws.
+ */
+async function pickAndPersistContactPhoto(personId: string): Promise<string | undefined> {
+  const res = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ['images'],
+    quality: 0.8,
+  }).catch(() => null);
+  const asset = res && !res.canceled ? res.assets?.[0] : undefined;
+  if (!asset) return undefined;
+  const persisted = await persistContactPhoto(asset.uri, personId).catch(() => undefined);
+  return persisted ?? asset.uri;
+}
+
 export default function PersonDetail() {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -782,24 +805,18 @@ export default function PersonDetail() {
   const changePhoto = async () => {
     if (changingPhoto) return;
     setChangingPhoto(true);
-    try {
-      const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        quality: 0.8,
-      }).catch(() => null);
-      const asset = res && !res.canceled ? res.assets?.[0] : undefined;
-      if (asset) {
-        const persisted = await persistContactPhoto(asset.uri, person.id).catch(() => undefined);
-        const persistedUri = persisted ?? asset.uri;
-        // Reflect the pick immediately for this session…
-        setPhotoOverride(persistedUri);
-        // …and persist it to the row's `photo_uri` so the change survives a cold
-        // reload (the override is session-only; the DB write is what endures).
-        void setPersonPhoto(person.id, persistedUri);
-      }
-    } finally {
-      setChangingPhoto(false);
+    // The actual pick/persist runs in a module-level helper so no `try`/`catch`
+    // lives in this component body — see `pickAndPersistContactPhoto` for why that
+    // matters for React Compiler memoization.
+    const persistedUri = await pickAndPersistContactPhoto(person.id);
+    if (persistedUri) {
+      // Reflect the pick immediately for this session…
+      setPhotoOverride(persistedUri);
+      // …and persist it to the row's `photo_uri` so the change survives a cold
+      // reload (the override is session-only; the DB write is what endures).
+      void setPersonPhoto(person.id, persistedUri);
     }
+    setChangingPhoto(false);
   };
 
   // Shared enlarged-photo content (image or initials + change action) — identical
