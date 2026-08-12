@@ -437,6 +437,89 @@ describe('WhereMap keeps the current zoom on recenter', () => {
     // Kept the user's zoom (8), NOT followZoom (15) — recenter only.
     expect(call?.zoom).toBe(8);
   });
+
+  // Regression ("scrubbing zooms the map out"): our own recenter makes MapKit re-fit
+  // the region and echo back a slightly WIDER zoom via onCameraMove. That echo must
+  // NOT become the live zoom, or each scrub compounds a zoom-out. Proven for both a
+  // located pin and the fallback (pinless) pin.
+  it('ignores the self-move echo so repeated LOCATED scrubs hold the zoom steady', () => {
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(<WhereMap {...baseProps} followMarker={MARKERS[0]} followZoom={15} />);
+    });
+
+    // User pinch-zooms to 8 (far from the seed 12 → a genuine gesture, recorded).
+    act(() => {
+      mockAppleView.props?.onCameraMove?.({ zoom: 8 });
+    });
+    act(() => {
+      jest.advanceTimersByTime(200);
+    });
+
+    // Scrub → recenter at 8; MapKit then echoes back a slightly wider 7.
+    act(() => {
+      tree.update(<WhereMap {...baseProps} followMarker={MARKERS[1]} followZoom={15} />);
+    });
+    act(() => {
+      mockAppleView.props?.onCameraMove?.({ zoom: 7 }); // self-move echo (|7-8| <= tol)
+    });
+    act(() => {
+      jest.advanceTimersByTime(200);
+    });
+    mockSetCameraPosition.mockClear();
+
+    // The echo must have been ignored: the next scrub still recenters at 8, not 7.
+    act(() => {
+      tree.update(<WhereMap {...baseProps} followMarker={MARKERS[0]} followZoom={15} />);
+    });
+
+    const call = mockSetCameraPosition.mock.calls.at(-1)?.[0];
+    expect(call?.coordinates).toEqual({ latitude: MARKERS[0].lat, longitude: MARKERS[0].lng });
+    expect(call?.zoom).toBe(8); // held steady — NOT drifted out to 7
+  });
+
+  it('ignores the self-move echo so repeated FALLBACK (pinless) scrubs hold the zoom steady', () => {
+    const FALLBACK_A = { coordinates: { latitude: 45.9, longitude: -122.5 }, zoom: 8 };
+    const FALLBACK_B = { coordinates: { latitude: 40.0, longitude: -120.0 }, zoom: 8 };
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(<WhereMap {...baseProps} followMarker={MARKERS[0]} followZoom={15} />);
+    });
+
+    // User pinch-zooms to 8.
+    act(() => {
+      mockAppleView.props?.onCameraMove?.({ zoom: 8 });
+    });
+    act(() => {
+      jest.advanceTimersByTime(200);
+    });
+
+    // Scrub to a pinless event → recenter to the fallback (last-known) coord at 8,
+    // then MapKit echoes back a wider 7.
+    act(() => {
+      tree.update(
+        <WhereMap {...baseProps} followMarker={undefined} followFallback={FALLBACK_A} followZoom={15} />,
+      );
+    });
+    act(() => {
+      mockAppleView.props?.onCameraMove?.({ zoom: 7 }); // self-move echo
+    });
+    act(() => {
+      jest.advanceTimersByTime(200);
+    });
+    mockSetCameraPosition.mockClear();
+
+    // Scrub to another pinless event → still recenters at 8, not the drifted 7.
+    act(() => {
+      tree.update(
+        <WhereMap {...baseProps} followMarker={undefined} followFallback={FALLBACK_B} followZoom={15} />,
+      );
+    });
+
+    const call = mockSetCameraPosition.mock.calls.at(-1)?.[0];
+    expect(call?.coordinates).toEqual(FALLBACK_B.coordinates);
+    expect(call?.zoom).toBe(8); // held steady — NOT drifted out to 7
+  });
 });
 
 describe('WhereMap non-active pin styling', () => {

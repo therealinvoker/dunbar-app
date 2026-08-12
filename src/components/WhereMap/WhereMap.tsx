@@ -105,6 +105,23 @@ const CAMERA_THROTTLE_MS = 80;
 const CAMERA_ANIMATION_MS = 350;
 
 /**
+ * Max zoom-level delta that counts as an ECHO of our own programmatic recenter
+ * rather than a real user gesture. When we `setCameraPosition({ zoom })`, expo-maps
+ * builds a square-in-degrees region (`convertToMapCameraPosition` in
+ * `MapUtils.swift`) which MapKit then EXPANDS to fill the view's aspect ratio, and
+ * `onMapCameraChange` reports that back as a slightly WIDER zoom
+ * (`log2(360 / longitudeDelta)`). Feeding that drifted value back into
+ * `currentZoomRef` made every recenter compound a small zoom-OUT — the "scrubbing
+ * zooms the map out" regression, which surfaced once the fallback pin (commit
+ * 1b442f6) started recentering on pinless scrubs too. So the first camera report
+ * right after our own move is treated as this echo (and ignored for the live zoom)
+ * when it's within this tolerance; a genuine pinch moves the zoom by more and still
+ * registers. ~1.5 covers MapKit's aspect re-fit (≈log2(view aspect), <1 in
+ * practice) with margin, while staying well under a real pinch step.
+ */
+const ZOOM_ECHO_TOLERANCE = 1.5;
+
+/**
  * How far NORTH to nudge the RENDERED coordinate of the focused (red) pin so its
  * head pokes ABOVE overlapping base pins in a dense cluster, expressed as a
  * fraction of the viewport's (cos-corrected) longitude span. iOS has no z-order
@@ -194,6 +211,9 @@ function WhereMapInner({
   const googleMapRef = useRef<GoogleMapHandle>(null);
   const lastMoveAtRef = useRef(0);
   const trailingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // True between our OWN programmatic recenter and the camera report it triggers, so
+  // that self-echo can be told apart from a user gesture (see ZOOM_ECHO_TOLERANCE).
+  const pendingSelfMoveRef = useRef(false);
 
   // The map's LIVE zoom level. Seeded from the initial (default, zoomed-out)
   // camera, then kept in sync with the real viewport via `onCameraMove` (which
@@ -213,11 +233,23 @@ function WhereMapInner({
     initialCamera?.zoom != null ? Math.round(initialCamera.zoom) : undefined,
   );
   const handleCameraMove = (e: { zoom?: number }): void => {
-    if (typeof e?.zoom === 'number') {
+    if (typeof e?.zoom !== 'number') return;
+    // Ignore the camera report that our OWN recenter triggers: MapKit re-fits the
+    // region and reports back a slightly wider zoom, and storing that would compound
+    // a zoom-out on the next scrub. Only genuine user gestures (a larger change, or
+    // any change not immediately after our move) update the live zoom we reuse when
+    // recentering. See ZOOM_ECHO_TOLERANCE.
+    const cur = currentZoomRef.current;
+    const isSelfMoveEcho =
+      pendingSelfMoveRef.current && cur != null && Math.abs(e.zoom - cur) <= ZOOM_ECHO_TOLERANCE;
+    pendingSelfMoveRef.current = false;
+    if (!isSelfMoveEcho) {
       currentZoomRef.current = e.zoom;
-      const rounded = Math.round(e.zoom);
-      setZoomLevel((prev) => (prev === rounded ? prev : rounded));
     }
+    // The pin head-lift tracks the ACTUAL on-screen zoom (echo included) so its
+    // offset stays visually constant.
+    const rounded = Math.round(e.zoom);
+    setZoomLevel((prev) => (prev === rounded ? prev : rounded));
   };
 
   // Drive the map's appearance from the APP's resolved light/dark theme, not the
@@ -263,6 +295,8 @@ function WhereMapInner({
     // native module stays crash-safe.
     const move = (): void => {
       lastMoveAtRef.current = Date.now();
+      // Flag the resulting camera report as our own echo so it can't drift the zoom.
+      pendingSelfMoveRef.current = true;
       if (Platform.OS === 'ios') {
         appleMapRef.current?.setCameraPosition?.(cam);
       } else if (Platform.OS === 'android') {
