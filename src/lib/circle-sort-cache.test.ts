@@ -22,11 +22,13 @@ const person = (
 
 const ids = (people: readonly SortablePerson[]): string[] => people.map((p) => p.id);
 
-// A COUNTING display-name formatter. Only the sort comparator ever calls this,
-// so its tally is a direct proxy for "how much Intl-collation work happened":
-// a full O(n log n) sort calls it thousands of times; an incremental fold of one
-// row calls it O(log n) times. This is how the tests prove a single circle
-// change does NOT re-sort the whole circle.
+// A COUNTING display-name formatter — a direct proxy for "did a full re-sort run".
+// A full sort now precomputes each member's display name ONCE up front (the
+// Schwartzian transform in `sortCircleMembers`), so it calls this EXACTLY
+// `members.length` times — O(n), not the old O(n log n). An incremental fold of a
+// single row calls it only O(log n) times (the one inserted row's binary search),
+// and a pure relink/removal calls it ZERO times. This is how the tests prove a
+// single circle change does NOT re-sort the whole circle.
 function countingGetName(): { getName: (p: SortablePerson) => string; calls: () => number } {
   let n = 0;
   return {
@@ -113,8 +115,8 @@ describe('circle-sort-cache', () => {
       sortCircleMembersCached(cache, 'network', members, NAME_ASC, first.getName, nameKey);
       const fullSortCalls = first.calls();
 
-      // A full Intl sort of 2000 names calls the formatter thousands of times.
-      expect(fullSortCalls).toBeGreaterThan(2000);
+      // A full sort precomputes each of the 2000 display names exactly once (O(n)).
+      expect(fullSortCalls).toBe(2000);
 
       // One person moves INTO this circle (mirrors an undo returning a card).
       const afterAdd = [...members, person('added', 'Middle Name', { hasRealContact: true, lastContactAt: 42 })];
@@ -195,8 +197,9 @@ describe('circle-sort-cache', () => {
         spy.getName,
         nameKey,
       );
-      // A genuine sort-mode change must re-sort (many comparator calls)…
-      expect(spy.calls()).toBeGreaterThan(1000);
+      // A genuine sort-mode change must re-sort — a full sort precomputes each of
+      // the 1000 display names exactly once (O(n)), unlike a near-free fold…
+      expect(spy.calls()).toBe(1000);
       // …to the correct new order.
       expect(ids(resorted)).toEqual(
         ids(sortCircleMembers(members, { field: 'recent', direction: 'desc' }, (p) => p.name)),
@@ -211,7 +214,8 @@ describe('circle-sort-cache', () => {
       const spy = countingGetName();
       // A new nameKey identity models flipping the name-order preference.
       sortCircleMembersCached(cache, 'network', members, NAME_ASC, spy.getName, { last: 'first' });
-      expect(spy.calls()).toBeGreaterThan(1000);
+      // Full re-sort → each of the 1000 display names precomputed exactly once.
+      expect(spy.calls()).toBe(1000);
     });
 
     it('falls back to a full sort when a large fraction of rows changed', () => {
@@ -225,7 +229,8 @@ describe('circle-sort-cache', () => {
       const churned = members.map((p, i) => (i % 2 === 0 ? { ...p, name: `Renamed ${i}` } : p));
       const spy = countingGetName();
       const out = sortCircleMembersCached(cache, 'network', churned, NAME_ASC, spy.getName, nameKey);
-      expect(spy.calls()).toBeGreaterThan(1000);
+      // Fell back to a full sort → each of the 1000 display names precomputed once.
+      expect(spy.calls()).toBe(1000);
       expect(ids(out)).toEqual(ids(sortCircleMembers(churned, NAME_ASC, (p) => p.name)));
     });
   });

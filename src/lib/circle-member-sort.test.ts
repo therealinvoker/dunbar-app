@@ -2,6 +2,8 @@
 import { Platform } from 'react-native';
 
 import {
+  type CircleSort,
+  circleMemberComparator,
   CIRCLE_SORT_OPTIONS,
   circleSortLabel,
   cycleCircleSort,
@@ -228,6 +230,61 @@ describe('circle-member-sort', () => {
       expect(parsed).toEqual({ field: 'photo', direction: 'asc' });
       expect(parsedDesc).toEqual({ field: 'photo', direction: 'desc' });
       expect(parsedUnknownField).toEqual(DEFAULT_CIRCLE_SORT);
+    });
+  });
+
+  // The cold-start perf refactor made `sortCircleMembers` precompute each member's
+  // display name once (decorate–sort–undecorate) instead of calling `getName` twice
+  // per comparison. The order MUST stay identical to sorting the raw members with
+  // the very same comparator (which recomputes `getName` per call) — that byte-for-
+  // byte equivalence is the whole safety guarantee, so assert it directly across a
+  // larger randomized set, a non-trivial formatter, and every sort field/direction.
+  describe('order equivalence — precomputed display name matches the raw comparator', () => {
+    // A stand-in display-name formatter with real per-call cost/transform (upper +
+    // token reorder), so a bug that used the raw name instead of the formatted one
+    // would change the order and fail here.
+    const formatName = (name: string): string => {
+      const parts = name.trim().split(/\s+/);
+      const reordered = parts.length > 1 ? [parts[parts.length - 1], ...parts.slice(0, -1)] : parts;
+      return reordered.join(' ').toUpperCase();
+    };
+
+    // Deterministic pseudo-random dataset (fixed seed) with duplicate names,
+    // mixed case/diacritics, photo/no-photo, and real/placeholder recency.
+    const makeDataset = (): SortablePerson[] => {
+      let seed = 12345;
+      const rand = (): number => {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        return seed / 0x7fffffff;
+      };
+      const first = ['Ada', 'ana', 'Áng', 'Bob', 'bob', 'Cy', 'Zoe', 'mia', 'Mía', 'Ravi'];
+      const last = ['Lee', 'lee', 'Ng', 'Ørsted', 'Smith', 'smith', 'Zhao'];
+      const people: SortablePerson[] = [];
+      for (let i = 0; i < 300; i += 1) {
+        const name = `${first[Math.floor(rand() * first.length)]} ${last[Math.floor(rand() * last.length)]}`;
+        const hasReal = rand() > 0.4;
+        people.push({
+          id: `p${i.toString().padStart(3, '0')}`,
+          name,
+          lastContactAt: hasReal ? Math.floor(rand() * 5) * 1000 : 0,
+          hasRealContact: hasReal,
+          photoUri: rand() > 0.5 ? `file://${i}.jpg` : undefined,
+        });
+      }
+      return people;
+    };
+
+    const fields: CircleSort['field'][] = ['name', 'recent', 'photo'];
+    const directions: CircleSort['direction'][] = ['asc', 'desc'];
+
+    it.each(
+      fields.flatMap((field) => directions.map((direction) => ({ field, direction }))),
+    )('should match the raw comparator for $field/$direction', (sort) => {
+      const people = makeDataset();
+      const viaHelper = sortCircleMembers(people, sort, (p) => formatName(p.name));
+      const viaRaw = [...people].sort(circleMemberComparator(sort, (p) => formatName(p.name)));
+
+      expect(viaHelper.map((p) => p.id)).toEqual(viaRaw.map((p) => p.id));
     });
   });
 

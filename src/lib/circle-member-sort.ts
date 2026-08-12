@@ -198,7 +198,27 @@ export function sortCircleMembers<T extends SortablePerson>(
   sort: CircleSort,
   getName: (p: T) => string,
 ): T[] {
-  return [...members].sort(circleMemberComparator(sort, getName));
+  // Decorate–sort–undecorate (a Schwartzian transform): precompute each member's
+  // display name ONCE up front. `circleMemberComparator` invokes `getName` (the
+  // display-name formatter — `formatDisplayName`, whose regex-heavy
+  // `personNameParts` is the real cost) up to TWICE per comparison, i.e. O(n log n)
+  // formatter calls. On the ~8,300-person Network ring that redundant formatting —
+  // not the Intl collation — dominated the ~1s cold-start sort that lands right
+  // when the user's first taps do. Formatting O(n) times instead and comparing the
+  // memoized strings makes the very first (cold-cache) sort far cheaper while
+  // producing a BYTE-IDENTICAL order: the comparator reads the exact same field
+  // values and the exact same display strings — only the re-computation is removed.
+  const decorated = members.map((p) => ({
+    id: p.id,
+    name: p.name,
+    lastContactAt: p.lastContactAt,
+    hasRealContact: p.hasRealContact,
+    photoUri: p.photoUri,
+    display: getName(p),
+    orig: p,
+  }));
+  decorated.sort(circleMemberComparator(sort, (d) => d.display));
+  return decorated.map((d) => d.orig);
 }
 
 /** A short arrow reflecting the direction, for the sort control's active chip. */
