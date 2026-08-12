@@ -97,16 +97,6 @@ const CAMERA_THROTTLE_MS = 80;
 const CAMERA_ANIMATION_MS = 350;
 
 /**
- * After we PROGRAMMATICALLY select the focused annotation (to lift it above
- * overlapping pins), iOS 18 fires a synthetic `onAnnotationClick` echo for that
- * pin (`AppleMapsViewiOS18.swift`: `.onChange(of: state.selection)` →
- * `onAnnotationClick`). Swallow taps for this brief window so the echo can't
- * re-drive the scrubber — a place with several meet-ups would otherwise jump to
- * the first one. Genuine taps outside the window still register normally.
- */
-const SELECTION_ECHO_SUPPRESS_MS = 400;
-
-/**
  * Marker id for the fallback (last-known / approximate) pin. Deliberately not a
  * real place string, so a tap on it resolves to no meet-up (`focusIndexForPlace`
  * returns -1) and is a safe no-op instead of scrubbing the timeline.
@@ -122,14 +112,6 @@ type CameraTarget = {
 
 type AppleMapHandle = {
   setCameraPosition?: (config?: CameraTarget) => void;
-  // Bring an annotation to the FRONT. iOS 18's SwiftUI `Map(selection:)` renders
-  // the SELECTED annotation above overlapping neighbors — the only reliable
-  // z-order lever expo-maps exposes on Apple. Apple annotations have NO `zIndex` /
-  // `displayPriority` (verified in expo-maps@56.0.7 `AppleMaps.types.d.ts` +
-  // `ios/MapRecords.swift`), and SwiftUI Map ignores annotation ARRAY ORDER for
-  // OVERLAPPING same-type pins (both `AppleMapsViewiOS17/18.swift` already sort
-  // focused-last, yet a dense cluster still buries it). Selection is what fixes it.
-  selectAnnotation?: (id?: string, options?: { moveCamera?: boolean }) => void | Promise<void>;
 };
 
 type GoogleMapHandle = {
@@ -176,10 +158,6 @@ function WhereMapInner({
   const googleMapRef = useRef<GoogleMapHandle>(null);
   const lastMoveAtRef = useRef(0);
   const trailingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Timestamp until which native annotation-click events are ignored, so the
-  // synthetic echo from a programmatic `selectAnnotation` (below) can't move the
-  // scrubber. See SELECTION_ECHO_SUPPRESS_MS.
-  const suppressClicksUntilRef = useRef(0);
 
   // The map's LIVE zoom level. Seeded from the initial (default, zoomed-out)
   // camera, then kept in sync with the real viewport via `onCameraMove` (which
@@ -262,13 +240,11 @@ function WhereMapInner({
     };
   }, [followMarker, followZoom, followFallback]);
 
-  // Tapping a pin scrubs the timeline to that place. We DO drive selection
-  // programmatically now (to lift the focused pin on top — see the effect below),
-  // and iOS 18 echoes that as a synthetic annotation click; ignore clicks inside
-  // the suppression window so only GENUINE user taps move the scrubber.
+  // Every native marker click is now a genuine user tap: we no longer call
+  // selectMarker for follow/highlight, so there is no synthetic echo to suppress.
+  // Tapping a pin sets the place filter (the only gesture allowed to do so).
   const handleMarkerClick = (place: string): void => {
     if (!place) return;
-    if (Date.now() < suppressClicksUntilRef.current) return;
     onMarkerClick(place);
   };
 
@@ -282,8 +258,7 @@ function WhereMapInner({
   // compositing draws it on top of overlapping neighbors (there is no z-order prop).
   // expo-maps frames every icon at a fixed 50x50, so the size difference is baked
   // into the PNGs: the focused art fills its canvas, the base art is scaled down.
-  // Array order is kept as a belt-and-suspenders hint, but the on-top guarantee
-  // now comes from programmatic selection (see the selectAnnotation effect below).
+  // No programmatic selection → genuine taps are the only source of onAnnotationClick.
   const { base: baseMarkers, focused: focusedMarkers } = useMemo(
     () => partitionFocusedMarkers(markers),
     [markers],
@@ -299,35 +274,6 @@ function WhereMapInner({
   const fallbackPin =
     !followingLocated && followFallback ? followFallback.coordinates : undefined;
 
-  // Icons load async on the first frame; until BOTH are ready render no PNG pins
-  // (the map still shows) so a marker never falls back to a default box even briefly.
-  const pinsReady = Boolean(basePinIcon) && Boolean(focusedPinIcon);
-
-  // The id of the pin that must sit ON TOP: the active (red) focused pin when it's
-  // rendered, else the red last-known fallback pin (only one is ever present). Its
-  // id matches the annotation id passed to the native view below.
-  const focusedAnnotationId =
-    pinsReady && focusedMarkers.length > 0
-      ? focusedMarkers[focusedMarkers.length - 1].location
-      : fallbackPin && fallbackPinIcon
-        ? LAST_KNOWN_MARKER_ID
-        : undefined;
-
-  // Lift the focused pin above overlapping neighbors. On iOS this is the ONLY
-  // reliable z-order lever: Apple annotations expose no per-pin z-index and
-  // SwiftUI Map ignores array order for overlapping same-type pins, but iOS 18's
-  // `Map(selection:)` draws the SELECTED annotation frontmost. So we select the
-  // focused annotation whenever it changes (scrub / click / first mount).
-  // `moveCamera:false` — the follow-camera effect owns the camera; this is z-order
-  // only. It is a NO-OP on iOS 17 (no selection binding) and on any binary without
-  // the native method, so it can never regress the current behavior. The selection
-  // triggers a synthetic click echo, so open the suppression window first.
-  useEffect(() => {
-    if (Platform.OS !== 'ios' || !focusedAnnotationId) return;
-    suppressClicksUntilRef.current = Date.now() + SELECTION_ECHO_SUPPRESS_MS;
-    void appleMapRef.current?.selectAnnotation?.(focusedAnnotationId, { moveCamera: false });
-  }, [focusedAnnotationId]);
-
   const maps = getExpoMaps();
 
   if (Platform.OS === 'ios' && maps?.AppleMaps?.View) {
@@ -335,6 +281,11 @@ function WhereMapInner({
     const colorScheme = isDark
       ? maps.AppleMaps.MapColorScheme?.DARK
       : maps.AppleMaps.MapColorScheme?.LIGHT;
+    // Icons load async on the first frame; until BOTH are ready render no PNG pins
+    // (the map still shows) so a marker never falls back to a default box even
+    // briefly. The fallback red pin uses an SF Symbol (no PNG), so it is added
+    // independently of `pinsReady` and always shows in the fallback case.
+    const pinsReady = Boolean(basePinIcon) && Boolean(focusedPinIcon);
     const appleAnnotations = [
       ...(pinsReady
         ? [

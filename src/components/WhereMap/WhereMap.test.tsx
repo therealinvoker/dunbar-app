@@ -30,18 +30,11 @@ const mockAppleView = { props: null as Record<string, any> | null };
 // asserted; the mock view forwards a ref exposing setCameraPosition like the real
 // native view, and re-exposes its props (incl. onCameraMove) for driving events.
 const mockSetCameraPosition = jest.fn();
-// Capture programmatic selection calls (the iOS 18 z-order lever that lifts the
-// focused pin above overlapping neighbors) so we can assert the focused pin is
-// selected on mount and re-selected on scrub.
-const mockSelectAnnotation = jest.fn();
 jest.mock('expo-maps', () => {
   const React = require('react');
   const MockAppleMapsView = React.forwardRef((props: Record<string, any>, ref: unknown) => {
     mockAppleView.props = props;
-    React.useImperativeHandle(ref, () => ({
-      setCameraPosition: mockSetCameraPosition,
-      selectAnnotation: mockSelectAnnotation,
-    }));
+    React.useImperativeHandle(ref, () => ({ setCameraPosition: mockSetCameraPosition }));
     return null;
   });
   MockAppleMapsView.displayName = 'MockAppleMapsView';
@@ -85,13 +78,6 @@ const MARKERS: readonly PlaceMarker[] = [
 const FOCUSED_MARKERS: readonly PlaceMarker[] = [
   { location: 'Seattle, WA', lat: 47.61, lng: -122.33, focused: true },
   { location: 'Portland, OR', lat: 45.52, lng: -122.68 },
-];
-
-// Same two places but with Portland focused instead, to prove the newly-focused
-// pin is re-selected (lifted on top) when the timeline scrubs to a different place.
-const FOCUSED_MARKERS_PORTLAND: readonly PlaceMarker[] = [
-  { location: 'Seattle, WA', lat: 47.61, lng: -122.33 },
-  { location: 'Portland, OR', lat: 45.52, lng: -122.68, focused: true },
 ];
 
 const FALLBACK = { coordinates: { latitude: 45.9, longitude: -122.5 }, zoom: 8 };
@@ -226,107 +212,6 @@ describe('WhereMap focused (active) pin ordering', () => {
 
     expect(focusedPins).toHaveLength(1);
     expect(list[list.length - 1]?.focused).toBe(true);
-  });
-});
-
-// The user reported the red focused pin rendering UNDER the white pins in a dense
-// cluster. Apple annotations have no z-index and SwiftUI Map ignores array order
-// for overlapping same-type pins, so the fix lifts the focused pin via iOS 18's
-// selection (SwiftUI draws the SELECTED annotation frontmost) — driven by a
-// programmatic selectAnnotation whenever the focused place changes.
-describe('WhereMap lifts the focused pin on top via selection', () => {
-  beforeEach(() => {
-    mockAppleView.props = null;
-    mockSelectAnnotation.mockClear();
-  });
-
-  it('selects the focused annotation on mount so it draws frontmost', () => {
-    render({ markers: FOCUSED_MARKERS, followMarker: FOCUSED_MARKERS[0], followFallback: undefined });
-
-    expect(mockSelectAnnotation).toHaveBeenCalledWith('Seattle, WA', { moveCamera: false });
-  });
-
-  it('re-selects the newly focused pin when the focused place changes (scrub)', () => {
-    let tree!: TestRenderer.ReactTestRenderer;
-    act(() => {
-      tree = TestRenderer.create(
-        <WhereMap
-          {...baseProps}
-          markers={FOCUSED_MARKERS}
-          followMarker={FOCUSED_MARKERS[0]}
-        />,
-      );
-    });
-    mockSelectAnnotation.mockClear();
-
-    act(() => {
-      tree.update(
-        <WhereMap
-          {...baseProps}
-          markers={FOCUSED_MARKERS_PORTLAND}
-          followMarker={FOCUSED_MARKERS_PORTLAND[1]}
-        />,
-      );
-    });
-
-    expect(mockSelectAnnotation).toHaveBeenCalledWith('Portland, OR', { moveCamera: false });
-  });
-
-  it('selects the fallback (last-known) pin when there is no located pin to follow', () => {
-    render({ followMarker: undefined, followFallback: FALLBACK });
-
-    expect(mockSelectAnnotation).toHaveBeenCalledWith(LAST_KNOWN_MARKER_ID, { moveCamera: false });
-  });
-
-  it('does not move the camera when selecting (selection is z-order only)', () => {
-    render({ markers: FOCUSED_MARKERS, followMarker: FOCUSED_MARKERS[0], followFallback: undefined });
-
-    for (const call of mockSelectAnnotation.mock.calls) {
-      expect(call[1]).toEqual({ moveCamera: false });
-    }
-  });
-});
-
-// Selecting the focused annotation makes iOS 18 echo a synthetic annotation click
-// for it; that echo must NOT re-drive the scrubber (a place with several meet-ups
-// would jump to the first one), while genuine taps still register.
-describe('WhereMap suppresses the selection click echo', () => {
-  beforeEach(() => {
-    mockAppleView.props = null;
-    mockSelectAnnotation.mockClear();
-    jest.useFakeTimers();
-  });
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
-  it('ignores the echoed click right after selection, but honors a later genuine tap', () => {
-    const onMarkerClick = jest.fn();
-    act(() => {
-      TestRenderer.create(
-        <WhereMap
-          {...baseProps}
-          markers={FOCUSED_MARKERS}
-          followMarker={FOCUSED_MARKERS[0]}
-          onMarkerClick={onMarkerClick}
-        />,
-      );
-    });
-
-    // Echo arrives inside the suppression window → swallowed.
-    act(() => {
-      mockAppleView.props?.onAnnotationClick?.({ id: 'Seattle, WA' });
-    });
-    expect(onMarkerClick).not.toHaveBeenCalled();
-
-    // After the window elapses, a genuine tap scrubs the timeline as normal.
-    act(() => {
-      jest.advanceTimersByTime(500);
-    });
-    act(() => {
-      mockAppleView.props?.onAnnotationClick?.({ id: 'Portland, OR' });
-    });
-    expect(onMarkerClick).toHaveBeenCalledWith('Portland, OR');
   });
 });
 
