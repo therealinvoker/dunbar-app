@@ -100,7 +100,7 @@ import {
 import { IN_THIS_AREA_LABEL } from '@/lib/viewport-cities';
 // TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
 // the span since the last tab press. No-op when `UNDO_DEBUG` is off.
-import { noteScreenMount } from '@/lib/undo-debug';
+import { noteScreenMount, notePerfSincePressOnce } from '@/lib/undo-debug';
 
 /** Zoom used when the camera follows the focused meet-up's place. */
 const SELECTED_PLACE_ZOOM = 15;
@@ -201,7 +201,65 @@ function formatWhen(ms: number): string {
   });
 }
 
-export default function Where() {
+/**
+ * Instant-transition gate for the Where tab.
+ *
+ * `WhereScreen` (the real screen below) is a large component: ~40 hooks, a long
+ * memo chain and a deep JSX tree. Even though its data hooks return empty on the
+ * first render (so there's no heavy DATA compute), mounting the whole tree —
+ * running every hook, creating the element tree and committing its native views —
+ * was the Where tab's deterministic ~450ms FIRST mount (every first visit landed
+ * at 426–575ms while every other tab mounts in <90ms; the cost was NOT
+ * `expo-maps`, which is already deferred, nor module-eval, which is negligible).
+ *
+ * This gate renders ONLY the lightweight header/background shell on the first
+ * commit, so the tab TRANSITION itself is instant, then mounts the real screen
+ * one interaction-tick later. The shell paints the SAME root + header that
+ * `WhereScreen` paints on its own first (empty) frame, so the body simply fills
+ * in below the header — no flash of broken/empty chrome. The `noteScreenMount`
+ * diagnostic lives HERE so it measures the fast shell commit (what the tab
+ * transition actually pays); the `where render-start/-end` breadcrumbs stay in
+ * `WhereScreen` to attribute whatever residual cost the deferred body still has.
+ */
+export default function Where(): React.ReactNode {
+  const styles = useThemedStyles(makeStyles);
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    noteScreenMount('where');
+    const handle = InteractionManager.runAfterInteractions(() => setReady(true));
+    return () => handle.cancel();
+  }, []);
+
+  if (ready) return <WhereScreen />;
+
+  const landscape = width > height;
+  return (
+    <View style={[styles.root, { paddingTop: insets.top + (landscape ? Spacing.xs : Spacing.lg) }]}>
+      {landscape ? null : (
+        <View style={styles.header}>
+          <Eyebrow>Where</Eyebrow>
+          <Display style={styles.headline}>
+            Where and <DisplayEm>When</DisplayEm>
+          </Display>
+          <Muted style={styles.subhead}>
+            Scrub the timeline to revisit where you met people and who was there.
+          </Muted>
+        </View>
+      )}
+    </View>
+  );
+}
+
+function WhereScreen() {
+  // TEMPORARY (Where first-mount attribution): first-render-only breadcrumbs that
+  // split the mount window into press→render-start (deferral + navigation),
+  // render-start→render-end (synchronous render body) and render-end→mount
+  // (commit + effects). The once-per-session de-dupe lives inside the helper so
+  // these can be called unconditionally in render (no ref/global read in render).
+  notePerfSincePressOnce('where render-start', 'where render-start');
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
   const circleColors = useCircleColors();
@@ -232,11 +290,6 @@ export default function Where() {
 
   const allMeetups = useCalendarMeetups();
   const total = allMeetups.length;
-
-  // First-commit stamp for the tab-press → screen-mount span (diagnostic only).
-  useEffect(() => {
-    noteScreenMount('where');
-  }, []);
 
   // Freshness trigger: whenever Where regains focus, kick a throttled pull of the
   // connected Google accounts so newly created events and second-account events
@@ -1153,6 +1206,8 @@ export default function Where() {
       },
     ];
   }, [searchMarker, locationResults, placeCoords, innerColor, c.faint]);
+
+  notePerfSincePressOnce('where render-end', 'where render-end');
 
   return (
     // Desktop shell: the ROOT is full-bleed (left:0) so the map slides UNDER the

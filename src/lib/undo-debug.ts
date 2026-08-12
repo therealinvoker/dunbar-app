@@ -265,6 +265,23 @@ export function notePerfSincePress(label: string): void {
   noteEvent(`PERF ${label} +${delta}ms`);
 }
 
+/** Keys already logged by {@link notePerfSincePressOnce}, so each fires once. */
+const perfSincePressOnceSeen = new Set<string>();
+
+/**
+ * Like {@link notePerfSincePress}, but logs at most ONCE per `key` for the whole
+ * session. The de-dupe lives HERE (not at the call site) so a component can call
+ * it unconditionally DURING render for a first-render breadcrumb without tripping
+ * the lint rules that forbid reading/mutating a ref or module flag in render.
+ * Inert when `UNDO_DEBUG` is off.
+ */
+export function notePerfSincePressOnce(key: string, label: string): void {
+  if (!UNDO_DEBUG) return;
+  if (perfSincePressOnceSeen.has(key)) return;
+  perfSincePressOnceSeen.add(key);
+  notePerfSincePress(label);
+}
+
 /**
  * Wall-clock (ms) of the last circle-picker LAUNCHER press, stamped by
  * {@link notePickerPress}. The picker reports both of its later milestones as a

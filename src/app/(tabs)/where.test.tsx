@@ -1126,3 +1126,44 @@ describe('Where ▸ keep a live map behind the card / never move to unusable coo
     expect(textContent(tree)).toContain('No places found');
   });
 });
+
+// The Where tab's FIRST mount was a deterministic ~450ms (every other tab <90ms):
+// mounting the whole heavy screen — every hook + a deep JSX tree — on the tab
+// transition's first commit. The default export is now a thin GATE that paints
+// only the header/background shell on that first commit and mounts the real
+// screen one interaction-tick later, so the transition itself is instant. These
+// tests pin that split: the header shows immediately, the heavy body (its search
+// field) appears only after interactions settle.
+describe('Where ▸ instant-transition gate', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockPlaceCoords = [];
+    mockAddedLocations = [];
+  });
+
+  it('paints the header shell on first commit without mounting the heavy screen body', () => {
+    // A meet-up so the real screen would render its search field (total > 0).
+    mockMeetups = [makeMeetup()];
+    // Capture — do NOT run — the deferred mount task, so we observe the shell.
+    let deferred: (() => void) | null = null;
+    (InteractionManager.runAfterInteractions as jest.Mock).mockImplementation((task) => {
+      if (typeof task === 'function') deferred = task;
+      return { then: () => Promise.resolve(), done: () => {}, cancel: () => {} } as never;
+    });
+
+    const tree = render();
+
+    // Shell painted: the header text is on screen from the first frame …
+    expect(textContent(tree)).toContain('Where and');
+    // … but the heavy screen body (its search field) is NOT mounted yet.
+    expect(tree.root.findAllByType(TextInput)).toHaveLength(0);
+
+    // Interactions settle → the real screen mounts and its body fills in.
+    act(() => {
+      deferred?.();
+    });
+    expect(tree.root.findAllByType(TextInput).length).toBeGreaterThan(0);
+    // The header is unchanged across the swap → no flash of different chrome.
+    expect(textContent(tree)).toContain('Where and');
+  });
+});
