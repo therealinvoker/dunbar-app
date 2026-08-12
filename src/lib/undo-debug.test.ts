@@ -12,6 +12,9 @@ import {
   DEBUG_LOG_URL,
   __setForwardingEnabledForTests,
   getUndoDebugCounters,
+  getUndoDebugEvents,
+  isJsStall,
+  jsStallLateness,
   noteCommit,
   noteRepoWrite,
 } from './undo-debug';
@@ -130,5 +133,74 @@ describe('undo-debug LAN forwarder', () => {
     jest.advanceTimersByTime(700);
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // A batch's own `at` is only the moment it was POSTed, so without these stamps a
+  // window containing a multi-second stall recorded its length nowhere — every
+  // line in it collapsed to one timestamp. This is what lets the log show WHICH
+  // two adjacent lines a stall falls between.
+  it('stamps each forwarded line so a batch says when its lines happened, not just which window', () => {
+    const start = Date.now();
+    noteRepoWrite('setCircle', 'abcd1234', 'inner');
+    jest.setSystemTime(start + 1500);
+    noteCommit('abcd1234', 'inner', false);
+
+    jest.advanceTimersByTime(700);
+
+    const batch = postedRecords(fetchMock).find((r) => 'counters' in r);
+    const lines = batch!.lines as string[];
+    const lineAt = batch!.lineAt as number[];
+
+    // Index-aligned with `lines`, so a stamp can always be read off a line.
+    expect(lineAt).toHaveLength(lines.length);
+    const write = lineAt[lines.findIndex((l) => l.startsWith('sc '))];
+    const commit = lineAt[lines.findIndex((l) => l.startsWith('COMMIT'))];
+    expect(commit - write).toBe(1500);
+  });
+});
+
+// The blind spot these cover: every other PERF probe times a chunk of work someone
+// already suspected, so time spent anywhere unmeasured was invisible. A timer that
+// should tick evenly can only fall behind when the JS thread was busy elsewhere,
+// which makes its lateness a direct read of a stall no matter what caused it.
+describe('undo-debug JS-thread stall watchdog', () => {
+  it('reports lateness as the time the thread owed a tick, and never a negative stall', () => {
+    // A punctual tick (exactly one interval later) owes nothing.
+    expect(jsStallLateness(1_000, 1_250)).toBe(0);
+    // A tick that ran 3s after the last one spent 2.75s of that elsewhere.
+    expect(jsStallLateness(1_000, 4_000)).toBe(2_750);
+    // Timers never fire early; a clock adjustment must not read as a stall.
+    expect(jsStallLateness(1_000, 900)).toBe(0);
+  });
+
+  it('treats ordinary jitter as fine and a dropped stretch of frames as a stall', () => {
+    expect(isJsStall(0)).toBe(false);
+    expect(isJsStall(399)).toBe(false);
+    expect(isJsStall(400)).toBe(true);
+    expect(isJsStall(2_500)).toBe(true);
+  });
+
+  it('logs a PERF jsblock line when the thread starves the watchdog', () => {
+    jest.useFakeTimers();
+    const fetchMock = jest.fn(() => Promise.resolve({ ok: true }));
+    const realFetch = global.fetch;
+    global.fetch = fetchMock as unknown as typeof fetch;
+    __setForwardingEnabledForTests(true);
+
+    // Any activity arms the watchdog; it stamps its baseline as it starts.
+    noteCommit('beef0001', 'inner', false);
+
+    // The thread disappears for 3s: the wall clock moves on while the timer queue
+    // stands still, exactly as it does when a render cascade blocks the thread.
+    jest.setSystemTime(Date.now() + 3_000);
+    jest.advanceTimersByTime(250);
+
+    const lines = getUndoDebugEvents().map((e) => e.line);
+    expect(lines).toContain('PERF jsblock 3000ms');
+
+    __setForwardingEnabledForTests(false);
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    global.fetch = realFetch;
   });
 });

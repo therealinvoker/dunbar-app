@@ -84,8 +84,22 @@ function printRecord(record) {
         `mnt:${c.rowMounts ?? 0} rvl:${c.revealTouches ?? 0} rt:${c.rootTouches ?? 0}`,
     );
   }
+  // Each line carries its own stamp in `lineAt` (index-aligned). Printing the
+  // offset from the batch's FIRST line is what makes a JS-thread stall visible at
+  // a glance: the gap shows up as a jump between two adjacent lines instead of
+  // being flattened into the batch's single `at`. Older payloads have no `lineAt`,
+  // so the offset column is simply omitted for them.
   const lines = Array.isArray(record.lines) ? record.lines : [];
-  for (const line of lines) console.log(`    ${line}`);
+  const lineAt = Array.isArray(record.lineAt) ? record.lineAt : [];
+  const base = typeof lineAt[0] === 'number' ? lineAt[0] : null;
+  for (const [i, line] of lines.entries()) {
+    const at = lineAt[i];
+    const offset =
+      base != null && typeof at === 'number'
+        ? dim(`${String(`+${at - base}ms`).padStart(8)}  `)
+        : '';
+    console.log(`    ${offset}${line}`);
+  }
 }
 
 /** Read the whole request body (capped) and parse it as JSON. */

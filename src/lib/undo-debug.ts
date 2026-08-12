@@ -97,12 +97,18 @@ export function getVersion(): number {
 /** Push one line into the ring buffer and notify subscribers. */
 export function noteEvent(line: string): void {
   if (!UNDO_DEBUG) return;
-  events.push({ at: Date.now(), line });
+  const at = Date.now();
+  events.push({ at, line });
   while (events.length > MAX_EVENTS) events.shift();
   // Queue the line for the next LAN batch (see the forwarder section below). The
   // ring buffer above is trimmed for the display; the forwarder keeps every line
-  // that hasn't been flushed yet so nothing is lost between flushes.
-  if (forwardingEnabled) pendingLines.push(line);
+  // that hasn't been flushed yet so nothing is lost between flushes. The stamp
+  // rides along in a parallel array so a batch says WHEN each of its lines
+  // happened, not merely which window it fell in — see `flushForward`.
+  if (forwardingEnabled) {
+    pendingLines.push(line);
+    pendingLineAt.push(at);
+  }
   emit();
 }
 
@@ -243,6 +249,20 @@ export function noteScreenMount(route: string): void {
 export function notePerf(line: string): void {
   if (!UNDO_DEBUG) return;
   noteEvent(`PERF ${line}`);
+}
+
+/**
+ * TEMPORARY (Where first-mount attribution): log `PERF <label> +<delta>ms` where
+ * delta is the span since the last tab press — the SAME clock `noteScreenMount`
+ * uses. Lets a screen drop finer-grained breadcrumbs BETWEEN press and mount
+ * (e.g. `where render-start`, `where render-end`) to split the mount window into
+ * module-eval/navigation vs synchronous-render vs commit phases. Inert when
+ * `UNDO_DEBUG` is off.
+ */
+export function notePerfSincePress(label: string): void {
+  if (!UNDO_DEBUG) return;
+  const delta = lastTabPressAt > 0 ? Date.now() - lastTabPressAt : -1;
+  noteEvent(`PERF ${label} +${delta}ms`);
 }
 
 /**
@@ -411,6 +431,8 @@ let forwardingEnabled = UNDO_DEBUG && DEBUG_LOG_URL.length > 0 && !IS_JEST;
 
 /** Event lines noted since the last flush (kept whole, unlike the trimmed HUD ring buffer). */
 let pendingLines: string[] = [];
+/** Wall-clock stamp of each queued line, index-aligned with `pendingLines`. */
+let pendingLineAt: number[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let sessionStarted = false;
 
@@ -486,11 +508,23 @@ function emitSessionStart(): void {
   });
 }
 
-/** Flush one batch: the current counter snapshot + every line noted since last flush. */
+/**
+ * Flush one batch: the current counter snapshot + every line noted since last
+ * flush, each with its own stamp in `lineAt`.
+ *
+ * The per-line stamps matter more than they look. A batch's `at` is only the
+ * moment it was POSTed, so a window holding a long stall recorded the stall's
+ * length nowhere: every line inside it collapsed to one timestamp, and where the
+ * time actually went could only be INFERRED (by reconstructing this timer's own
+ * lateness against `FLUSH_INTERVAL_MS`). `lineAt` makes the gap read directly off
+ * the log — the pair of adjacent lines it falls between names the culprit.
+ */
 function flushForward(): void {
   flushTimer = null;
   const lines = pendingLines;
+  const lineAt = pendingLineAt;
   pendingLines = [];
+  pendingLineAt = [];
   const tag = getBuildTag();
   post({
     updateId: tag.updateId,
@@ -499,6 +533,7 @@ function flushForward(): void {
     at: Date.now(),
     counters: { ...counters },
     lines,
+    lineAt,
   });
 }
 
@@ -509,12 +544,71 @@ function flushForward(): void {
 function scheduleForward(): void {
   if (!forwardingEnabled) return;
   emitSessionStart();
+  startStallWatchdog();
   if (flushTimer == null) {
     flushTimer = setTimeout(flushForward, FLUSH_INTERVAL_MS);
     // Don't let the batch timer keep a Node process alive (matters for tooling/
     // tests); no-op on the React Native timer, which returns a number.
     (flushTimer as unknown as { unref?: () => void }).unref?.();
   }
+}
+
+// ── JS-thread stall watchdog (TEMPORARY) ─────────────────────────────────────
+// Every `PERF` probe in this app times a chunk of work someone SUSPECTED, so the
+// one thing the log could never show is time spent where nobody thought to
+// measure. That blind spot is exactly where the residual picker lag turned out to
+// live: after a circle pick the instrumented work adds up to ~20ms, yet the
+// thread was unavailable for another 2-3 seconds (the native `onDismiss` sat
+// undelivered that whole time, and this module's own 700ms flush timer fired ~2s
+// late). This watchdog measures that directly and cheaply: a timer that should
+// tick evenly can only fall behind if the JS thread was busy elsewhere, so its
+// lateness IS the stall, whatever caused it.
+
+/** How often the watchdog checks in. Frequent enough to bracket a stall, cheap enough to ignore. */
+const STALL_TICK_MS = 250;
+
+/**
+ * Lateness worth a line. Well above ordinary timer jitter and a normal render, so
+ * a `PERF jsblock` line always means a genuinely dropped stretch of frames rather
+ * than a busy moment.
+ */
+const STALL_REPORT_MS = 400;
+
+let stallTimer: ReturnType<typeof setInterval> | null = null;
+let lastStallTickAt = 0;
+
+/**
+ * PURE: how much later than scheduled this watchdog tick ran, floored at 0.
+ *
+ * A timer never fires EARLY, so anything above zero is time the JS thread owed
+ * this callback and spent elsewhere. Floored because clock adjustments (and Jest's
+ * fake timers) can otherwise produce a negative "stall".
+ */
+export function jsStallLateness(previousTickAt: number, tickAt: number): number {
+  return Math.max(0, tickAt - previousTickAt - STALL_TICK_MS);
+}
+
+/** PURE: whether a lateness is big enough to be a dropped stretch of frames rather than jitter. */
+export function isJsStall(lateness: number): boolean {
+  return lateness >= STALL_REPORT_MS;
+}
+
+function stallTick(): void {
+  const now = Date.now();
+  const late = jsStallLateness(lastStallTickAt, now);
+  lastStallTickAt = now;
+  if (isJsStall(late)) notePerf(`jsblock ${late}ms`);
+}
+
+/**
+ * Arm the watchdog once, on the first forwarded activity of the session. Idle when
+ * forwarding is off, so it costs nothing in production and never ticks in Jest.
+ */
+function startStallWatchdog(): void {
+  if (!forwardingEnabled || stallTimer != null) return;
+  lastStallTickAt = Date.now();
+  stallTimer = setInterval(stallTick, STALL_TICK_MS);
+  (stallTimer as unknown as { unref?: () => void }).unref?.();
 }
 
 /**
@@ -528,7 +622,12 @@ export function __setForwardingEnabledForTests(enabled: boolean): void {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
+  if (stallTimer != null) {
+    clearInterval(stallTimer);
+    stallTimer = null;
+  }
   pendingLines = [];
+  pendingLineAt = [];
   sessionStarted = false;
   buildTag = null;
 }
