@@ -22,19 +22,33 @@ type ExpoMapsModule = {
   };
 };
 
-let expoMaps: ExpoMapsModule | null = null;
-try {
-  // Dynamic require keeps build-14 OTAs safe when the native expo-maps module is absent.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  expoMaps = require('expo-maps') as ExpoMapsModule;
-} catch {
-  expoMaps = null;
+// Resolve the native `expo-maps` module LAZILY (memoized) instead of at module
+// load. Requiring `expo-maps` triggers native-module registration that costs
+// ~400ms on the device's FIRST call — and that call previously fired the moment
+// `WhereMap.tsx` was first imported (i.e. synchronously during the Where tab's
+// first mount, which is what made its first commit ~450ms while every other tab
+// mounts in <120ms). Deferring the require to the first actual availability check
+// / map render lets the caller pay it AFTER interactions, off the tab's mount
+// path. `undefined` = not yet resolved; `null` = resolved-and-absent (keeps
+// build-14 OTAs safe when the native module is missing).
+let expoMaps: ExpoMapsModule | null | undefined;
+function getExpoMaps(): ExpoMapsModule | null {
+  if (expoMaps === undefined) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      expoMaps = require('expo-maps') as ExpoMapsModule;
+    } catch {
+      expoMaps = null;
+    }
+  }
+  return expoMaps;
 }
 
 function nativeMapViewAvailable(): boolean {
-  if (!expoMaps) return false;
-  if (Platform.OS === 'ios') return Boolean(expoMaps.AppleMaps?.View);
-  if (Platform.OS === 'android') return Boolean(expoMaps.GoogleMaps?.View);
+  const maps = getExpoMaps();
+  if (!maps) return false;
+  if (Platform.OS === 'ios') return Boolean(maps.AppleMaps?.View);
+  if (Platform.OS === 'android') return Boolean(maps.GoogleMaps?.View);
   return false;
 }
 
@@ -235,9 +249,11 @@ function WhereMapInner({
   const fallbackPin =
     !followingLocated && followFallback ? followFallback.coordinates : undefined;
 
-  if (Platform.OS === 'ios' && expoMaps?.AppleMaps?.View) {
-    const AppleMapsView = expoMaps.AppleMaps.View;
-    const colorScheme = expoMaps.AppleMaps.MapColorScheme?.AUTOMATIC;
+  const maps = getExpoMaps();
+
+  if (Platform.OS === 'ios' && maps?.AppleMaps?.View) {
+    const AppleMapsView = maps.AppleMaps.View;
+    const colorScheme = maps.AppleMaps.MapColorScheme?.AUTOMATIC;
     // Icons load async on the first frame; until BOTH are ready render no PNG pins
     // (the map still shows) so a marker never falls back to a default box even
     // briefly. The fallback red pin uses an SF Symbol (no PNG), so it is added
@@ -318,9 +334,9 @@ function WhereMapInner({
     );
   }
 
-  if (Platform.OS === 'android' && expoMaps?.GoogleMaps?.View) {
-    const GoogleMapsView = expoMaps.GoogleMaps.View;
-    const colorScheme = expoMaps.GoogleMaps.MapColorScheme?.FOLLOW_SYSTEM;
+  if (Platform.OS === 'android' && maps?.GoogleMaps?.View) {
+    const GoogleMapsView = maps.GoogleMaps.View;
+    const colorScheme = maps.GoogleMaps.MapColorScheme?.FOLLOW_SYSTEM;
     return (
       <GoogleMapsView
         ref={googleMapRef}

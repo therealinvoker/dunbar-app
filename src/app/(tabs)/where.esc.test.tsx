@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { Platform, TextInput } from 'react-native';
+import { InteractionManager, Platform, TextInput } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
@@ -224,6 +224,16 @@ describe('Where ▸ Escape stays on Where', () => {
     installDocument();
     mockMeetups = [makeMeetup()];
     mockRouterPush.mockClear();
+    // The Where map mounts one frame late now (after interactions) — see
+    // `DeferredWhereMap`. Flush that deferral synchronously so the screen settles
+    // fully within each test's act() scope (no post-teardown deferred render).
+    jest
+      .spyOn(InteractionManager, 'runAfterInteractions')
+      .mockImplementation((task) => {
+        if (typeof task === 'function') task();
+        else if (task && typeof task.gen === 'function') void task.gen();
+        return { then: () => Promise.resolve(), done: () => {}, cancel: () => {} } as never;
+      });
   });
 
   afterEach(() => {

@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  InteractionManager,
   Keyboard,
   Platform,
   Pressable,
@@ -29,7 +30,8 @@ import { Avatar } from '@/components/Avatar';
 import { CalendarReauthBanner } from '@/components/CalendarReauthBanner';
 import { Card } from '@/components/Card';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
-import { isWhereMapAvailable, WhereMap, whereMapWrapStyle } from '@/components/WhereMap/WhereMap';
+import { DeferredWhereMap } from '@/components/WhereMap/DeferredWhereMap';
+import { isWhereMapAvailable, whereMapWrapStyle } from '@/components/WhereMap/WhereMap';
 import { WhereSliderHint } from '@/components/WhereSliderHint';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import {
@@ -210,7 +212,23 @@ export default function Where() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
-  const mapAvailable = isWhereMapAvailable();
+  // Whether the native map view exists. Determining this used to be synchronous
+  // (`isWhereMapAvailable()`), but that call lazily `require`s `expo-maps` — a
+  // ~400ms one-time native-module registration that, paid on this screen's first
+  // render, dominated the Where tab's ~450ms first mount. We instead ASSUME the
+  // map is available (it effectively always is on a native build) so the layout
+  // that expects a map paints correctly from the first frame, then CONFIRM the
+  // real value after interactions settle — moving the `expo-maps` require off the
+  // mount/interaction path. On the rare build where the module is genuinely
+  // absent (build-14 OTA safety), this resolves to `false` a beat later, a
+  // one-time correction on an already-map-less screen.
+  const [mapAvailable, setMapAvailable] = useState(true);
+  useEffect(() => {
+    const handle = InteractionManager.runAfterInteractions(() => {
+      setMapAvailable(isWhereMapAvailable());
+    });
+    return () => handle.cancel();
+  }, []);
 
   const allMeetups = useCalendarMeetups();
   const total = allMeetups.length;
@@ -1212,7 +1230,7 @@ export default function Where() {
       {locationResults ? (
         <View style={styles.main}>
           {showSearchMap ? (
-            <WhereMap
+            <DeferredWhereMap
               style={whereMapWrapStyle(c)}
               markers={searchDisplayMarkers}
               initialCamera={searchCamera}
@@ -1310,7 +1328,7 @@ export default function Where() {
       ) : filteredEmpty ? (
         showSearchMap ? (
           <View style={styles.main}>
-            <WhereMap
+            <DeferredWhereMap
               style={whereMapWrapStyle(c)}
               markers={searchDisplayMarkers}
               initialCamera={searchCamera}
@@ -1362,7 +1380,7 @@ export default function Where() {
           // the results panel, or the definitive "No places found" state.
           <View style={styles.main}>
             {showBaseMap ? (
-              <WhereMap
+              <DeferredWhereMap
                 style={whereMapWrapStyle(c)}
                 markers={baseMarkers}
                 initialCamera={initialCamera}
@@ -1381,7 +1399,7 @@ export default function Where() {
         <>
           <View style={styles.main}>
             {showMap ? (
-              <WhereMap
+              <DeferredWhereMap
                 style={whereMapWrapStyle(c)}
                 markers={focusedMapMarkers}
                 initialCamera={initialCamera}

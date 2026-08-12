@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { StyleSheet } from 'react-native';
+import { InteractionManager, StyleSheet } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -272,6 +272,20 @@ const makeMeetup = (over: Partial<Meetup> = {}): Meetup => ({
   descriptions: [],
   people: [{ id: 'p1', name: 'Alice Example', initials: 'AE' }],
   ...over,
+});
+
+// The Where map now mounts one frame late (after interactions settle) so
+// `expo-maps`' first-init stays off the tab's mount path — see `DeferredWhereMap`.
+// Run that deferral SYNCHRONOUSLY here so the stubbed map (which emits the
+// viewport these rail tests drive off of) is mounted by the time each test acts.
+beforeEach(() => {
+  jest
+    .spyOn(InteractionManager, 'runAfterInteractions')
+    .mockImplementation((task) => {
+      if (typeof task === 'function') task();
+      else if (task && typeof task.gen === 'function') void task.gen();
+      return { then: () => Promise.resolve(), done: () => {}, cancel: () => {} } as never;
+    });
 });
 
 describe('Where ▸ LinkedIn "Find friends in this area" CTA', () => {

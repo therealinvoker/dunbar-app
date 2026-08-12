@@ -1,6 +1,6 @@
 /// <reference types="jest" />
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform, StyleSheet, TextInput } from 'react-native';
+import { InteractionManager, Platform, StyleSheet, TextInput } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
@@ -215,6 +215,19 @@ const okCoord = (location: string, coord: { lat: number; lng: number }) => ({
 // mobile platform (`Platform.OS === 'ios'`) defaults the card COLLAPSED.
 beforeEach(async () => {
   await AsyncStorage.clear();
+  // The Where map is now mounted one frame late, after interactions settle, to
+  // keep `expo-maps`' ~400ms first-init off the tab's mount path (see
+  // `DeferredWhereMap`). Run that deferral SYNCHRONOUSLY in tests so assertions on
+  // the map (its props / presence) see it as it is once the tab has settled —
+  // which is the state every test here is exercising — without each test having to
+  // pump the interaction queue. Returns a handle whose `.cancel()` is a no-op.
+  jest
+    .spyOn(InteractionManager, 'runAfterInteractions')
+    .mockImplementation((task) => {
+      if (typeof task === 'function') task();
+      else if (task && typeof task.gen === 'function') void task.gen();
+      return { then: () => Promise.resolve(), done: () => {}, cancel: () => {} } as never;
+    });
 });
 
 // Seed the remembered card state for the NEXT mount, as a prior session would have
