@@ -323,4 +323,71 @@ describe('listPeople — incremental circle-move fold', () => {
     expect(after.fullReloads).toBe(before.fullReloads + 1);
     expect(after.incrementalFolds).toBe(before.incrementalFolds);
   });
+
+  // The residual leak: a circle write bumps the store TWICE — once synchronously
+  // (absorbed by the fold) and again ~1–2s later when iOS delivers the SQLite
+  // change-event ECHO of the same write. That second bump re-runs `computePeople`
+  // with the pending patch already cleared and `total_changes()` unmoved, so it
+  // used to full-scan an unchanged table (~600ms). It must reuse the snapshot.
+  it('should reuse the snapshot (not full-scan) on a spurious version bump after a fold', async () => {
+    await listPeople(); // baseline snapshot
+    await setCircle('p3', 'friends'); // records + bumps
+    await findPerson('p3'); // folds the move in, clears pending
+    const before = __getPeopleReloadStats();
+
+    // The deferred change-event echo re-emits: a version bump with NO db write.
+    bumpVersion();
+    const moved = await findPerson('p3');
+    const after = __getPeopleReloadStats();
+
+    expect(moved?.circle).toBe('friends'); // snapshot still correct
+    expect(after.fullReloads).toBe(before.fullReloads); // no ~600ms re-scan
+    expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
+  });
+
+  it('should reuse the snapshot when only a people-irrelevant table changed after a fold', async () => {
+    await listPeople();
+    await setCircle('p3', 'friends');
+    await findPerson('p3'); // fold, clears pending
+    const before = __getPeopleReloadStats();
+
+    // A background poll writes a people-irrelevant table, then the store bumps.
+    mockDrizzle!
+      .insert(schema.placeCoords)
+      .values({ location: 'Cafe', lat: 1, lng: 2, status: 'ok', geocodedAt: NOW })
+      .run();
+    __notePeopleTableChangeForTest('place_coords');
+    bumpVersion();
+
+    const moved = await findPerson('p3');
+    const after = __getPeopleReloadStats();
+
+    expect(moved?.circle).toBe('friends');
+    expect(after.fullReloads).toBe(before.fullReloads); // reused, not re-scanned
+    expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
+  });
+
+  it('should still full-scan a genuine people edit that lands after a fold (no recorded move)', async () => {
+    await listPeople();
+    await setCircle('p3', 'friends');
+    await findPerson('p3'); // fold, clears pending
+    const before = __getPeopleReloadStats();
+
+    // An unrecorded people-row edit (affects the list) plus its observed event.
+    mockDrizzle!
+      .update(schema.people)
+      .set({ name: 'Carl E. Sagan' })
+      .where(eq(schema.people.id, 'p3'))
+      .run();
+    __notePeopleTableChangeForTest('people');
+    bumpVersion();
+
+    const moved = await findPerson('p3');
+    const after = __getPeopleReloadStats();
+
+    expect(moved?.name).toBe('Carl E. Sagan'); // recomputed
+    expect(moved?.circle).toBe('friends');
+    expect(after.fullReloads).toBe(before.fullReloads + 1);
+    expect(after.incrementalFolds).toBe(before.incrementalFolds);
+  });
 });

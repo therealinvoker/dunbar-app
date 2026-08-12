@@ -762,22 +762,31 @@ function reloadOnePerson(id: string, now: number): Person | null {
  * The moved rows themselves are re-read per-person (their circle-derived fields
  * recomputed); everyone else keeps their existing object reference, so the
  * per-card memo skips them.
+ *
+ * With NO circle move pending this ALSO serves the snapshot unchanged whenever
+ * the same proof holds (no people-input write since the snapshot). That covers
+ * the SPURIOUS re-compute that otherwise dominated the residual jank: every
+ * circle write bumps the store TWICE — once via `setCircle`'s synchronous
+ * `bumpVersion()` (absorbed by the fold above) and again ~1–2s later when iOS
+ * delivers the SQLite change-event ECHO of that same write, whose `emitSoon()`
+ * re-runs `computePeople`. The echo is a notification, not a new row change, so
+ * `total_changes()` has not moved and the snapshot is still exact — reuse it in
+ * O(1) instead of a full ~600ms re-scan of an unchanged table.
  */
 function tryFoldCirclePatches(): Person[] | null {
   if (!db) return null;
   const snap = peopleSnapshot;
   if (!snap || snap.totalChanges == null) return null;
   const recorded = pendingCirclePatchRowCount;
-  if (recorded === 0) return null;
   const total = readTotalRowChanges();
   if (total == null) return null;
   const delta = total - snap.totalChanges;
   // Fewer changes than we recorded should be impossible; treat as unsafe.
   if (delta < recorded) return null;
   if (delta !== recorded) {
-    // Unrelated writes also landed since the snapshot. Fold only if we can PROVE
-    // (via the observed per-table change stream) that they all missed the people
-    // inputs — otherwise fall back to a correct full scan.
+    // Writes landed since the snapshot beyond our recorded circle moves. Fold /
+    // reuse only if we can PROVE (via the observed per-table change stream) that
+    // every one of them missed the people inputs — else fall back to a full scan.
     const seenAll = changeSeqAll - snap.changeSeqAll;
     const seenInput = changeSeqInput - snap.changeSeqInput;
     const seenUnknown = changeSeqUnknown - snap.changeSeqUnknown;
@@ -789,6 +798,10 @@ function tryFoldCirclePatches(): Person[] | null {
     // (3) The only input-table writes were our recorded circle moves.
     if (seenInput !== recorded) return null;
   }
+  // Nothing but people-irrelevant churn (and no recorded move) touched the DB
+  // since the snapshot — most often the change-event echo of the user's own
+  // just-folded write re-emitting. The snapshot is authoritative as-is.
+  if (recorded === 0) return snap.value;
   const next = snap.value.slice();
   const indexById = new Map<string, number>();
   for (let i = 0; i < next.length; i++) indexById.set(next[i].id, i);
