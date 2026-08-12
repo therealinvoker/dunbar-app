@@ -229,11 +229,12 @@ function WhereMapInner({
   // expo-maps receives the SharedRef<'image'> it expects. Bundled assets, so these
   // resolve almost immediately (null only on the very first frame).
   const basePinIcon = useImage(require('@/assets/images/mapPins/pin-base.png'));
+  // The focused (red) PNG is used for BOTH a focused event's OWN located pin and,
+  // when the focused event has no coordinate of its own, its stand-in pin at the
+  // last-known / fallback location — so a pinless focused event still reads as the
+  // active red event (see the fallback annotation below). The old distinct
+  // `pin-fallback` art is no longer used.
   const focusedPinIcon = useImage(require('@/assets/images/mapPins/pin-focused.png'));
-  // Red PNG for the fallback (last-known) pin. Uses the SAME stock `icon` path as
-  // the base/focused pins — NOT `systemImage`, which needs the patched native
-  // annotation renderer and renders blank on the installed (OTA'd) binary.
-  const fallbackPinIcon = useImage(require('@/assets/images/mapPins/pin-fallback.png'));
 
   useEffect(() => {
     // Recenter-only: pick the new CENTER (the focused located pin, else a nearby
@@ -331,10 +332,10 @@ function WhereMapInner({
     const colorScheme = isDark
       ? maps.AppleMaps.MapColorScheme?.DARK
       : maps.AppleMaps.MapColorScheme?.LIGHT;
-    // Icons load async on the first frame; until BOTH are ready render no PNG pins
-    // (the map still shows) so a marker never falls back to a default box even
-    // briefly. The fallback red pin uses an SF Symbol (no PNG), so it is added
-    // independently of `pinsReady` and always shows in the fallback case.
+    // Icons load async on the first frame; until BOTH the base and focused PNGs are
+    // ready render no base/focused pins (the map still shows) so a marker never
+    // falls back to a default box even briefly. The fallback red pin only needs the
+    // focused PNG, so it is gated on that alone below and shows as soon as it loads.
     const pinsReady = Boolean(basePinIcon) && Boolean(focusedPinIcon);
     const appleAnnotations = [
       ...(pinsReady
@@ -364,18 +365,23 @@ function WhereMapInner({
             })),
           ]
         : []),
-      // Red last-known pin, rendered with a real red PNG via the STOCK `icon` path
-      // (the same one the visible base/focused pins use). The previous
-      // `systemImage`+`tintColor` approach only renders on binaries built with the
-      // expo-maps patch, so over OTA it drew a blank annotation — the pin looked
-      // "missing". Appended LAST (and `focused: true`) so it draws on top.
-      ...(fallbackPin && fallbackPinIcon
+      // Focused event with NO coordinate of its own → render its stand-in at the
+      // last-known / fallback location using the SAME red `pin-focused` art as a
+      // located focused pin, so a pinless focused event still clearly reads as the
+      // active red event. North-lifted (like the located focused pin) so it isn't
+      // buried in a cluster. Tap is a safe no-op (LAST_KNOWN_MARKER_ID maps to no
+      // meet-up) and the camera recenters on the TRUE fallback coord via
+      // `followFallback`, not this lifted one. Appended LAST + `focused: true`.
+      ...(fallbackPin && focusedPinIcon
         ? [
             {
               id: LAST_KNOWN_MARKER_ID,
               title: LAST_KNOWN_MARKER_TITLE,
-              coordinates: fallbackPin,
-              icon: fallbackPinIcon,
+              coordinates: {
+                latitude: fallbackPin.latitude + focusedPinNorthOffset(zoomLevel, fallbackPin.latitude),
+                longitude: fallbackPin.longitude,
+              },
+              icon: focusedPinIcon,
               focused: true,
             },
           ]

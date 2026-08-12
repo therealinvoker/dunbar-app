@@ -800,6 +800,43 @@ function WhereScreen() {
     [followLat, followLng, followLocation],
   );
 
+  // "Last location" for a focused meet-up that has NO geocoded pin of its own
+  // (virtual / placeholder / not-yet-geocoded): remember the most recent located
+  // pin we DID follow, so a pinless event is placed there rather than leaving the
+  // map pin-less. Uses React's "store info from previous renders" pattern (a guarded
+  // set during render keyed on the follow target's identity) — NOT an effect — so
+  // there's no extra commit/paint and no setState-in-effect cascade. `followMarker`
+  // is memoized on its primitive coord, so its identity only changes when the pin
+  // actually changes. `undefined` until the first located pin is focused.
+  const [lastLocatedCoord, setLastLocatedCoord] = useState<
+    { latitude: number; longitude: number } | undefined
+  >(followMarker ? { latitude: followMarker.lat, longitude: followMarker.lng } : undefined);
+  const [seenFollowMarker, setSeenFollowMarker] = useState<PlaceMarker | undefined>(followMarker);
+  if (followMarker !== seenFollowMarker) {
+    setSeenFollowMarker(followMarker);
+    if (followMarker) {
+      setLastLocatedCoord({ latitude: followMarker.lat, longitude: followMarker.lng });
+    }
+  }
+
+  // When the focused event has no pin of its own, drop a RED focused pin at the
+  // last-known location (WhereMap renders `followFallback` with the pin-focused art,
+  // north-lifted, and recenters the camera on this TRUE coordinate). Seed with the
+  // initial resting camera when nothing located has been focused yet, so the very
+  // first focused-but-pinless event still gets a pin. `undefined` whenever the
+  // focused event HAS its own usable pin (then `followMarker` drives everything) so
+  // only one red pin is ever present, and it follows focus changes.
+  const followFallback = useMemo<
+    { coordinates: { latitude: number; longitude: number }; zoom: number } | undefined
+  >(() => {
+    if (!focused || focusedUsable) return undefined;
+    const coordinates = lastLocatedCoord ?? {
+      latitude: initialCamera.coordinates.latitude,
+      longitude: initialCamera.coordinates.longitude,
+    };
+    return { coordinates, zoom: initialCamera.zoom };
+  }, [focused, focusedUsable, lastLocatedCoord, initialCamera]);
+
   // The place the "Friends here" rail gathers around: a live place-search takes
   // precedence over the scrubbed meet-up's place. Desktop-only surface.
   const focusedLocationName = searchMarker?.location ?? focused?.location;
@@ -1488,6 +1525,7 @@ function WhereScreen() {
                 initialCamera={initialCamera}
                 onMarkerClick={onMarkerClick}
                 followMarker={followMarker}
+                followFallback={followFallback}
                 followZoom={SELECTED_PLACE_ZOOM}
                 onViewportChange={desktop ? handleViewportChange : undefined}
                 onUserPanZoom={collapseCardOnMapMove}

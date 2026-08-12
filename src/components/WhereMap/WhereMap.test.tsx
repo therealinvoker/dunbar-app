@@ -23,9 +23,11 @@ const readPinSvg = (name: string): string => readFileSync(join(MAP_PINS_DIR, nam
 
 // Bundled pin PNGs resolve async via expo-image's `useImage`; return a truthy ref
 // so `pinsReady` is true and the base + fallback icon annotations render (mirrors a
-// settled frame).
+// settled frame). Tag the ref with its source module (distinct per PNG under
+// jest-expo's asset transform) so tests can tell the red `pin-focused` art apart
+// from the white `pin-base` art.
 jest.mock('expo-image', () => ({
-  useImage: () => ({ __mockImage: true }),
+  useImage: (src: unknown) => ({ __mockImage: true, src }),
 }));
 
 // Capture the props expo-maps' native view receives so we can assert on the
@@ -118,13 +120,32 @@ describe('WhereMap fallback (last-known) pin', () => {
     mockAppleView.props = null;
   });
 
-  it('should render a red icon pin at the fallback location when there is no located marker to follow', () => {
+  it('renders the RED focused (pin-focused) art — not the base pin — at the fallback location', () => {
+    // A focused event with no coordinate of its own is placed at the last-known
+    // location; it must read as the ACTIVE red event, i.e. use the SAME art as a
+    // located focused pin (pin-focused), distinct from the white base pins.
     render({ followMarker: undefined, followFallback: FALLBACK });
 
     const fallback = annotations().find((a) => a.id === LAST_KNOWN_MARKER_ID);
+    const basePin = annotations().find((a) => a.id === 'Portland, OR');
 
     expect(fallback).toBeDefined();
-    expect(fallback?.coordinates).toEqual(FALLBACK.coordinates);
+    expect(fallback?.focused).toBe(true);
+    expect(fallback?.icon).toBeDefined();
+    // Same red art as focused pins, and NOT the white base-pin art.
+    expect(fallback?.icon).not.toEqual(basePin?.icon);
+  });
+
+  it('lifts the fallback focused pin north of its true coordinate (longitude untouched)', () => {
+    render({ followMarker: undefined, followFallback: FALLBACK });
+
+    const fallback = annotations().find((a) => a.id === LAST_KNOWN_MARKER_ID);
+    // baseProps.initialCamera.zoom = 12 seeds the lift.
+    const lift = focusedPinNorthOffset(12, FALLBACK.coordinates.latitude);
+
+    expect(lift).toBeGreaterThan(0);
+    expect(fallback?.coordinates?.latitude).toBeCloseTo(FALLBACK.coordinates.latitude + lift, 6);
+    expect(fallback?.coordinates?.longitude).toBe(FALLBACK.coordinates.longitude);
   });
 
   it('should draw the fallback pin via the stock icon path (no systemImage/tint)', () => {
@@ -320,11 +341,18 @@ describe('WhereMap raises the focused pin (north-nudged coordinate)', () => {
     expect(seattle?.coordinates?.latitude).toBe(47.61);
   });
 
-  it('does NOT lift the fallback (last-known) pin — it stays at its true coordinate', () => {
+  it('lifts the fallback focused pin but recenters the camera on its TRUE coordinate', () => {
+    mockSetCameraPosition.mockClear();
     render({ followMarker: undefined, followFallback: FALLBACK });
 
     const fallback = annotations().find((a) => a.id === LAST_KNOWN_MARKER_ID);
-    expect(fallback?.coordinates).toEqual(FALLBACK.coordinates);
+    const lift = focusedPinNorthOffset(12, FALLBACK.coordinates.latitude);
+
+    // Rendered pin is lifted north …
+    expect(fallback?.coordinates?.latitude).toBeCloseTo(FALLBACK.coordinates.latitude + lift, 6);
+    // … but the camera centers on the unlifted fallback coordinate.
+    const call = mockSetCameraPosition.mock.calls.at(-1)?.[0];
+    expect(call?.coordinates).toEqual(FALLBACK.coordinates);
   });
 });
 
@@ -434,11 +462,4 @@ describe('WhereMap non-active pin styling', () => {
     expect(svg).not.toContain(`fill="#FFFFFF" stroke`);
   });
 
-  it('should provide a red teardrop asset for the fallback (last-known) pin', () => {
-    const svg = readPinSvg('pin-fallback.svg');
-
-    const redBody = /<path[^>]*\bfill="#C0392B"/i.test(svg);
-
-    expect(redBody).toBe(true);
-  });
 });

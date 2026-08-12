@@ -1045,10 +1045,11 @@ describe('Where ▸ keep a live map behind the card / never move to unusable coo
     jest.useRealTimers();
   });
 
-  it('should keep a populated map and NOT move the camera when the matched meet-up has no usable coordinate', () => {
-    // A located Portland meet-up (so base pins exist) plus a virtual Zoom call whose
-    // only attendee is "Vera Virtual" — searching her name filters to the coord-less
-    // meeting (filterMeetups matches on person/location/date, not the URL title).
+  it('should place a focused event with no usable coordinate at the last-known location', () => {
+    // A located Portland meet-up (so base pins exist + it's focused first, seeding
+    // the last-known coord) plus a virtual Zoom call whose only attendee is "Vera
+    // Virtual" — searching her name filters to the coord-less meeting (filterMeetups
+    // matches on person/location/date, not the URL title).
     mockMeetups = [makeMeetup({ location: 'Portland, OR', titles: ['Coffee'] }), makeVirtualMeetup()];
     mockPlaceCoords = [okCoord('Portland, OR', PORTLAND)];
 
@@ -1061,10 +1062,15 @@ describe('Where ▸ keep a live map behind the card / never move to unusable coo
 
     const props = mockWhereMap.props;
 
-    // The virtual focus has no usable coord → the camera is given nothing to move to.
+    // The virtual focus has no pin of its own → no located marker to follow …
     expect(props?.followMarker).toBeUndefined();
-    expect(props?.followFallback).toBeUndefined();
-    // …but the card still sits over a live, populated base map (the Portland pin).
+    // … but we now drop a red focused pin at the LAST-KNOWN location (the Portland
+    // pin we were focused on before the filter), instead of leaving the map pin-less.
+    expect(props?.followFallback?.coordinates).toEqual({
+      latitude: PORTLAND.lat,
+      longitude: PORTLAND.lng,
+    });
+    // …and the card still sits over a live, populated base map (the Portland pin).
     expect((props?.markers ?? []).length).toBeGreaterThan(0);
     expect(props?.initialCamera?.coordinates).toEqual({
       latitude: PORTLAND.lat,
