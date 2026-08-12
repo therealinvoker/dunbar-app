@@ -28,7 +28,7 @@ import { mapWithConcurrency } from '@/lib/async-pool';
 // TEMPORARY (Circles undo diagnostic): data-layer capture of EVERY circle
 // mutation into the shared HUD buffer, regardless of which UI path triggered it.
 // No-op when `UNDO_DEBUG` is off. Remove with the rest of the diagnostic.
-import { noteRepoWrite } from '@/lib/undo-debug';
+import { UNDO_DEBUG, noteRepoWrite, notePerf } from '@/lib/undo-debug';
 import {
   type BirthdayBackfillTarget,
   selectBirthdayBackfillUpdates,
@@ -672,6 +672,10 @@ function tryFoldCirclePatches(): Person[] | null {
 
 /** Fold or full-scan, then refresh the snapshot/cache and clear pending patches. */
 function computePeople(version: number): Person[] {
+  // Diagnostic-only: time the synchronous people rebuild (fold or full scan) —
+  // the suspected cold-start / Circles-mount JS-thread hog. Gated + no-op when
+  // the flag is off. See `PERF computePeople` in the laptop log.
+  const perfT0 = UNDO_DEBUG ? Date.now() : 0;
   const folded = tryFoldCirclePatches();
   const now = Date.now();
   const value = folded ?? queryPeople(now);
@@ -689,6 +693,9 @@ function computePeople(version: number): Person[] {
   };
   pendingCirclePatchIds.clear();
   pendingCirclePatchRowCount = 0;
+  if (UNDO_DEBUG) {
+    notePerf(`computePeople ${Date.now() - perfT0}ms n=${value.length} ${folded ? 'fold' : 'fullscan'}`);
+  }
   return value;
 }
 

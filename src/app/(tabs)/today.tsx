@@ -39,6 +39,9 @@ import {
 import { desktopRailInset } from '@/lib/desktop-shell';
 import { isReachedOutToday } from '@/lib/format';
 import { rhythmIntervalDays, selectFeedEligibleIds, selectReconnectFeed } from '@/lib/rhythm';
+// TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
+// the span since the last tab press. No-op when `UNDO_DEBUG` is off.
+import { noteScreenMount } from '@/lib/undo-debug';
 
 /** Horizontal travel / velocity thresholds for committing a page flip. */
 const FLING_VELOCITY = 600;
@@ -239,6 +242,11 @@ export default function Today() {
   // the explanation, so open in normal (circle) mode and skip the intro sheet
   // (it still records the intro as seen for the other surfaces).
   const { startAssistant, dialog: assistantDialog } = useAssistant();
+
+  // First-commit stamp for the tab-press → screen-mount span (diagnostic only).
+  useEffect(() => {
+    noteScreenMount('today');
+  }, []);
 
   // Live lookup by id so a card always renders current data — e.g. a circle
   // reassignment shows immediately — even though the deck's membership and order

@@ -24,6 +24,9 @@ import {
 } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
+// TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
+// the span since the last tab press. No-op when `UNDO_DEBUG` is off.
+import { noteScreenMount } from '@/lib/undo-debug';
 
 /** Small clearance above the in-flow tab bar for the anchored selection bar / snackbar. */
 const BOTTOM_CLEARANCE = Spacing.md;
@@ -58,6 +61,11 @@ export default function Insights() {
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const total = insights.split.reduce((s, x) => s + x.count, 0) || 1;
+
+  // First-commit stamp for the tab-press → screen-mount span (diagnostic only).
+  useEffect(() => {
+    noteScreenMount('insights');
+  }, []);
 
   // Long-press → multi-select Merge/Delete + Undo, shared by BOTH Insights
   // contact lists (Birthdays + Top friends) via one `useContactSelection`

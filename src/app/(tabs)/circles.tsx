@@ -152,8 +152,10 @@ import {
   UNDO_DEBUG,
   noteCommit,
   noteEvent,
+  notePerf,
   noteRevealTouch,
   noteRowMount,
+  noteScreenMount,
   noteStripTouch,
   noteTap,
 } from '@/lib/undo-debug';
@@ -395,6 +397,14 @@ export default function Circles() {
   const { focus } = useLocalSearchParams<{ focus?: string }>();
   const displayName = useDisplayName();
   const people = usePeople();
+
+  // First-commit stamp for the tab-press → screen-mount span (diagnostic only).
+  // Circles is the cold-start default tab, so its `+<delta>ms` is usually `+-1ms`
+  // (no preceding press) — the number to watch is `PERF computePeople` /
+  // `PERF bucketing` below, which own the JS thread while this screen mounts.
+  useEffect(() => {
+    noteScreenMount('circles');
+  }, []);
   // The person the user designated as THEMSELVES — the single occupant of the
   // fixed, leading "You" column on the desktop-web board. Resolved from the SAME
   // people list the columns are built from (so its card/photo match), or null
@@ -691,6 +701,11 @@ export default function Circles() {
   // placeholder in `from` at the swipe's original index so the row swaps
   // in place (no jump-to-top remount that leaves a mid-drag card hanging).
   const { byCircle, counts } = useMemo(() => {
+    // Diagnostic-only: time this synchronous board-bucketing pass to size its
+    // JS-thread cost during cold start / a Circles switch. Gated + no-op when the
+    // flag is off (no Date.now(), no logging). See `PERF bucketing` in the log.
+    // eslint-disable-next-line react-hooks/purity -- diagnostic-only wall-clock read; gated OFF in production and never feeds render output
+    const bucketT0 = UNDO_DEBUG ? Date.now() : 0;
     // Bucket by circle key from the live registry order. People whose stored
     // circle isn't in the registry fall into the terminal (unsorted) group.
     // Built over EVERY registry key (including the intake "New" circle) so its
@@ -755,8 +770,33 @@ export default function Circles() {
       }
       map[k] = list;
     }
+    // eslint-disable-next-line react-hooks/purity -- diagnostic-only wall-clock read; gated OFF in production and never feeds render output
+    if (UNDO_DEBUG) notePerf(`bucketing ${Date.now() - bucketT0}ms n=${visiblePeople.length}`);
     return { byCircle: map, counts };
   }, [visiblePeople, displayName, pendingMoves, allKeys, circleSort, sortIsDefault]);
+
+  // DEBUG: prove the optimistic Undo re-render actually LANDS — i.e. the just-
+  // reverted contact is re-bucketed back into its ORIGIN circle's list data
+  // (`byCircle[from]`), which is exactly what feeds that page's FlatList. Fires
+  // ONCE, on the first render where the reverted person appears in its origin
+  // circle — BEFORE the deferred revert write + reload land — so the next device
+  // run reads `undo optimistic <id>` → `REVEAL cont@<from> <id>` with no wait. If
+  // this line fires on device yet the card still isn't visible, the freeze is
+  // below React (native list/Fabric/reanimated), not in the board's re-render.
+  // Pruned once the optimistic override clears so a later undo logs again.
+  const revealLoggedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!CIRCLES_UNDO_DEBUG) return;
+    const logged = revealLoggedRef.current;
+    for (const [id, ov] of revertedCircles) {
+      if (logged.has(id)) continue;
+      if ((byCircle[ov.from] ?? []).some((p) => p.id === id)) {
+        undoDebugLog(`REVEAL cont@${ov.from} ${id.slice(0, 4)}`);
+        logged.add(id);
+      }
+    }
+    for (const id of [...logged]) if (!revertedCircles.has(id)) logged.delete(id);
+  }, [byCircle, revertedCircles]);
 
   /**
    * Visible page order, left → right = closest → most distant. The intake

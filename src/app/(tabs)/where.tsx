@@ -96,6 +96,9 @@ import {
   WHERE_SLIDER_HINT_FLAG_KEY,
 } from '@/lib/where-slider-hint';
 import { IN_THIS_AREA_LABEL } from '@/lib/viewport-cities';
+// TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
+// the span since the last tab press. No-op when `UNDO_DEBUG` is off.
+import { noteScreenMount } from '@/lib/undo-debug';
 
 /** Zoom used when the camera follows the focused meet-up's place. */
 const SELECTED_PLACE_ZOOM = 15;
@@ -211,6 +214,11 @@ export default function Where() {
 
   const allMeetups = useCalendarMeetups();
   const total = allMeetups.length;
+
+  // First-commit stamp for the tab-press → screen-mount span (diagnostic only).
+  useEffect(() => {
+    noteScreenMount('where');
+  }, []);
 
   // Freshness trigger: whenever Where regains focus, kick a throttled pull of the
   // connected Google accounts so newly created events and second-account events

@@ -79,6 +79,9 @@ import { isBirthdayEnabled } from '@/lib/birthdays';
 import { clearPairedDesktop } from '@/lib/paired-desktop';
 import { syncDailyNudge } from '@/lib/notifications';
 import { isRhythmNudgeOn, pausedValueForRhythmNudge, RHYTHM_NUDGE_SETTING } from '@/lib/rhythm-nudge';
+// TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
+// the span since the last tab press. No-op when `UNDO_DEBUG` is off.
+import { noteScreenMount } from '@/lib/undo-debug';
 
 const THEME_OPTIONS: { key: ThemePref; label: string }[] = [
   { key: 'system', label: 'System' },
@@ -485,6 +488,11 @@ export default function Settings() {
   const scrollRef = useRef<ScrollView>(null);
   const anchorOffsets = useRef<Record<string, number>>({});
   const [activeAnchor, setActiveAnchor] = useState<string | null>(null);
+
+  // First-commit stamp for the tab-press → screen-mount span (diagnostic only).
+  useEffect(() => {
+    noteScreenMount('settings');
+  }, []);
 
   const measureAnchor = useCallback((id: string, y: number) => {
     anchorOffsets.current[id] = y;

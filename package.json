@@ -85,20 +85,45 @@
     "debug:logserver": "node scripts/debug-log-server.mjs",
     "publish:ota:dry": "node ./scripts/publish-ota.mjs --dry-run",
     "test": "jest",
+    "probe:compiler": "node scripts/compiler-probe.mjs",
     "test:scripts": "node --test \"scripts/**/*.test.mjs\"",
     "posttest": "npm run test:scripts",
     "preinstall": "npx --yes only-allow npm",
     "postinstall": "patch-package"
   },
   "jest": {
-    "preset": "jest-expo",
-    "moduleNameMapper": {
-      "^@/assets/(.*)$": "<rootDir>/assets/$1",
-      "^@/(.*)$": "<rootDir>/src/$1"
-    },
-    "testPathIgnorePatterns": [
-      "/node_modules/",
-      "/\\.claude/"
+    "projects": [
+      {
+        "displayName": "default",
+        "preset": "jest-expo",
+        "moduleNameMapper": {
+          "^@/assets/(.*)$": "<rootDir>/assets/$1",
+          "^@/(.*)$": "<rootDir>/src/$1"
+        },
+        "testPathIgnorePatterns": [
+          "/node_modules/",
+          "/\\.claude/",
+          "\\.compiler\\.test\\.[jt]sx?$"
+        ]
+      },
+      {
+        "displayName": "react-compiler",
+        "preset": "jest-expo",
+        "moduleNameMapper": {
+          "^@/assets/(.*)$": "<rootDir>/assets/$1",
+          "^@/(.*)$": "<rootDir>/src/$1"
+        },
+        "transform": {
+          "\\.[jt]sx?$": "<rootDir>/scripts/jest/react-compiler-transform.js"
+        },
+        "testMatch": [
+          "<rootDir>/src/**/*.compiler.test.[jt]sx"
+        ],
+        "testPathIgnorePatterns": [
+          "/node_modules/",
+          "/\\.claude/"
+        ]
+      }
     ]
   },
   "packageManager": "npm@10.9.4",

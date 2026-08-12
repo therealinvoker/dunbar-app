@@ -31,6 +31,9 @@ import {
   whenChangeEventsSettle,
 } from '@/data/store';
 import { recordProbeDecision } from '@/lib/user-data-version-record';
+// TEMPORARY (cold-start diagnostic): CONFIRM on-device that the reachability
+// probe is async and not holding the JS thread. No-op when `UNDO_DEBUG` is off.
+import { noteProbe } from '@/lib/undo-debug';
 import { beginSyncStatus, endSyncStatus } from '@/hooks/use-sync-status';
 import { showInfoPill } from '@/hooks/use-success-toast';
 
@@ -649,6 +652,8 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
     // REACHABILITY PRE-CHECK. Cheap ~3s probe before committing to the full ~38s walk. The coords the
     // probe resolves (primary host, a candidate, or an mDNS-found address after an IP change) are handed
     // straight to the full sync so it doesn't re-pay discovery. Never throws — null = absent.
+    noteProbe('start');
+    const probeStartedAt = Date.now();
     const reachable = await probe(
       {
         host: paired.lastKnownHost ?? '',
@@ -659,6 +664,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       },
       {},
     );
+    noteProbe(`end reachable=${reachable !== null} ${Date.now() - probeStartedAt}ms`);
     if (reachable === null) {
       // Absent after the direct probe AND the mDNS fallback. Arm the backoff, surface the HONEST notice
       // (the "Syncing…" chip was never raised, so nothing implies a silent success), and — crucially —

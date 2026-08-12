@@ -6,6 +6,9 @@ import Svg, { Circle, Line, Polygon, Rect } from 'react-native-svg';
 
 import { type Palette } from '@/constants/theme';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+// TEMPORARY (cold-start / bottom-nav diagnostic): stamp the tab-press instant and
+// log `NAV press <route>` BEFORE emit/navigate. No-op when `UNDO_DEBUG` is off.
+import { noteTabPress } from '@/lib/undo-debug';
 
 const ICONS: Record<string, (active: boolean, c: Palette) => React.ReactNode> = {
   today: (a, c) => <TodayIcon active={a} c={c} />,
@@ -46,6 +49,9 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
           const active = route.key === activeKey;
           const color = active ? c.accent : c.faintest;
           const onPress = () => {
+            // Stamp the press instant + log it BEFORE emit/navigate, so the span
+            // to the destination screen's first commit can be measured.
+            noteTabPress(route.name);
             const event = navigation.emit({
               type: 'tabPress',
               target: route.key,

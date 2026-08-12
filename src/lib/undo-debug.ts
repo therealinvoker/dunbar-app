@@ -195,6 +195,86 @@ export function noteRootTouch(): void {
   emit();
 }
 
+// ── Cold-start / bottom-nav performance probes (TEMPORARY) ───────────────────
+// Purely additive, on-device diagnostics for the bottom-nav / cold-start lag.
+// They REUSE the same `noteEvent` → LAN-forwarder path as the undo diagnostic
+// (nothing new to read on the laptop), and every helper early-returns when
+// `UNDO_DEBUG` is off — no `Date.now()`, no string work, no forwarding — so they
+// are inert in production and add no measurable overhead. Lines are prefixed so
+// the laptop log greps cleanly:
+//   NAV …    tab-press → screen-mount spans (answers "button vs screen")
+//   PERF …   synchronous JS-thread occupancy around a named chunk (in ms)
+//   PROBE …  the paired-sync reachability probe start/end (confirms it's async)
+
+/**
+ * Wall-clock (ms) of the last bottom-tab press, stamped by `noteTabPress`. Each
+ * tab screen reports how long after this it first committed (`noteScreenMount`),
+ * so a slow tap and a slow destination can be told apart. Module-level so the
+ * single TabBar writer and every screen reader share ONE source of truth; 0
+ * until the first press of the session.
+ */
+let lastTabPressAt = 0;
+
+/**
+ * Stamp the tab-press instant and log `NAV press <routeName>` — called BEFORE
+ * `navigation.emit`/`navigate` in the TabBar. If a large gap elapses before this
+ * line even appears in the log, the JS thread was busy when the user tapped
+ * ("button slow to respond"); see `noteScreenMount` for the other half.
+ */
+export function noteTabPress(routeName: string): void {
+  if (!UNDO_DEBUG) return;
+  lastTabPressAt = Date.now();
+  noteEvent(`NAV press ${routeName}`);
+}
+
+/**
+ * Log a tab screen's FIRST commit as `NAV mount <route> +<delta>ms`, where delta
+ * is the time since the last tab press. A fast `NAV press` followed by a late
+ * `NAV mount` means the destination screen was slow to mount. `+-1ms` marks a
+ * mount with no preceding press this session (e.g. the cold-start default tab).
+ */
+export function noteScreenMount(route: string): void {
+  if (!UNDO_DEBUG) return;
+  const delta = lastTabPressAt > 0 ? Date.now() - lastTabPressAt : -1;
+  noteEvent(`NAV mount ${route} +${delta}ms`);
+}
+
+/** Log one `PERF <line>` timing line (caller supplies label + ms + any extras). */
+export function notePerf(line: string): void {
+  if (!UNDO_DEBUG) return;
+  noteEvent(`PERF ${line}`);
+}
+
+/** Log one `PROBE <line>` line for the paired-sync reachability probe. */
+export function noteProbe(line: string): void {
+  if (!UNDO_DEBUG) return;
+  noteEvent(`PROBE ${line}`);
+}
+
+/**
+ * Time an async maintenance job WITHOUT changing its scheduling. Returns the
+ * SAME value/promise `run()` produced, only attaching a passive observer that
+ * logs `PERF maintenance <job> <ms>ms` when it settles — so it never alters the
+ * job's own resolution, rejection, or concurrency. A no-op passthrough (zero
+ * overhead) when the flag is off. Never throws beyond what `run()` itself throws.
+ */
+export function timeMaintenance<T>(job: string, run: () => T | Promise<T>): T | Promise<T> {
+  if (!UNDO_DEBUG) return run();
+  const t0 = Date.now();
+  const out = run();
+  if (out != null && typeof (out as { then?: unknown }).then === 'function') {
+    // Observe settlement on a DERIVED promise (discarded) so the original `out`
+    // still delivers its own result/rejection to the real awaiter untouched.
+    (out as Promise<T>).then(
+      () => notePerf(`maintenance ${job} ${Date.now() - t0}ms`),
+      () => notePerf(`maintenance ${job} ${Date.now() - t0}ms (rejected)`),
+    );
+  } else {
+    notePerf(`maintenance ${job} ${Date.now() - t0}ms`);
+  }
+  return out;
+}
+
 // ── LAN debug forwarder (TEMPORARY) ──────────────────────────────────────────
 // Streams the SAME counters + event lines the HUD used to show to a laptop log
 // server on the local network, so the diagnostic can be read on the Mac instead
