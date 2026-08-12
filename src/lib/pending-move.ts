@@ -2,32 +2,34 @@ import type { CircleKey } from '@/constants/theme';
 import { BUILTIN_CIRCLE_ORDER } from '@/lib/circles';
 
 /**
- * A circle move with an inline Undo strip. The DB already reflects `to`;
- * the strip is confirm UI only (Undo calls `setCircle` back to `from`).
- *
- * `fromIndex` keeps the ghost strip in the source list’s original slot so the
- * row does not jump to the top (which remounts FlatList cells mid-swipe).
+ * A pending circle move surfaced by the bottom Undo snackbar. The DB already
+ * reflects `to`; the snackbar is confirm UI only (Undo calls `setCircle` back to
+ * `from`).
  */
 export type PendingMove = {
   id: string;
   from: CircleKey;
   to: CircleKey;
   name: string;
-  /** Index in the source circle list at commit time. */
+  /**
+   * Index in the source circle list at commit time. Retained on the swipe-move
+   * API (`onMove`) for callers; the Undo affordance no longer renders in-list, so
+   * it is no longer used for row placement.
+   */
   fromIndex: number;
   /**
-   * `Date.now()` when the swipe committed. The confirm strip derives its
-   * remaining hold from this so a remount (FlatList recycling, a background
-   * sync re-render) resumes the countdown instead of resetting it — otherwise
-   * a strip can get stuck open indefinitely.
+   * `Date.now()` when the swipe committed. The snackbar's auto-dismiss derives
+   * its remaining hold from this so a re-render (a background sync, a board
+   * re-bucket) resumes the countdown instead of resetting it.
    */
   committedAt: number;
 };
 
 /**
- * Milliseconds left before the confirm strip should dissolve, given the hold
+ * Milliseconds left before the pending move should auto-dismiss, given the hold
  * window and the time already elapsed since commit. Never negative, so an
- * already-expired strip dissolves immediately on (re)mount.
+ * already-expired move dismisses immediately. (Still shared with the pending-
+ * DELETE strip, which keeps its own timestamp-anchored fade.)
  */
 export function pendingHoldRemaining(
   committedAt: number,
@@ -78,50 +80,5 @@ export function removePendingMove(
   if (!prev.has(id)) return prev as Map<string, PendingMove>;
   const next = new Map(prev);
   next.delete(id);
-  return next;
-}
-
-/**
- * FlatList key for a circle row. Pending confirm strips use a distinct key so
- * React Native does not recycle the mid-swipe contact-card native view (and its
- * stuck `translateX`) into the Undo strip.
- *
- * The pending key is also made UNIQUE PER COMMIT by appending `committedAt`. A
- * plain `pending:<id>` key RECURS identically every time the SAME contact is
- * swiped to the SAME circle (commit → undo → commit …), and FlatList /
- * VirtualizedList then reuses the pooled cell it retired for that key last cycle.
- * The remounted `PendingMoveRow`'s `GestureDetector` (react-native-gesture-handler)
- * ends up bound to that recycled/detached native view, so it receives NO touches —
- * this is the "every other Undo does nothing" alternation seen on device (a
- * FAILING cycle logs the commit + strip mount but ZERO gesture events). Because
- * `committedAt` is fresh on every commit (`onMoveCommit`), `pending:<id>:<committedAt>`
- * is never reused, forcing React/FlatList to mount a brand-new cell + a fresh,
- * gesture-live `GestureDetector` each cycle. The suffix only affects the pending
- * row's identity while the strip is up; on undo the key reverts to the plain `id`,
- * and the fade/`fromIndex` placement are anchored to `committedAt`/`fromIndex`
- * (not the key), so neither is affected.
- */
-export function circleListKey(
-  id: string,
-  circleKey: CircleKey,
-  pendingMoves: ReadonlyMap<string, PendingMove>,
-): string {
-  const pending = pendingMoves.get(id);
-  if (pending && pending.from === circleKey) return `pending:${id}:${pending.committedAt}`;
-  return id;
-}
-
-/**
- * Insert a source-circle ghost row at the index captured when the swipe
- * committed, clamped into the current list length.
- */
-export function insertPendingGhost<T>(
-  list: T[],
-  ghost: T,
-  fromIndex: number,
-): T[] {
-  const idx = Math.max(0, Math.min(Math.floor(fromIndex), list.length));
-  const next = list.slice();
-  next.splice(idx, 0, ghost);
   return next;
 }

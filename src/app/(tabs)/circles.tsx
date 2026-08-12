@@ -166,7 +166,7 @@ import type { Person } from '@/data/types';
 // (see `@/lib/undo-debug` + `scripts/debug-log-server.mjs`). The `undoDebug*`
 // wrappers below are thin delegators so the existing
 // call-sites (in `useUndoSwipe` / `makePagerPan` / `cancelPendingMove` /
-// `PendingMoveRow` / `CircleContactCard` / the FlatLists' `onScrollBeginDrag`)
+// the Undo snackbar / `CircleContactCard` / the FlatLists' `onScrollBeginDrag`)
 // are unchanged. Still NON-BEHAVIORAL: every helper is a pure side effect (a
 // counter bump + a log push) that never claims a touch responder. Flip
 // `UNDO_DEBUG` in `@/lib/undo-debug` to disable the whole diagnostic.
@@ -176,14 +176,6 @@ const CIRCLES_UNDO_DEBUG = UNDO_DEBUG;
 /** Push a freeform line into the shared ring buffer (gesture-arena traces). */
 function undoDebugLog(line: string): void {
   noteEvent(line);
-}
-/** PendingMoveRow mounted → the strip carrying the ONLY real undo handler. */
-function undoDebugNoteRowMount(id: string): void {
-  noteRowMount(id);
-}
-/** Raw RN touchStart on the real confirm strip → proves the OS touch arrived. */
-function undoDebugNoteTouch(): void {
-  noteStripTouch();
 }
 /** The undo handler (`cancelPendingMove`) actually entered. */
 function undoDebugNoteTap(): void {
@@ -709,10 +701,11 @@ export default function Circles() {
   // to duplicate). Primitive so the bucketing memo only re-runs when it changes.
   const selfBucketId = selfPerson?.id ?? null;
 
-  // Single pass: bucket everyone by circle so we don't refilter per page.
-  // Pending moves already live in `to` via `people`; we also keep a strip
-  // placeholder in `from` at the swipe's original index so the row swaps
-  // in place (no jump-to-top remount that leaves a mid-drag card hanging).
+  // Single pass: bucket everyone by circle so we don't refilter per page. A
+  // pending move lives in `to` via `people` (the swipe already ran
+  // `setCircleQuiet`); the Undo affordance is now a bottom snackbar rendered
+  // OUTSIDE the list (see the render tree below), so there is no in-list strip
+  // or `from`-slot ghost to place here anymore.
   const { byCircle, counts } = useMemo(() => {
     // Diagnostic-only: time this synchronous board-bucketing pass to size its
     // JS-thread cost during cold start / a Circles switch. Gated + no-op when the
@@ -732,7 +725,6 @@ export default function Circles() {
     const terminalKey = allKeys[allKeys.length - 1];
     const map: Record<string, Person[]> = {};
     for (const k of allKeys) map[k] = [];
-    const byId = new Map(visiblePeople.map((p) => [p.id, p]));
     for (const p of visiblePeople) {
       (map[p.circle] ?? (terminalKey ? map[terminalKey] : undefined))?.push(p);
     }
@@ -748,23 +740,14 @@ export default function Circles() {
     // `person.recentlyUpdated` in `CircleContactCard`) instead of being unioned
     // onto the intake page — so a stored `circle` is never conflated with the
     // transient update signal.
-    // Sort real members, then pin each confirm strip at the index captured on
-    // swipe. Pull pending ids out first so a person still in `from` (before
-    // setCircle lands) is not left at an alphabetical slot while the strip
-    // expects `fromIndex`.
-    const moves = [...pendingMoves.values()].sort((a, b) => a.fromIndex - b.fromIndex);
     for (const k of allKeys) {
-      const pendingHere = moves.filter((m) => m.from === k);
-      const pendingIds = new Set(pendingHere.map((m) => m.id));
       // Keep the designated self person OUT of every real circle's card list:
       // they're already pinned in the "You" card header, so leaving their
       // imported row in whatever ring it sits in renders them twice (once as
       // "You", once as an ordinary friend card). Mirrors the web board's
       // `membersFor` self-exclusion (see `CirclesBoard.web.tsx`). Only excludes
       // from the rendered list, not `counts`, so the ring total is unchanged.
-      const rest = map[k].filter(
-        (p) => !pendingIds.has(p.id) && p.id !== selfBucketId,
-      );
+      const rest = selfBucketId ? map[k].filter((p) => p.id !== selfBucketId) : map[k];
       // Sort here for every circle rendered as a FLAT list — i.e. all circles
       // EXCEPT an over-threshold one still on the default (name-asc) sort, which
       // renders through the A-Z `buildSectionedRows` scroller (it re-sorts by
@@ -774,7 +757,7 @@ export default function Circles() {
       // `sectionedByKey`'s gate exactly. Any non-default sort (Z-A / Last
       // contacted) always renders flat, so it is applied here for every circle.
       const rendersSectioned = sortIsDefault && counts[k] > SECTION_THRESHOLD;
-      let list = rendersSectioned
+      map[k] = rendersSectioned
         ? rest
         : // Incremental sort: reuse the cached order for this circle and fold in
           // only the changed rows instead of re-Intl-sorting every member each
@@ -788,38 +771,11 @@ export default function Circles() {
             (p) => displayName(p.name),
             displayName,
           );
-      for (const move of pendingHere) {
-        const person = byId.get(move.id);
-        const ghost: Person = person ?? {
-          id: move.id,
-          name: move.name,
-          initials: '',
-          circle: move.from,
-          cadence: 'Monthly',
-          channelLabel: '',
-          lastContactDays: 0,
-          lastContactAt: 0,
-          hasRealContact: false,
-          rhythmProgress: 0,
-          touchpoints: [],
-          reps: { texts: 0, calls: 0, inPerson: 0 },
-        };
-        list = insertPendingGhost(list, ghost, move.fromIndex);
-      }
-      map[k] = list;
     }
     // eslint-disable-next-line react-hooks/purity -- diagnostic-only wall-clock read; gated OFF in production and never feeds render output
     if (UNDO_DEBUG) notePerf(`bucketing ${Date.now() - bucketT0}ms n=${visiblePeople.length}`);
     return { byCircle: map, counts };
-  }, [
-    visiblePeople,
-    displayName,
-    pendingMoves,
-    allKeys,
-    circleSort,
-    sortIsDefault,
-    selfBucketId,
-  ]);
+  }, [visiblePeople, displayName, allKeys, circleSort, sortIsDefault, selfBucketId]);
 
   // DEBUG: prove the optimistic Undo re-render actually LANDS — i.e. the just-
   // reverted contact is re-bucketed back into its ORIGIN circle's list data
@@ -1187,17 +1143,18 @@ export default function Circles() {
     [enterContactSelection],
   );
 
-  // Drop the confirm strip UI (DB already updated on swipe).
+  // Drop the pending move (its bottom Undo snackbar goes with it; DB already
+  // updated on swipe).
   const clearPendingStrip = useCallback((id: string) => {
     setPendingMoves((prev) => removePendingMove(prev, id));
   }, []);
 
-  // Authoritative dissolve timers, keyed by person id and held in a ref so they
-  // survive re-renders / FlatList row remounts. The PendingMoveRow only handles
-  // the fade animation; the PARENT owns removal so a strip can never get stuck
-  // open just because its row unmounted mid-fade. Reconciled on every change:
-  // schedule removal for newly-pending ids (resuming from `committedAt`), and
-  // cancel timers for ids that were undone / already removed.
+  // Authoritative auto-dismiss timers, keyed by person id and held in a ref so
+  // they survive re-renders. Dropping the pending move here hides the bottom Undo
+  // snackbar after `PENDING_MOVE_HOLD_MS`. Reconciled on every change: schedule
+  // removal for newly-pending ids (resuming from `committedAt`, so a re-render
+  // never restarts the countdown), and cancel timers for ids that were undone /
+  // already removed.
   const dismissTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   useEffect(() => {
     const timers = dismissTimersRef.current;
@@ -1334,8 +1291,9 @@ export default function Circles() {
       const toShared = map[target]?.sharedCircleId;
       const fromShared = map[from]?.sharedCircleId;
       // DEBUG: the swipe-move genuinely committed. Fired for BOTH the normal move
-      // and the shared-circle COPY (Case B) so the HUD's `cmt` counter proves the
-      // gesture reached here even when `PendingMoveRow` never mounts (`mnt` stays 0).
+      // and the shared-circle COPY (Case B); the laptop log then reads
+      // `COMMIT …` → `UNDO snackbar show …` for a normal move (Case B raises a
+      // success toast instead of a snackbar).
       if (CIRCLES_UNDO_DEBUG) undoDebugNoteCommit(id, target, !!(toShared && toShared !== fromShared));
       if (toShared && toShared !== fromShared) {
         const label = circleMapRef.current[target]?.label ?? target;
@@ -1480,19 +1438,16 @@ export default function Circles() {
     [N, W, tx, startTx, reportedPage, settleSV],
   );
 
-  // While a pending confirm strip (move or delete) is showing, the strip owns the
-  // interaction: its inline Undo must win any press. The horizontal pager PAN is
-  // an ANCESTOR of the strip (it wraps the whole pager row), and a cross-component
-  // `blocksExternalGesture(pagerRef)` from the freshly-mounted strip to that
-  // long-lived ancestor proved unreliable on device — a slow/deliberate tap was
-  // still stolen by the pager (`PAGER activate (pager won)`, no `TAP begin`). So
-  // we DETERMINISTICALLY suppress the pager pan whenever a strip is up: a disabled
-  // gesture leaves the arena entirely, so the strip's tap/swipe always receive the
-  // touch. The strip is transient (auto-dismisses, or clears on Undo), and the
-  // edge paging strips are already hidden while it's up, so paging simply pauses
-  // for that brief window. Swipe-to-undo (the strip's OWN pan) and vertical list
-  // scroll are unaffected.
-  const pagerSuppressed = pendingMoves.size > 0 || pendingDeletes.size > 0;
+  // A pending DELETE still renders an inline confirm strip (with its own
+  // tap/swipe Undo) inside the list, so the horizontal pager pan must yield while
+  // one is up — otherwise a slow/deliberate press on the strip is stolen by the
+  // pager (`PAGER activate (pager won)`, no `TAP begin`). Disabling the pager pan
+  // removes it from the arena so the strip's Undo always receives the touch. A
+  // pending MOVE no longer needs this: its Undo is a bottom snackbar rendered
+  // OUTSIDE the list as a top-level overlay (a plain `Pressable`, not an RNGH
+  // detector), so nothing under the pager competes for its press and paging can
+  // stay live while the snackbar is up.
+  const pagerSuppressed = pendingDeletes.size > 0;
   // Row pan keeps the ref so contact-card drags can block it; header + edge
   // strips are separate detectors (no cards under them once lists are inset).
   const pagerPan = useMemo(
@@ -1505,14 +1460,11 @@ export default function Circles() {
   const edgePanLeft = useMemo(() => makePagerPan(), [makePagerPan]);
   const edgePanRight = useMemo(() => makePagerPan(), [makePagerPan]);
 
-  // DEBUG: positively confirm on the laptop log that the pager pan is suppressed
-  // while a strip is up (so a subsequent Undo tap can't be stolen), and released
-  // again when the strip clears. Paired with the strip's `TAP begin`/`cancelPendingMove`
-  // lines, the next device run reads unambiguously: `PAGER suppressed` → `TAP …`
-  // with NO `PAGER activate (pager won)` in between.
+  // DEBUG: confirm on the laptop log when the pager pan is suppressed for a
+  // pending-delete strip (so its Undo tap can't be stolen) and released again.
   useEffect(() => {
     if (!CIRCLES_UNDO_DEBUG) return;
-    undoDebugLog(pagerSuppressed ? 'PAGER suppressed (strip up)' : 'PAGER released');
+    undoDebugLog(pagerSuppressed ? 'PAGER suppressed (delete strip up)' : 'PAGER released');
   }, [pagerSuppressed]);
 
   // Concentric rings for the header diagram, outermost → innermost. Labels are
@@ -1801,19 +1753,11 @@ export default function Circles() {
           />
         );
       }
-      const pending = pendingMoves.get(info.item.id);
-      // Confirm strip only in the source circle; destination shows the normal card.
-      if (pending && pending.from === circleKey) {
-        return (
-          <PendingMoveRow
-            move={pending}
-            edgeInset={edgeWidth}
-            pagerRef={pagerRef}
-            onUndo={cancelPendingMove}
-            holdOpen={holdUndoOpen}
-          />
-        );
-      }
+      // A pending swipe-move no longer paints an in-list strip: the moved card
+      // shows normally in its destination circle and the Undo affordance is a
+      // bottom snackbar rendered OUTSIDE the list (below), which sidesteps the
+      // VirtualizedList cell-recycle + gesture-handler native-tag detachment that
+      // made the in-row Undo fail on alternate cycles.
       return (
         <CircleContactCard
           person={info.item}
@@ -1846,8 +1790,6 @@ export default function Circles() {
       selected,
       toggleSelect,
       enterCircleSelection,
-      pendingMoves,
-      cancelPendingMove,
       pendingDeletes,
       cancelDelete,
       holdUndoOpen,
@@ -1953,6 +1895,34 @@ export default function Circles() {
   // strip is up, so the strip spans full width across the band area. Mirrors how
   // the right paging strip already yields the edge to the bar.
   const pendingOverlayActive = pendingMoves.size > 0 || pendingDeletes.size > 0 || !!snack;
+
+  // The single pending swipe-move surfaced by the bottom Undo snackbar. The model
+  // holds a Map keyed by person id (several moves can technically be pending at
+  // once during a rapid burst), so we show the MOST RECENT — the one the user just
+  // committed — and its Undo reverses exactly that move via the same
+  // `cancelPendingMove` path the old in-row strip used. When it's undone or auto-
+  // dismisses, the next-most-recent (if any) takes its place. This lives OUTSIDE
+  // the FlatList (rendered near the bottom of the tree), so it is never subject to
+  // VirtualizedList cell recycling or gesture-handler native-tag rebinding — the
+  // root cause of the alternating "every other Undo does nothing" device bug.
+  const moveSnack = useMemo(() => {
+    let latest: PendingMove | null = null;
+    for (const move of pendingMoves.values()) {
+      if (!latest || move.committedAt > latest.committedAt) latest = move;
+    }
+    return latest;
+  }, [pendingMoves]);
+  const moveSnackLabel = moveSnack ? (circleMap[moveSnack.to]?.label ?? moveSnack.to) : '';
+
+  // DEBUG: log when the Undo snackbar first appears for a given commit, so the
+  // laptop log stream shows `UNDO snackbar show <id>` right after the `COMMIT`
+  // line (the snackbar-era analogue of the old `STRIP gesture mount`). Keyed on
+  // id+committedAt so a fresh commit of the same contact re-logs.
+  useEffect(() => {
+    if (!CIRCLES_UNDO_DEBUG || !moveSnack) return;
+    undoDebugLog(`UNDO snackbar show ${moveSnack.id.slice(0, 4)}`);
+  }, [moveSnack?.id, moveSnack?.committedAt]); // eslint-disable-line react-hooks/exhaustive-deps -- log once per commit, not on every moveSnack identity change
+
   // Stable jump-to-section handler for the index bar (only the active page's bar
   // is mounted, so it always drives the active list). Kept out of the render body
   // so the memoized `AlphabetIndexBar` isn't handed a fresh closure — and so a
@@ -2428,7 +2398,7 @@ export default function Circles() {
                             : null
                         }
                         keyExtractor={(p) =>
-                          pendingDeletes.has(p.id) ? `del:${p.id}` : circleListKey(p.id, key, pendingMoves)
+                          pendingDeletes.has(p.id) ? `del:${p.id}` : p.id
                         }
                         renderItem={circleRenderers[index]}
                         // Flat, fixed-height rows (ROW_HEIGHT) so the ranked list
@@ -2489,7 +2459,7 @@ export default function Circles() {
                             ? `hdr:${row.letter}`
                             : pendingDeletes.has(row.person.id)
                               ? `del:${row.person.id}`
-                              : circleListKey(row.person.id, key, pendingMoves)
+                              : row.person.id
                         }
                         renderItem={sectionedRenderers[index]}
                         ListHeaderComponent={innerYouHeader}
@@ -2542,7 +2512,7 @@ export default function Circles() {
                           : null
                       }
                       keyExtractor={(p) =>
-                        pendingDeletes.has(p.id) ? `del:${p.id}` : circleListKey(p.id, key, pendingMoves)
+                        pendingDeletes.has(p.id) ? `del:${p.id}` : p.id
                       }
                       renderItem={circleRenderers[index]}
                       ListHeaderComponent={innerYouHeader}
@@ -2646,6 +2616,39 @@ export default function Circles() {
                 : `Merged ${snack.count} contacts`}
             </Body>
             <Pressable onPress={handleUndo} hitSlop={8} accessibilityRole="button">
+              <Body style={styles.snackbarAction}>Undo</Body>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
+      {/* Swipe-move Undo snackbar. A top-level overlay OUTSIDE the FlatList, so it
+          is immune to the VirtualizedList cell-recycle + gesture-handler
+          native-tag rebinding that made the old in-row strip's Undo fail on
+          alternate cycles. Plain `Pressable` (NOT an RNGH GestureDetector) — a
+          global overlay has no pager/list competing for the press. Stacked above
+          the merge/delete snackbar when both happen to be up. The pill keeps the
+          `Undo move to <circle>` accessibility label the in-row strip used, so
+          VoiceOver (and the tests) still target it the same way. */}
+      {moveSnack ? (
+        <View
+          style={[
+            styles.snackbarWrap,
+            { bottom: snack ? TAB_BAR_CLEARANCE + SNACKBAR_CLEARANCE : TAB_BAR_CLEARANCE },
+          ]}
+          pointerEvents="box-none">
+          <View style={styles.snackbar} pointerEvents="auto">
+            <Body style={styles.snackbarText} numberOfLines={1} pointerEvents="none">
+              {`Moved to ${moveSnackLabel}`}
+            </Body>
+            <Pressable
+              onPress={() => {
+                if (CIRCLES_UNDO_DEBUG) undoDebugLog(`UNDO snackbar press ${moveSnack.id.slice(0, 4)}`);
+                cancelPendingMove(moveSnack.id);
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Undo move to ${moveSnackLabel}`}>
               <Body style={styles.snackbarAction}>Undo</Body>
             </Pressable>
           </View>
@@ -2781,8 +2784,11 @@ const getItemLayout = (_: ArrayLike<Person> | null | undefined, index: number) =
 });
 
 /**
- * Gesture for a pending confirm strip (move or delete): a horizontal swipe to
- * undo, RACED with a plain tap to undo, both in ONE detector.
+ * Gesture for the in-list pending-DELETE confirm strip (`PendingDeleteRow`): a
+ * horizontal swipe to undo, RACED with a plain tap to undo, both in ONE detector.
+ * (Swipe-MOVE undo no longer uses this — it moved to a bottom snackbar overlay
+ * with a plain `Pressable`, sidestepping the in-list gesture-arena problem
+ * entirely; only the delete strip still lives inside the VirtualizedList.)
  *
  * - Swipe: drags the strip via `dx`; a release past `UNDO_SWIPE_THRESHOLD` fires
  *   `onUndo(id)`, else it springs back. Blocks the pager (like the contact-card
@@ -2791,21 +2797,9 @@ const getItemLayout = (_: ArrayLike<Person> | null | undefined, index: number) =
  *   Like the pan, the tap `blocksExternalGesture(pagerRef)` so the horizontal
  *   pager pan can't steal the press — without that relationship the on-device
  *   HUD showed `PAGER activate (pager won)` on every Undo tap and the tap never
- *   landed (`taps:0`), because the tap shared no arena with the pager.
- *
- * TOUCH-ROUTING FIX (the "first Undo tap after a swipe does nothing" bug): the
- * tap MUST live in the same `GestureDetector` (composed via `Gesture.Race`) as
- * the swipe pan, so it shares one gesture arena with the pan and with the pager
- * relation the pan blocks. Previously the Undo control was a SEPARATE
- * `react-native-gesture-handler` `Pressable`, whose handler tree competed with
- * this pan from a different arena. Because a committed move REMOUNTS the row the
- * instant it lands (its FlatList key flips `id`→`pending:${id}:${committedAt}` in
- * `circleListKey`), this detector — and its `blocksExternalGesture(pagerRef)`
- * relation — is brand-new on the first frame the strip appears; the first touch
- * landed on the freshly-attached pan, which held the responder, so the separate
- * Pressable never resolved its press (the "button feels dead" until a later tap,
- * once relations settled). Racing a tap INTO this detector makes a stationary
- * press activate the tap immediately and reliably on that very first frame.
+ *   landed (`taps:0`), because the tap shared no arena with the pager. Keeping the
+ *   tap and pan in the SAME `Gesture.Race` detector is what makes a stationary
+ *   press reliably resolve to Undo on the strip's first frame.
  */
 function useUndoSwipe(
   pagerRef: React.MutableRefObject<GestureType | undefined>,
@@ -2984,137 +2978,6 @@ const PendingDeleteRow = memo(function PendingDeleteRow({
           <UndoGrip color={c.danger} />
           <Body style={[styles.pendingUndo, { color: c.danger }]}>Undo</Body>
         </View>
-      </Animated.View>
-    </GestureDetector>
-  );
-});
-
-/**
- * Confirm strip shown in the source circle after a move commits. Handles ONLY
- * the fade/collapse animation — the parent (`dismissTimersRef`) authoritatively
- * removes the strip on a ref-held timer, so a row remounting mid-fade can never
- * leave a strip stuck open. The fade start is timestamp-anchored to `committedAt`
- * so a remount resumes the countdown instead of restarting it. Undo reverses via
- * `setCircle` back to `from`.
- */
-const PendingMoveRow = memo(function PendingMoveRow({
-  move,
-  edgeInset,
-  pagerRef,
-  onUndo,
-  holdOpen,
-}: {
-  move: PendingMove;
-  /** list edge-swipe gutter; the strip bleeds into it to stay full-width */
-  edgeInset: number;
-  pagerRef: React.MutableRefObject<GestureType | undefined>;
-  onUndo: (id: string) => void;
-  /** Keep the strip fully visible (no fade) while the tour waits on an Undo. */
-  holdOpen: boolean;
-}) {
-  const styles = useThemedStyles(makeStyles);
-  const c = useColors();
-  const circleColors = useCircleColors();
-  const circles = useCircles();
-  const order = useMemo(() => circles.map((v) => v.key), [circles]);
-  const view = circleColors[move.to] ?? { color: '#9C948A', tint: '#E3DDD2', label: move.to };
-  const label = pendingMoveLabel(move.from, move.to, view.label, order);
-  // Match the destination label already shown in this strip: the Undo text and
-  // grabber use the destination circle's color (`view.color`, i.e.
-  // `circleColors[move.to]`) so label + Undo + grabber read as one set.
-  const titleColor = view.color ?? c.faint;
-  const farther = order.indexOf(move.to) > order.indexOf(move.from);
-  const opacity = useSharedValue(1);
-  const { dx, gesture: swipe } = useUndoSwipe(pagerRef, move.id, onUndo);
-
-  // DEBUG: count how often this strip remounts (a remount reattaches the gesture
-  // detector and can drop a touch that lands mid-remount). Fires once per mount,
-  // and logs UNMOUNT on teardown so the laptop stream proves the FIRST Undo tap
-  // actually drops the strip (a `ROW unmount` line right after `undo optimistic`,
-  // with NO further `hit strip` touches) — i.e. the optimistic re-render landed.
-  //
-  // `STRIP gesture mount` is the confirmation breadcrumb for the recycling fix:
-  // because `circleListKey` now keys the pending row per-commit
-  // (`pending:<id>:<committedAt>`), every commit mounts a FRESH cell — so this
-  // effect (and thus the row's `GestureDetector`, created in `useUndoSwipe`) is
-  // brand-new each cycle. On device, a FAILING cycle previously showed the strip
-  // with NO gesture activity; after the fix EVERY cycle must log
-  // `STRIP gesture mount <id>` followed by the tap landing (`TAP begin` →
-  // `cancelPendingMove … found=true`). The `move.committedAt` dep makes the effect
-  // re-fire even in the (defensive) case a cell is somehow reused for the same id.
-  useEffect(() => {
-    if (!CIRCLES_UNDO_DEBUG) return;
-    undoDebugNoteRowMount(move.id);
-    const tag = move.id.slice(0, 4);
-    undoDebugLog(`STRIP gesture mount ${tag}`);
-    return () => undoDebugLog(`ROW unmount ${tag}`);
-  }, [move.id, move.committedAt]);
-
-  // Fade only (fixed row height) when the hold elapses, resuming from
-  // `committedAt` so a remount doesn't restart it. Removal is owned by the parent
-  // (and Undo now removes the strip synchronously on tap, so there is no loader
-  // state to hold the strip solid for).
-  useEffect(() => {
-    if (holdOpen) {
-      opacity.value = withTiming(1, { duration: 120 });
-      return;
-    }
-    const remaining = pendingHoldRemaining(move.committedAt, PENDING_MOVE_HOLD_MS);
-    const fade = () => {
-      opacity.value = withTiming(0, { duration: PENDING_MOVE_FADE_MS });
-    };
-    if (remaining === 0) {
-      fade();
-      return;
-    }
-    const hold = setTimeout(fade, remaining);
-    return () => clearTimeout(hold);
-  }, [move.id, move.committedAt, opacity, holdOpen]);
-
-  const wrapStyle = useAnimatedStyle(() => ({
-    opacity: opacity.value,
-    transform: [{ translateX: dx.value }],
-  }));
-
-  // Full-bleed into the edge gutters (matches the swipe reveal), so the strip
-  // doesn't snap from full width to card width when it replaces the card.
-  const bleed = { marginHorizontal: -edgeInset, paddingHorizontal: Spacing.md };
-
-  return (
-    // The whole strip is the tap target (not a nested Pressable) so the tap-to-
-    // undo lives in the SAME gesture arena as the swipe pan — see `useUndoSwipe`.
-    // That's the fix for the "first Undo tap after a swipe does nothing" bug:
-    // a raw Pressable competed from a separate arena and lost the first touch on
-    // the freshly-remounted row. `onAccessibilityTap` keeps VoiceOver activation
-    // working (a screen-reader double-tap isn't seen by the gesture system).
-    <GestureDetector gesture={swipe}>
-      <Animated.View
-        accessible
-        accessibilityRole="button"
-        accessibilityLabel={`Undo move to ${view.label}`}
-        accessibilityHint="Swipe or tap to reverse"
-        onAccessibilityTap={() => onUndo(move.id)}
-        // DEBUG: raw RN touchStart fires when the OS delivers a touch to this
-        // region, independent of the gesture arena — proves the touch arrived.
-        onTouchStart={CIRCLES_UNDO_DEBUG ? undoDebugNoteTouch : undefined}
-        style={[styles.pendingWrap, bleed, { backgroundColor: view.tint }, wrapStyle]}>
-        {farther ? (
-          <>
-            <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
-            <View style={styles.undoCluster}>
-              <UndoGrip color={titleColor} />
-              <Body style={[styles.pendingUndo, { color: titleColor }]}>Undo</Body>
-            </View>
-          </>
-        ) : (
-          <>
-            <View style={styles.undoCluster}>
-              <UndoGrip color={titleColor} />
-              <Body style={[styles.pendingUndo, { color: titleColor }]}>Undo</Body>
-            </View>
-            <Body style={[styles.pendingLabel, { color: view.color }]}>{label}</Body>
-          </>
-        )}
       </Animated.View>
     </GestureDetector>
   );

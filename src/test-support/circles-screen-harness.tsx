@@ -281,13 +281,18 @@ export const cardForId = (
   id: string,
 ): ReactTestInstance | undefined => contactCards(tree).find((c) => c.props.person.id === id);
 
+// The bottom Undo snackbar's "Undo move to <circle>" control. The Undo affordance
+// now lives in a top-level snackbar overlay OUTSIDE the FlatList — a plain RN
+// `Pressable` (`onPress`), not an in-row RNGH strip — so it's matched by its
+// accessibility label plus the `onPress` handler it carries.
 export const pendingUndoButton = (
   tree: TestRenderer.ReactTestRenderer,
 ): ReactTestInstance | undefined =>
   tree.root.findAll(
     (n) =>
       typeof n.props.accessibilityLabel === 'string' &&
-      n.props.accessibilityLabel.startsWith('Undo move to'),
+      n.props.accessibilityLabel.startsWith('Undo move to') &&
+      typeof n.props.onPress === 'function',
   )[0];
 
 export const undoingStrips = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>

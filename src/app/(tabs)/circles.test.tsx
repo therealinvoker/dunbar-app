@@ -1231,23 +1231,24 @@ describe('Case B — dropping a friend onto a shared circle', () => {
   });
 });
 
-// The inline confirm strip's "Undo move to <circle>" control (the tap target the
-// user hits to reverse a just-committed swipe move). The strip ITSELF is the
-// accessible button now (role="button" + `onAccessibilityTap`) — the tap-to-undo
-// is composed into the strip's own gesture detector (see `useUndoSwipe`) rather
-// than a nested Pressable in a separate gesture arena, which is the touch-routing
-// fix for the dropped-first-tap bug. `onAccessibilityTap` is the screen-reader
-// activation path (and the only tap path exercisable in this jsdom mock, where
-// the gesture builders are inert no-ops).
+// The bottom Undo snackbar's "Undo move to <circle>" control (the button the user
+// hits to reverse a just-committed swipe move). The Undo affordance now lives in a
+// top-level snackbar overlay OUTSIDE the FlatList — a plain RN `Pressable`
+// (`onPress`), NOT an in-row RNGH `GestureDetector` strip — which is what sidesteps
+// the VirtualizedList cell-recycle + gesture-handler native-tag rebinding that made
+// the in-row Undo fail on alternate cycles on device. It keeps the same
+// `Undo move to …` accessibility label so it's still the screen-reader target.
 const pendingUndoButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
   tree.root.findAll(
     (n) =>
       typeof n.props.accessibilityLabel === 'string' &&
       n.props.accessibilityLabel.startsWith('Undo move to') &&
-      typeof n.props.onAccessibilityTap === 'function',
+      typeof n.props.onPress === 'function',
   )[0];
 
-// The "Undoing…" loader the strip swaps to the instant Undo is tapped.
+// The legacy "Undoing…" loader (long since removed). Kept as a helper so the
+// assertions that pin "no loader ever paints" still read explicitly; it always
+// resolves to an empty set now.
 const undoingStrips = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll((n) => n.props.accessibilityLabel === 'Undoing move');
 
@@ -1294,7 +1295,7 @@ describe('Circles swipe move ▸ Undo is optimistic and defers the revert write 
       });
 
     act(() => {
-      undo!.props.onAccessibilityTap();
+      undo!.props.onPress();
     });
 
     // Optimistic: the confirm strip is GONE on the tap frame (no lingering
@@ -1356,7 +1357,7 @@ describe('Circles swipe move ▸ Undo is optimistic and defers the revert write 
 
       // ONE tap.
       act(() => {
-        undo!.props.onAccessibilityTap();
+        undo!.props.onPress();
       });
 
       // Off the tap frame: not written synchronously.
@@ -1383,67 +1384,42 @@ describe('Circles swipe move ▸ Undo is optimistic and defers the revert write 
     }
   });
 
-  // The CRUX of the reported "button feels dead" bug: on the FIRST tap right after
-  // a swipe move commits, NOTHING painted — no "Undoing…" strip — because the tap
-  // never reached a handler. The Undo control used to be a nested
-  // `react-native-gesture-handler` `Pressable`, a SEPARATE gesture arena competing
-  // with the strip's own swipe pan; the committed move REMOUNTS the row the instant
-  // it lands (`circleListKey` flips the FlatList key `id`→`pending:${id}:${committedAt}`), so on
-  // the first frame the freshly-attached pan (with its `blocksExternalGesture`
-  // pager relation still settling) held the touch and the Pressable's press never
-  // resolved. The fix moves the tap INTO the strip's own detector (a
-  // `Gesture.Race(pan, tap)`; see `useUndoSwipe`) and makes the STRIP the
-  // accessible button.
-  //
-  // The gesture arena itself can't be exercised in this jsdom mock (the RNGH
-  // builders are inert no-ops and `GestureDetector` just renders its children), so
-  // this test asserts the FIX'S OBSERVABLE CONTRACT at the touch-routing layer:
-  //   1. the tap target is the STRIP itself (role="button" + `onAccessibilityTap`),
-  //      NOT a separate nested Pressable with its own `onPress` (the old competing
-  //      arena is gone), and
-  //   2. a SINGLE first activation OPTIMISTICALLY dismisses the strip immediately
-  //      (no lingering loader) — no second tap.
-  it('should make the STRIP the Undo tap target (no competing Pressable) and OPTIMISTICALLY dismiss on the FIRST activation', () => {
+  // The relocated Undo is a plain `Pressable` snackbar (`onPress`), so a single
+  // press must OPTIMISTICALLY dismiss it on the press frame (no lingering loader,
+  // no second press). This is the snackbar-era analogue of the old "first tap
+  // does nothing" guard — except there is no in-list gesture arena left to lose
+  // the press to, which is exactly why the relocation fixes the device bug.
+  it('should activate the Undo snackbar with a single Pressable onPress and OPTIMISTICALLY dismiss it', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
     const inner = cardFor(tree, 'inner');
     expect(inner).toBeDefined();
 
-    // Commit a swipe move inner → close, registering the optimistic Undo strip.
+    // Commit a swipe move inner → close, registering the optimistic Undo snackbar.
     act(() => {
       inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
     });
 
-    // The Undo affordance is the strip itself: an accessible button carrying the
-    // accessibility-activation handler (no `onPress` — that would mean a nested
-    // Pressable competing from a separate gesture arena, the exact routing bug).
+    // The Undo affordance is a plain accessible button with an `onPress` handler.
     const undo = pendingUndoButton(tree);
     expect(undo).toBeDefined();
     expect(undo!.props.accessibilityRole).toBe('button');
-    expect(typeof undo!.props.onAccessibilityTap).toBe('function');
-    const competingPressables = tree.root.findAll(
-      (n) =>
-        typeof n.props.accessibilityLabel === 'string' &&
-        n.props.accessibilityLabel.startsWith('Undo move to') &&
-        typeof n.props.onPress === 'function',
-    );
-    expect(competingPressables).toHaveLength(0);
+    expect(typeof undo!.props.onPress).toBe('function');
 
-    // The strip never shows an "Undoing…" loader anymore (the spinner path is gone).
+    // No "Undoing…" loader is ever painted.
     expect(undoingStrips(tree).length).toBe(0);
 
-    // …one — and only one — activation reaches the handler and OPTIMISTICALLY
-    // dismisses the strip on the tap frame (the card snaps back to its origin
-    // circle); no loader is ever painted.
+    // One — and only one — press OPTIMISTICALLY dismisses the snackbar on the
+    // press frame (the card snaps back to its origin circle); no loader appears.
     act(() => {
-      undo!.props.onAccessibilityTap();
+      undo!.props.onPress();
     });
     expect(undoingStrips(tree).length).toBe(0);
     expect(pendingUndoButton(tree)).toBeUndefined();
 
-    // Unmount clears the strip's dismiss timers (the tab's cleanup effect), so
-    // nothing leaks a state update into a later test's tree.
+    // Unmount clears the pending-move dismiss timers (the tab's cleanup effect),
+    // so nothing leaks a state update into a later test's tree.
     act(() => tree.unmount());
   });
 });
@@ -1471,29 +1447,30 @@ describe('Circles swipe move ▸ Undo is synchronous (optimistic) and re-entrant
     (setCircleQuiet as jest.Mock).mockClear();
   });
 
-  it('should clear the pending move SYNCHRONOUSLY on the first tap: strip gone, card back in its origin circle, no timers drained', () => {
+  it('should clear the pending move SYNCHRONOUSLY on the first press: snackbar gone, card in its origin circle, no timers drained', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
     const inner = cardFor(tree, 'inner');
     expect(inner).toBeDefined();
 
-    // Commit a swipe move inner → close: the source card is replaced by the
-    // confirm strip (so there is no CircleContactCard for p1 while pending).
+    // Commit a swipe move inner → close. The bottom Undo snackbar appears; the
+    // card stays rendered (the strip no longer replaces it). With the harness's
+    // no-op `setCircleQuiet`, the person never actually leaves 'inner', so this
+    // isolates the pending-clear from any DB write / reload.
     act(() => {
       inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
     });
     expect(pendingUndoButton(tree)).toBeDefined();
-    expect(cardForId(tree, 'p1')).toBeUndefined();
 
     (setCircleQuiet as jest.Mock).mockClear();
 
-    // ONE tap, and nothing else — no interaction drain, no timer advance. The
-    // pending move is cleared on this very frame: the strip is gone and p1's card
-    // is back in its ORIGIN circle ('inner'), optimistically — before any DB write.
+    // ONE press, and nothing else — no interaction drain, no timer advance. The
+    // pending move is cleared on this very frame: the snackbar is gone and p1's
+    // card is in its ORIGIN circle ('inner'), optimistically — before any DB write.
     const undo = pendingUndoButton(tree);
     act(() => {
-      undo!.props.onAccessibilityTap();
+      undo!.props.onPress();
     });
     expect(pendingUndoButton(tree)).toBeUndefined();
     expect(undoingStrips(tree).length).toBe(0);
@@ -1533,8 +1510,8 @@ describe('Circles swipe move ▸ Undo is synchronous (optimistic) and re-entrant
     // re-entrancy guard makes the second a no-op (the guard is consulted/updated
     // synchronously, before React re-renders the strip away).
     act(() => {
-      undo!.props.onAccessibilityTap();
-      undo!.props.onAccessibilityTap();
+      undo!.props.onPress();
+      undo!.props.onPress();
     });
 
     // The revert write ran exactly once, back to the source circle.
@@ -1614,7 +1591,7 @@ describe('Circles swipe move ▸ Undo re-buckets the RENDERED board on the first
 
       const undo = pendingUndoButton(tree);
       act(() => {
-        undo!.props.onAccessibilityTap();
+        undo!.props.onPress();
       });
 
       // The deferred revert did NOT run (no write, interactions not drained)…
@@ -1690,7 +1667,7 @@ describe('Circles swipe move ▸ re-committing the same contact to the same circ
       expect(renderedCirclesFor(tree, 'p1')).toEqual(['inner']);
 
       act(() => {
-        pendingUndoButton(tree)!.props.onAccessibilityTap();
+        pendingUndoButton(tree)!.props.onPress();
       });
       act(() => {
         jest.advanceTimersByTime(64);
@@ -1710,7 +1687,7 @@ describe('Circles swipe move ▸ re-committing the same contact to the same circ
 
       // …and the SECOND undo still registers and returns the card to its origin.
       act(() => {
-        pendingUndoButton(tree)!.props.onAccessibilityTap();
+        pendingUndoButton(tree)!.props.onPress();
       });
       act(() => {
         jest.advanceTimersByTime(64);
@@ -1750,7 +1727,7 @@ describe('Circles swipe move ▸ re-committing the same contact to the same circ
         expect(renderedCirclesFor(tree, 'p1')).toEqual(['inner']);
 
         act(() => {
-          pendingUndoButton(tree)!.props.onAccessibilityTap();
+          pendingUndoButton(tree)!.props.onPress();
         });
         act(() => {
           jest.advanceTimersByTime(64);
@@ -1768,183 +1745,30 @@ describe('Circles swipe move ▸ re-committing the same contact to the same circ
   });
 });
 
-// GROUND-TRUTH bug (on-device HUD): after a swipe-move commits, the PendingMoveRow
-// Undo strip mounts (`mnt:1`) and touches reach it (`rt:19`), yet the Undo handler
-// never fires (`taps:0`, `touch:0`) because the horizontal PAGER pan wins the
-// gesture arena on every press — the HUD logged `PAGER activate (pager won)` each
-// time. Root cause: the strip's Undo *tap* had NO arena relationship with the
-// pager. Only the strip's *pan* blocked the pager (`.blocksExternalGesture(pagerRef)`);
-// the tap shared nothing with it, so a stationary press handed the arena to the
-// pager and the Undo tap was cancelled before it could land.
-//
-// THE FIX: give the strip's tap the SAME `.blocksExternalGesture(pagerRef)`
-// relationship the pan has, so the pager pan must wait for the tap to FAIL before
-// it can activate — a press on the strip is now recognised as the Undo tap.
-//
-// jsdom limitation: the real gesture arena can't run here (the RNGH builders are
-// inert no-ops and `GestureDetector` just renders its children), so we can't
-// reproduce the "pager won" race directly. Instead the mocked builders RECORD
-// their chained calls (`mockGestureBuilders`), letting us assert the FIX'S
-// CONFIGURATION CONTRACT: the Undo tap is wired to block the very same `pagerRef`
-// the pager pan is attached to (`.withRef(pagerRef)`), with a sensible
-// `maxDuration`/`maxDistance` so a normal press reads as a tap.
-describe('Circles swipe move ▸ the Undo tap shares the pager gesture arena (beats "pager won")', () => {
+// The Undo affordance a committed swipe-move exposes is now a SINGLE bottom
+// snackbar overlay — a plain RN `Pressable` (accessible "Undo move to <circle>")
+// rendered OUTSIDE the FlatList — not an in-row RNGH strip. This pins the
+// observable contract: after `onMoveCommit`, exactly one Undo control exists, it
+// is a plain `Pressable` (`onPress`, NOT an `onAccessibilityTap`/GestureDetector
+// strip), and there is no in-row strip inside the list cells. That is the whole
+// point of the relocation: nothing under the pager/list competes for the press,
+// so cell recycling + gesture-handler native-tag rebinding can't drop it on
+// alternate cycles.
+describe('Circles swipe move ▸ Undo is a single bottom snackbar (a plain Pressable, not an in-row strip)', () => {
   afterEach(() => {
     mockPeople = [];
     mockSettings = {};
     (setCircleQuiet as jest.Mock).mockClear();
   });
 
-  const pagerRefFromRecorder = (): unknown => {
-    for (const r of mockGestureBuilders) {
-      if (r.kind !== 'Pan') continue;
-      const withRef = r.calls.find((c) => c.method === 'withRef');
-      if (withRef) return withRef.args[0];
-    }
-    return undefined;
-  };
-
-  const blocks = (kind: string, pagerRef: unknown): MockGestureRecord | undefined =>
-    mockGestureBuilders.find(
-      (r) =>
-        r.kind === kind &&
-        r.calls.some((c) => c.method === 'blocksExternalGesture' && c.args[0] === pagerRef),
-    );
-
-  it('should wire the Undo tap with blocksExternalGesture(pagerRef) so the pager cannot steal the press', () => {
-    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
-
-    // Inspect only THIS render's gestures (the recorder is module-global and
-    // accumulates across tests).
-    mockGestureBuilders.length = 0;
-    const tree = render();
-    const inner = cardFor(tree, 'inner');
-    expect(inner).toBeDefined();
-
-    // Committing the move mounts the PendingMoveRow, which builds the Undo
-    // `Gesture.Race(pan, tap)` — the gestures under test.
-    act(() => {
-      inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
-    });
-    expect(pendingUndoButton(tree)).toBeDefined();
-
-    // The pager pan is the ONLY gesture attached via `.withRef(pagerRef)`; that
-    // ref object is the arena token every strip gesture must block.
-    const pagerRef = pagerRefFromRecorder();
-    expect(pagerRef).toBeDefined();
-
-    // THE FIX: the Undo tap blocks that exact pagerRef, so the pager pan must wait
-    // for the tap to fail — it can no longer win the arena on a stationary press.
-    const undoTap = blocks('Tap', pagerRef);
-    expect(undoTap).toBeDefined();
-
-    // REGRESSION GUARD: the strip's pan must STILL block the pager (swipe-to-undo),
-    // so horizontal paging doesn't hijack a swipe on the strip either.
-    expect(blocks('Pan', pagerRef)).toBeDefined();
-
-    // The tap is bounded so a normal press reliably reads as a tap, not a pan.
-    const tapMethods = undoTap!.calls.map((c) => c.method);
-    expect(tapMethods).toEqual(expect.arrayContaining(['maxDuration', 'maxDistance']));
-
-    act(() => tree.unmount());
-  });
-
-  // The DETERMINISTIC half of the fix (the cross-arena `blocksExternalGesture`
-  // relation proved unreliable on device for a slow/deliberate tap): while a
-  // confirm strip is up, the pager PAN — an ancestor that wraps the whole pager
-  // row — is DISABLED, so it leaves the arena entirely and physically cannot win
-  // the press. We assert the config the arena would honour: the `.withRef(pagerRef)`
-  // pan is `.enabled(true)` with no strip and `.enabled(false)` once one is up.
-  const lastPagerEnabled = (): boolean | undefined => {
-    const pagers = mockGestureBuilders.filter(
-      (r) => r.kind === 'Pan' && r.calls.some((c) => c.method === 'withRef'),
-    );
-    const last = pagers[pagers.length - 1];
-    if (!last) return undefined;
-    const enabledCalls = last.calls.filter((c) => c.method === 'enabled');
-    return enabledCalls.length
-      ? (enabledCalls[enabledCalls.length - 1].args[0] as boolean)
-      : undefined;
-  };
-
-  it('should DISABLE the pager pan while a confirm strip is up so it cannot steal the Undo press', () => {
-    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
-
-    // Fresh recorder → capture the no-strip pager pan built on this render.
-    mockGestureBuilders.length = 0;
-    const tree = render();
-    const inner = cardFor(tree, 'inner');
-    expect(inner).toBeDefined();
-    // No strip yet: the pager pages normally.
-    expect(lastPagerEnabled()).toBe(true);
-
-    // Commit the move → strip up. Re-inspect only the gestures built on THIS
-    // re-render; the pager pan is now rebuilt disabled.
-    mockGestureBuilders.length = 0;
-    act(() => {
-      inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
-    });
-    expect(pendingUndoButton(tree)).toBeDefined();
-    expect(lastPagerEnabled()).toBe(false);
-
-    act(() => tree.unmount());
-  });
-
-  it('should relax the Undo tap so a SLOW / deliberate press still reads as a tap (not reclassified to a pan)', () => {
-    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
-
-    mockGestureBuilders.length = 0;
-    const tree = render();
-    const inner = cardFor(tree, 'inner');
-    expect(inner).toBeDefined();
-    act(() => {
-      inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
-    });
-    expect(pendingUndoButton(tree)).toBeDefined();
-
-    const pagerRef = pagerRefFromRecorder();
-    const undoTap = blocks('Tap', pagerRef);
-    expect(undoTap).toBeDefined();
-
-    const argOf = (method: string): number => {
-      const call = undoTap!.calls.find((c) => c.method === method);
-      return call ? (call.args[0] as number) : NaN;
-    };
-    // Dwell time must NOT fail the tap (default 500ms reclassified a slow press);
-    // and the finger may wobble further before it counts as a swipe.
-    expect(argOf('maxDuration')).toBeGreaterThan(500);
-    expect(argOf('maxDistance')).toBeGreaterThanOrEqual(24);
-
-    act(() => tree.unmount());
-  });
-});
-
-// A committed swipe-move must expose its tappable inline-Undo through ONE kind of
-// affordance: the `PendingMoveRow` confirm strip (accessible "Undo move to
-// <circle>"). This is the contract behind the on-device HUD investigation — the diagnostic build
-// read `mnt:0` (PendingMoveRow never mounted) while an inline "Undo" was still
-// visible, implicating the SECOND, DECORATIVE "Undo" in a `CircleContactCard`
-// reveal band (the `hintUndo` cluster), which has NO press handler. That band is
-// only revealed by a real native drag, so it can't be exercised here (the gesture
-// builders are inert no-ops in jsdom); this test instead pins the observable
-// contract — after `onMoveCommit`, the ONLY thing carrying an Undo *handler* is
-// the strip — and documents why the broadened HUD (cmt/rvl counters) ships to
-// capture the native truth the DOM can't reproduce.
-describe('Circles swipe move ▸ the strip is the sole tappable inline-Undo after a commit', () => {
-  afterEach(() => {
-    mockPeople = [];
-    mockSettings = {};
-    (setCircleQuiet as jest.Mock).mockClear();
-  });
-
-  it('should register the PendingMoveRow strip as the sole Undo *handler* on a committed move', () => {
+  it('should surface exactly one Undo — a Pressable snackbar with no competing in-row RNGH strip', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
     const inner = cardFor(tree, 'inner');
     expect(inner).toBeDefined();
 
-    // Before any swipe there is no inline Undo affordance at all.
+    // Before any swipe there is no Undo affordance at all.
     expect(pendingUndoButton(tree)).toBeUndefined();
 
     // Commit a swipe move inner → close.
@@ -1952,26 +1776,37 @@ describe('Circles swipe move ▸ the strip is the sole tappable inline-Undo afte
       inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
     });
 
-    // The ONLY thing carrying an Undo *handler* is the `PendingMoveRow` strip
-    // (accessible "Undo move to …" + `onAccessibilityTap`). The reveal-band "Undo"
-    // is decorative text with no press handler, so it is never matched here. (The
-    // pager mounts the source page more than once, so ≥1 strip instance is
-    // expected — the point is that a real handler now exists where before there
-    // was none.)
-    const undoHandlers = tree.root.findAll(
+    // Exactly ONE Undo *control* exists — the snackbar's `Pressable`, which is the
+    // only node carrying an `onPress` handler for that label. It renders once,
+    // outside the pager, unlike the old strip which the pager duplicated per
+    // mounted page. (The label alone also appears on the Pressable's host view, so
+    // we key on the `onPress` handler to count the logical control.)
+    const undoControls = tree.root.findAll(
+      (n) =>
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Undo move to') &&
+        typeof n.props.onPress === 'function',
+    );
+    expect(undoControls).toHaveLength(1);
+
+    // It is a plain Pressable (has `onPress`) and is NOT an in-row gesture strip
+    // (no `onAccessibilityTap` — the removed strip's tap-in-arena activation path).
+    const undo = pendingUndoButton(tree);
+    expect(undo).toBeDefined();
+    expect(undo!.props.accessibilityRole).toBe('button');
+    expect(typeof undo!.props.onPress).toBe('function');
+    const strips = tree.root.findAll(
       (n) =>
         typeof n.props.accessibilityLabel === 'string' &&
         n.props.accessibilityLabel.startsWith('Undo move to') &&
         typeof n.props.onAccessibilityTap === 'function',
     );
-    expect(undoHandlers.length).toBeGreaterThanOrEqual(1);
+    expect(strips).toHaveLength(0);
 
-    // And the first activation of that sole handler OPTIMISTICALLY dismisses the
-    // strip (back to the origin circle), proving the strip — not the decorative
-    // band — is the one wired to undo.
+    // And a single press OPTIMISTICALLY dismisses the snackbar (back to origin).
     (setCircleQuiet as jest.Mock).mockClear();
     act(() => {
-      undoHandlers[0]!.props.onAccessibilityTap();
+      undo!.props.onPress();
     });
     expect(undoingStrips(tree).length).toBe(0);
     expect(pendingUndoButton(tree)).toBeUndefined();

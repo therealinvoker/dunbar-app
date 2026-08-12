@@ -1,8 +1,6 @@
 /// <reference types="jest" />
 
 import {
-  circleListKey,
-  insertPendingGhost,
   isMovingFarther,
   pendingHoldRemaining,
   pendingMoveLabel,
@@ -86,86 +84,6 @@ describe('upsertPendingMove / removePendingMove', () => {
     const result = removePendingMove(empty, 'missing');
 
     expect(result).toBe(empty);
-  });
-});
-
-describe('circleListKey', () => {
-  const move: PendingMove = {
-    id: 'a',
-    from: 'close',
-    to: 'inner',
-    name: 'Ada',
-    fromIndex: 3,
-    committedAt: 1234,
-  };
-
-  it('should prefix pending AND include committedAt when the id has a strip in this circle', () => {
-    const pending = upsertPendingMove(new Map(), move);
-    const key = circleListKey('a', 'close', pending);
-
-    // Per-commit-unique key: the `committedAt` suffix is what stops FlatList from
-    // recycling last cycle's retired cell (and its stale gesture handler) back in.
-    expect(key).toBe('pending:a:1234');
-  });
-
-  it('should return the plain id in the destination circle', () => {
-    const pending = upsertPendingMove(new Map(), move);
-    const key = circleListKey('a', 'inner', pending);
-
-    expect(key).toBe('a');
-  });
-
-  it('should return the plain id when there is no pending move', () => {
-    const key = circleListKey('a', 'close', new Map());
-
-    expect(key).toBe('a');
-  });
-
-  // THE ROOT-CAUSE FIX for the "every other Undo does nothing" bug: swiping the
-  // SAME contact into the SAME circle across consecutive commit→undo cycles must
-  // yield a DIFFERENT pending key each cycle. A recurring key (`pending:a`) let
-  // FlatList reuse the pooled cell it retired last cycle, whose remounted
-  // `GestureDetector` was bound to a stale/detached native view and received no
-  // touches. Because `committedAt` is fresh per commit, the key never recurs, so a
-  // recycled cell can never be reused for the strip.
-  it('should produce a DISTINCT pending key for each successive commit of the same id/circle', () => {
-    // Two commits of the same contact to the same circle, one undo apart, differ
-    // only by their commit timestamp (as they do on device: `committedAt: Date.now()`).
-    const first = circleListKey('a', 'close', upsertPendingMove(new Map(), { ...move, committedAt: 1000 }));
-    const second = circleListKey('a', 'close', upsertPendingMove(new Map(), { ...move, committedAt: 2000 }));
-
-    expect(first).toBe('pending:a:1000');
-    expect(second).toBe('pending:a:2000');
-    expect(first).not.toBe(second);
-  });
-
-  it('should leave the NON-pending (plain-id) key unchanged so only strip rows get the unique key', () => {
-    const pending = upsertPendingMove(new Map(), move);
-
-    // The moved contact's DESTINATION row and every unrelated row keep their plain
-    // id key — cells for those are still recycled normally (only the strip is forced fresh).
-    expect(circleListKey('a', 'inner', pending)).toBe('a');
-    expect(circleListKey('b', 'close', pending)).toBe('b');
-  });
-});
-
-describe('insertPendingGhost', () => {
-  it('should insert at the captured index', () => {
-    const list = insertPendingGhost(['a', 'b', 'c'], 'ghost', 1);
-
-    expect(list).toEqual(['a', 'ghost', 'b', 'c']);
-  });
-
-  it('should clamp past the end to append', () => {
-    const list = insertPendingGhost(['a'], 'ghost', 99);
-
-    expect(list).toEqual(['a', 'ghost']);
-  });
-
-  it('should clamp negative indexes to 0', () => {
-    const list = insertPendingGhost(['a'], 'ghost', -2);
-
-    expect(list).toEqual(['ghost', 'a']);
   });
 });
 
