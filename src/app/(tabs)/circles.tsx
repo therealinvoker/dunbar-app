@@ -140,12 +140,16 @@ import {
   type PendingMove,
 } from '@/lib/pending-move';
 import {
-  buildSectionedRows,
   resolveLetterRowIndex,
   SECTION_HEADER_HEIGHT,
   type SectionedModel,
   type SectionRow,
 } from '@/lib/section-index';
+import {
+  buildSectionedRowsCached,
+  createSectionedCache,
+  createSectionedFoldStats,
+} from '@/lib/section-index-cache';
 import {
   UNDO_DEBUG,
   noteCommit,
@@ -690,6 +694,16 @@ export default function Circles() {
   // across memo recomputes; keyed by circle key (bounded by the registry).
   const sortCacheRef = useRef(createCircleSortCache<Person>());
 
+  // The same idea for the OTHER per-circle derivation: the A-Z sectioned model an
+  // over-threshold circle renders through. `byCircle` deliberately leaves that
+  // circle unsorted (see the bucketing memo below), so its sort lives in
+  // `sectionedByKey` — which re-ran in full on every store bump because its inputs
+  // are freshly-allocated each bucketing pass. On the ~8,300-person Network ring
+  // that was ~8,300 name parses plus an O(n log n) Intl sort per bump, the block
+  // that made a circle pick freeze the JS thread for seconds. See
+  // `section-index-cache`. Held in a ref so it survives across memo recomputes.
+  const sectionedCacheRef = useRef(createSectionedCache<Person>());
+
   // Id of the person pinned in the "You" card, excluded from the circle card
   // lists below so a designated self person never also renders as a friend card
   // in their ring. Null for the synthetic profile-backed self (no imported row
@@ -994,6 +1008,21 @@ export default function Circles() {
   // Sorted and sectioned strictly by GIVEN (first) name inside
   // `buildSectionedRows`, independent of the display-name order.
   const sectionedByKey = useMemo(() => {
+    // Diagnostic-only, and the probe whose ABSENCE hid this memo's cost: the
+    // `PERF bucketing` timer brackets only the bucketing memo, which deliberately
+    // leaves an over-threshold circle unsorted for `buildSectionedRows` to order —
+    // so the board's single most expensive pass was the one nothing timed. The
+    // fold/full/reuse split says directly whether the expensive path ran.
+    // eslint-disable-next-line react-hooks/purity -- diagnostic-only wall-clock read; gated OFF in production and never feeds render output
+    const sectionT0 = UNDO_DEBUG ? Date.now() : 0;
+    // Persistent per-circle sectioned-model cache. Read once here as a
+    // memoization store, not render-affecting state — the fold's output is fully
+    // determined by its inputs (`compareSectionMembers` is a strict total order,
+    // so a fold and a full build agree exactly); the cache only makes it cheap.
+    // This component already opts out of the compiler (`'use no memo'`).
+    // eslint-disable-next-line react-hooks/refs -- memoization cache held in a ref; folds the sectioned model incrementally without affecting render output
+    const sectionedCache = sectionedCacheRef.current;
+    const stats = createSectionedFoldStats();
     const out: Record<string, SectionedModel<Person> | null> = {};
     for (const key of ORDER) {
       const pooled = pooledByCircle[key] ?? EMPTY_POOLED_PEOPLE;
@@ -1004,10 +1033,35 @@ export default function Circles() {
       // shared circle's pool can push an otherwise-small circle over the line
       // too — `buildSectionedRows` re-sorts everything it's given, so appending
       // the (already de-duped) pooled cards here is enough to section them.
-      out[key] =
-        sortIsDefault && (counts[key] ?? 0) + pooled.length > SECTION_THRESHOLD
-          ? buildSectionedRows([...(byCircle[key] ?? []), ...pooled], getPersonName)
-          : null;
+      const personal = byCircle[key] ?? EMPTY_POOLED_PEOPLE;
+      if (!(sortIsDefault && (counts[key] ?? 0) + pooled.length > SECTION_THRESHOLD)) {
+        out[key] = null;
+        continue;
+      }
+      // Avoid the concat in the overwhelmingly common no-pooled case: it would
+      // hand the cache a fresh array of the same members every pass, which costs a
+      // wasted linear scan (the fold is keyed on the MEMBERS' references, not the
+      // array's, so it still reuses correctly — just not for free).
+      const members = pooled.length ? [...personal, ...pooled] : personal;
+      // Incremental: reuse the cached A-Z order for this circle and fold in only
+      // the changed rows, instead of re-parsing and re-collating every member on
+      // every store bump. Returns the SAME model object when nothing changed, so
+      // the list below is handed identical `data` and skips too. See
+      // `section-index-cache`.
+      out[key] = buildSectionedRowsCached(
+        sectionedCache,
+        key,
+        members,
+        getPersonName,
+        getPersonId,
+        getPersonName,
+        stats,
+      );
+    }
+    if (UNDO_DEBUG) {
+      const tail = `full=${stats.full} fold=${stats.fold} reuse=${stats.reuse}`;
+      // eslint-disable-next-line react-hooks/purity -- diagnostic-only wall-clock read; gated OFF in production and never feeds render output
+      notePerf(`sectioned ${Date.now() - sectionT0}ms ${tail}`);
     }
     return out;
   }, [byCircle, counts, ORDER, sortIsDefault, pooledByCircle]);
@@ -2682,6 +2736,12 @@ export default function Circles() {
 
 /** Sort/section key source for the A-Z scroller: a person's stored name. */
 const getPersonName = (p: Person) => p.name;
+
+/**
+ * Identity source for the A-Z scroller's incremental cache: it folds changes per
+ * member, and breaks same-name ties on this so a folded order matches a full one.
+ */
+const getPersonId = (p: Person) => p.id;
 
 /**
  * The "+ Friend" / "+ Circle" add actions, styled as chips to match the sort

@@ -262,6 +262,23 @@ export function render(): TestRenderer.ReactTestRenderer {
   return tree;
 }
 
+/**
+ * Re-render the mounted board, picking up whatever `setMockPeople` now returns —
+ * the harness stand-in for a store-version bump. Used to reproduce the case that
+ * dominates on device: a background write hands back a FRESH people array holding
+ * the very same person objects, so every per-circle derivation re-runs even though
+ * nobody actually changed.
+ */
+export function rerender(tree: TestRenderer.ReactTestRenderer): void {
+  act(() => {
+    tree.update(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <Circles />
+      </SafeAreaProvider>,
+    );
+  });
+}
+
 export const contactCards = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll(
     (n) =>

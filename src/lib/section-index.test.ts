@@ -74,6 +74,35 @@ describe('buildSectionedRows', () => {
     expect(names).toEqual(['Ada Zephyr', 'Bea Adams', 'Cara Bell']);
   });
 
+  // Sorting on the given name ALONE left every same-first-name group in whatever
+  // order the caller happened to pass, so the same ring could assemble two ways —
+  // which is also what made an incremental rebuild impossible to prove correct
+  // against a full one (see `section-index-cache`). Ties now fall to the full name.
+  it('should break same-given-name ties by full name, so the order is total', () => {
+    const members: Contact[] = [
+      { name: 'John Smith' },
+      { name: 'John Adams' },
+      { name: 'John Brown' },
+    ];
+
+    const { rows } = buildSectionedRows(members, getName);
+    const names = rows.filter((r): r is Extract<SectionRow<Contact>, { type: 'row' }> => r.type === 'row').map((r) => r.person.name);
+
+    expect(names).toEqual(['John Adams', 'John Brown', 'John Smith']);
+  });
+
+  it('should order fully-identical names by id so a rebuild is deterministic', () => {
+    const members = [
+      { name: 'Sam Kay', id: 'b' },
+      { name: 'Sam Kay', id: 'a' },
+    ];
+
+    const { rows } = buildSectionedRows(members, (m) => m.name, (m) => m.id);
+    const ids = rows.filter((r) => r.type === 'row').map((r) => r.person.id);
+
+    expect(ids).toEqual(['a', 'b']);
+  });
+
   it('should sort a last-first input by its given name', () => {
     const members: Contact[] = [
       { name: 'Zephyr, Ada' },

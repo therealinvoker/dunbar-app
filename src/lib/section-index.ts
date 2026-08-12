@@ -69,26 +69,65 @@ export function sectionLetter(name: string): string {
 }
 
 /**
- * Flatten already-membership-scoped `members` into an A–Z (by first name)
- * sectioned model. Members are sorted here by first name (case-insensitive)
- * rather than assuming an incoming order, so callers can pass the raw circle
- * bucket. `getName` extracts each item's stored name.
+ * One member with its sort/section key resolved. Name parsing is the expensive
+ * part of building the model, so it is done exactly ONCE per member and carried
+ * here — which also lets {@link section-index-cache} reuse a parse across
+ * rebuilds instead of redoing all of them.
+ *
+ * `name` is the RAW name the key was derived from, kept so a cache can tell "same
+ * person, new object reference" (reuse the parse) from "renamed" (re-parse) with
+ * a string compare.
  */
-export function buildSectionedRows<T>(
-  members: readonly T[],
-  getName: (item: T) => string,
-): SectionedModel<T> {
-  // Derive each member's given name (and its section letter) exactly ONCE, then
-  // sort on the cached string. Name parsing is comparatively expensive, so
-  // resolving it up front turns a large circle's cost from O(n log n) parses
-  // (two per comparison) into O(n) — the difference between a smooth reload and
-  // a visible stutter when a >200 circle re-buckets on a store bump.
-  const decorated = members.map((item) => {
-    const first = firstNameOf(getName(item));
-    return { item, first, letter: letterOfFirstName(first) };
-  });
-  decorated.sort((a, b) => a.first.localeCompare(b.first, undefined, { sensitivity: 'base' }));
+export type DecoratedMember<T> = {
+  item: T;
+  /** The GIVEN (first) name this member sorts and sections under. */
+  first: string;
+  /** `first`'s section letter (A–Z, else `#`). */
+  letter: string;
+  /** The raw name `first` was parsed from. */
+  name: string;
+  /** Stable identity, for caches that fold changes by member. `''` when unavailable. */
+  id: string;
+};
 
+/** Resolve one member's sort/section key. The only name-parsing step. */
+export function decorateSectionMember<T>(item: T, name: string, id: string): DecoratedMember<T> {
+  const first = firstNameOf(name);
+  return { item, first, letter: letterOfFirstName(first), name, id };
+}
+
+/**
+ * Order two resolved members: given name first (case-insensitive), then full
+ * name, then id.
+ *
+ * The tiebreaks make this a STRICT TOTAL ORDER, which is what lets a cache fold a
+ * change into an existing order and land byte-identical to a full rebuild (see
+ * {@link section-index-cache}). Sorting on the given name alone left every
+ * same-first-name group ("all the Johns") in whatever order the database scan
+ * happened to return, so the same list could legitimately assemble two ways and
+ * no incremental update could be proven correct against a full one. Falling back
+ * to the full name also just reads better: within one first name, members now run
+ * alphabetically by surname instead of arbitrarily.
+ */
+export function compareSectionMembers<T>(a: DecoratedMember<T>, b: DecoratedMember<T>): number {
+  const byFirst = a.first.localeCompare(b.first, undefined, { sensitivity: 'base' });
+  if (byFirst !== 0) return byFirst;
+  const byName = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  if (byName !== 0) return byName;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/**
+ * Flatten an ALREADY-SORTED decorated list into the rendered model: interleaved
+ * headers/rows, sticky indices, letter maps and the prefix-sum geometry.
+ *
+ * Split out from {@link buildSectionedRows} so a cache that folded a change into
+ * its own order can assemble the model without re-sorting. Deliberately cheap:
+ * allocation and integer arithmetic only — no name parsing, no collation.
+ */
+export function assembleSectionedModel<T>(
+  decorated: readonly DecoratedMember<T>[],
+): SectionedModel<T> {
   const rows: SectionRow<T>[] = [];
   const stickyHeaderIndices: number[] = [];
   const letterToRowIndex: Record<string, number> = {};
@@ -115,6 +154,34 @@ export function buildSectionedRows<T>(
   }
 
   return { rows, stickyHeaderIndices, offsets, letterToRowIndex, letters };
+}
+
+/**
+ * Flatten already-membership-scoped `members` into an A–Z (by first name)
+ * sectioned model. Members are sorted here by first name (case-insensitive)
+ * rather than assuming an incoming order, so callers can pass the raw circle
+ * bucket. `getName` extracts each item's stored name; `getId` its stable
+ * identity, used only to break ties into a total order.
+ *
+ * COST: O(n) name parses + an O(n log n) collating sort. On a circle of a few
+ * thousand that is a multi-second JS-thread block, so a caller that rebuilds on
+ * every store change wants {@link buildSectionedRowsCached} instead.
+ */
+export function buildSectionedRows<T>(
+  members: readonly T[],
+  getName: (item: T) => string,
+  getId: (item: T) => string = () => '',
+): SectionedModel<T> {
+  // Derive each member's given name (and its section letter) exactly ONCE, then
+  // sort on the cached string. Name parsing is comparatively expensive, so
+  // resolving it up front turns a large circle's cost from O(n log n) parses
+  // (two per comparison) into O(n) — the difference between a smooth reload and
+  // a visible stutter when a >200 circle re-buckets on a store bump.
+  const decorated = members.map((item) =>
+    decorateSectionMember(item, getName(item), getId(item)),
+  );
+  decorated.sort(compareSectionMembers);
+  return assembleSectionedModel(decorated);
 }
 
 /**
