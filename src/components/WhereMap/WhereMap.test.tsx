@@ -4,7 +4,12 @@ import TestRenderer, { act } from 'react-test-renderer';
 import { BrightColors } from '@/constants/theme';
 import { type PlaceMarker } from '@/lib/place-markers';
 
-import { LAST_KNOWN_MARKER_ID, WhereMap, type WhereMapProps } from './WhereMap';
+import {
+  focusedPinNorthOffset,
+  LAST_KNOWN_MARKER_ID,
+  WhereMap,
+  type WhereMapProps,
+} from './WhereMap';
 
 // Read the pin SVG sources at test time to assert their styling. This project has
 // no @types/node, so `fs`/`path` come in via require (any-typed) and __dirname is
@@ -78,6 +83,13 @@ const MARKERS: readonly PlaceMarker[] = [
 const FOCUSED_MARKERS: readonly PlaceMarker[] = [
   { location: 'Seattle, WA', lat: 47.61, lng: -122.33, focused: true },
   { location: 'Portland, OR', lat: 45.52, lng: -122.68 },
+];
+
+// Same two places but with Portland focused instead, to prove the north lift
+// FOLLOWS the focus (moves to the new pin; the old one returns to its true spot).
+const FOCUSED_MARKERS_PORTLAND: readonly PlaceMarker[] = [
+  { location: 'Seattle, WA', lat: 47.61, lng: -122.33 },
+  { location: 'Portland, OR', lat: 45.52, lng: -122.68, focused: true },
 ];
 
 const FALLBACK = { coordinates: { latitude: 45.9, longitude: -122.5 }, zoom: 8 };
@@ -212,6 +224,107 @@ describe('WhereMap focused (active) pin ordering', () => {
 
     expect(focusedPins).toHaveLength(1);
     expect(list[list.length - 1]?.focused).toBe(true);
+  });
+});
+
+// The user asked to "raise the pin up a bit so it's not buried" (no z-order/
+// selection). We nudge ONLY the focused pin's RENDERED coordinate north so its head
+// pokes above overlapping base pins; tap→scrub and recenter still use the TRUE spot.
+describe('focusedPinNorthOffset', () => {
+  it('lifts the pin north (positive) for a finite zoom', () => {
+    expect(focusedPinNorthOffset(9, 49.2)).toBeGreaterThan(0);
+  });
+
+  it('returns 0 when the zoom is unknown (pre-first-frame), keeping the true spot', () => {
+    expect(focusedPinNorthOffset(undefined, 49.2)).toBe(0);
+  });
+
+  it('shrinks as you zoom in so the on-screen lift stays ~constant', () => {
+    const wide = focusedPinNorthOffset(9, 49.2);
+    const close = focusedPinNorthOffset(13, 49.2);
+
+    expect(close).toBeLessThan(wide);
+    // Halves per zoom step (offset ∝ 1 / 2^zoom).
+    expect(focusedPinNorthOffset(10, 49.2)).toBeCloseTo(wide / 2, 6);
+  });
+});
+
+describe('WhereMap raises the focused pin (north-nudged coordinate)', () => {
+  beforeEach(() => {
+    mockAppleView.props = null;
+    mockSetCameraPosition.mockClear();
+  });
+
+  it('renders the focused pin NORTH of its true coordinate, base pins unchanged', () => {
+    render({ markers: FOCUSED_MARKERS, followMarker: FOCUSED_MARKERS[0], followFallback: undefined });
+
+    const focused = annotations().find((a) => a.focused === true);
+    const base = annotations().find((a) => a.id === 'Portland, OR');
+    // initialCamera.zoom = 12 → the seed zoomLevel used for the offset.
+    const expectedLift = focusedPinNorthOffset(12, 47.61);
+
+    expect(expectedLift).toBeGreaterThan(0);
+    expect(focused?.coordinates?.latitude).toBeCloseTo(47.61 + expectedLift, 6);
+    expect(focused?.coordinates?.longitude).toBe(-122.33); // longitude untouched
+    // Non-focused pin keeps its EXACT coordinate.
+    expect(base?.coordinates?.latitude).toBe(45.52);
+  });
+
+  it('still centers the camera on the TRUE focused coordinate, not the lifted one', () => {
+    render({ markers: FOCUSED_MARKERS, followMarker: FOCUSED_MARKERS[0], followFallback: undefined });
+
+    const call = mockSetCameraPosition.mock.calls.at(-1)?.[0];
+    expect(call?.coordinates).toEqual({ latitude: 47.61, longitude: -122.33 });
+  });
+
+  it('still maps a tap on the lifted pin to its real place (id unchanged)', () => {
+    const onMarkerClick = jest.fn();
+    render({
+      markers: FOCUSED_MARKERS,
+      followMarker: FOCUSED_MARKERS[0],
+      followFallback: undefined,
+      onMarkerClick,
+    });
+
+    act(() => {
+      mockAppleView.props?.onAnnotationClick?.({ id: 'Seattle, WA' });
+    });
+
+    expect(onMarkerClick).toHaveBeenCalledWith('Seattle, WA');
+  });
+
+  it('moves the lift to the newly focused pin on scrub; the old one returns to true', () => {
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(
+        <WhereMap {...baseProps} markers={FOCUSED_MARKERS} followMarker={FOCUSED_MARKERS[0]} />,
+      );
+    });
+
+    act(() => {
+      tree.update(
+        <WhereMap
+          {...baseProps}
+          markers={FOCUSED_MARKERS_PORTLAND}
+          followMarker={FOCUSED_MARKERS_PORTLAND[1]}
+        />,
+      );
+    });
+
+    const focused = annotations().find((a) => a.focused === true);
+    const seattle = annotations().find((a) => a.id === 'Seattle, WA');
+
+    // Portland is now focused → lifted north; Seattle is back to its true latitude.
+    expect(focused?.id).toBe('Portland, OR');
+    expect(focused?.coordinates?.latitude).toBeCloseTo(45.52 + focusedPinNorthOffset(12, 45.52), 6);
+    expect(seattle?.coordinates?.latitude).toBe(47.61);
+  });
+
+  it('does NOT lift the fallback (last-known) pin — it stays at its true coordinate', () => {
+    render({ followMarker: undefined, followFallback: FALLBACK });
+
+    const fallback = annotations().find((a) => a.id === LAST_KNOWN_MARKER_ID);
+    expect(fallback?.coordinates).toEqual(FALLBACK.coordinates);
   });
 });
 

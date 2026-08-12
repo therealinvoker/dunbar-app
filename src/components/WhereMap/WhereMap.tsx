@@ -1,5 +1,13 @@
 import { useImage } from 'expo-image';
-import { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useRef } from 'react';
+import {
+  Component,
+  type ErrorInfo,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 
 import { type Palette } from '@/constants/theme';
@@ -97,6 +105,34 @@ const CAMERA_THROTTLE_MS = 80;
 const CAMERA_ANIMATION_MS = 350;
 
 /**
+ * How far NORTH to nudge the RENDERED coordinate of the focused (red) pin so its
+ * head pokes ABOVE overlapping base pins in a dense cluster, expressed as a
+ * fraction of the viewport's (cos-corrected) longitude span. iOS has no z-order
+ * or pixel-anchor prop on annotations (verified in expo-maps@56.0.7), so a
+ * coordinate nudge is the only lever. Deriving from the viewport span (below)
+ * keeps the ON-SCREEN lift roughly constant across zooms — the offset shrinks as
+ * you zoom in, instead of a fixed degree offset that would fling the pin far
+ * north at street level. ~0.05 ≈ a couple % of the map height (a pin-head or so).
+ * Tuned around the metro/city zooms the user lands on (DEFAULT_RESTING_ZOOM = 9);
+ * on-device tweakable via this one constant.
+ */
+const FOCUSED_PIN_LIFT_FRACTION = 0.05;
+
+/**
+ * Latitude delta (degrees, north-positive) to lift the focused pin at the current
+ * zoom. expo-maps' `zoom` is `log2(360 / viewportLongitudeSpan)` (see
+ * `AppleMapsViewiOS18.swift` `onMapCameraChange`), so the viewport spans
+ * `360 / 2^zoom` degrees of longitude; we lift by a small fraction of that,
+ * cos-corrected to latitude so the screen lift is even-handed by latitude. Returns
+ * 0 when the zoom is unknown (pre-first-frame) so the pin stays at its true spot.
+ */
+export function focusedPinNorthOffset(zoom: number | undefined, lat: number): number {
+  if (typeof zoom !== 'number' || !Number.isFinite(zoom)) return 0;
+  const longitudeSpan = 360 / Math.pow(2, zoom);
+  return FOCUSED_PIN_LIFT_FRACTION * longitudeSpan * Math.cos((lat * Math.PI) / 180);
+}
+
+/**
  * Marker id for the fallback (last-known / approximate) pin. Deliberately not a
  * real place string, so a tap on it resolves to no meet-up (`focusIndexForPlace`
  * returns -1) and is a safe no-op instead of scrubbing the timeline.
@@ -166,8 +202,22 @@ function WhereMapInner({
   // the user (or the default framing) is currently at. A ref — not state — so
   // updating it never re-renders the map or re-runs the move effect.
   const currentZoomRef = useRef<number | undefined>(initialCamera?.zoom);
+  // A RENDER-visible copy of the zoom (rounded), used ONLY to recompute the focused
+  // pin's north lift so the on-screen lift stays ~constant as the user zooms. Kept
+  // separate from `currentZoomRef` (which drives the camera-follow effect) and
+  // deliberately NOT a dependency of that effect, so recomputing the lift never
+  // re-fires a camera move. `onCameraMove` fires once per gesture END, and we bail
+  // when the rounded zoom is unchanged, so this re-renders at most once per zoom
+  // step — cheap.
+  const [zoomLevel, setZoomLevel] = useState<number | undefined>(
+    initialCamera?.zoom != null ? Math.round(initialCamera.zoom) : undefined,
+  );
   const handleCameraMove = (e: { zoom?: number }): void => {
-    if (typeof e?.zoom === 'number') currentZoomRef.current = e.zoom;
+    if (typeof e?.zoom === 'number') {
+      currentZoomRef.current = e.zoom;
+      const rounded = Math.round(e.zoom);
+      setZoomLevel((prev) => (prev === rounded ? prev : rounded));
+    }
   };
 
   // Drive the map's appearance from the APP's resolved light/dark theme, not the
@@ -296,11 +346,19 @@ function WhereMapInner({
               icon: basePinIcon,
               focused: false,
             })),
-            // Focused pin LAST → composites above overlapping neighbors.
+            // Focused pin: nudge the RENDERED coordinate NORTH so its head pokes
+            // above overlapping base pins (iOS has no z-order/anchor prop). Only the
+            // drawn coordinate moves — `id`/`title` (tap → scrub) and the follow
+            // camera (which uses `followMarker`'s TRUE coords) are untouched, so a
+            // tap still selects this place and recentering still centers on the real
+            // spot. Non-focused pins keep their exact coordinates. Also placed LAST.
             ...focusedMarkers.map((m) => ({
               id: m.location,
               title: m.location,
-              coordinates: { latitude: m.lat, longitude: m.lng },
+              coordinates: {
+                latitude: m.lat + focusedPinNorthOffset(zoomLevel, m.lat),
+                longitude: m.lng,
+              },
               icon: focusedPinIcon,
               focused: true,
             })),
