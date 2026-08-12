@@ -25,6 +25,9 @@ import { type ReachChannel, useReachOut } from '@/hooks/use-reach-out';
 import { useCircleMap, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import { formatPhonePretty, relativeDayLabel } from '@/lib/format';
 import { deriveNote } from '@/lib/rhythm';
+// TEMPORARY (picker-latency diagnostic): stamps the launcher press so the picker
+// can report its open/ready milestones as a delta. Remove with the diagnostic.
+import { notePickerPress } from '@/lib/undo-debug';
 
 /**
  * How long the rewarding "Reached out ✓" state holds before the card fades, and
@@ -199,7 +202,10 @@ export const TodayConnectCard = memo(function TodayConnectCard({
             {/* Separate tap target: opens the circle picker instead of navigating. */}
             <Animated.View style={circleWiggle}>
               <Pressable
-                onPress={() => setPickerVisible(true)}
+                onPress={() => {
+                  notePickerPress();
+                  setPickerVisible(true);
+                }}
                 style={[styles.circlePill, { backgroundColor: circle.tint }]}
                 accessibilityRole="button"
                 accessibilityLabel={`Circle: ${circle.label}. Tap to change.`}>

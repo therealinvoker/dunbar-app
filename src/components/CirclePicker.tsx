@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import {
   Modal,
   Platform,
@@ -14,9 +14,13 @@ import { CircleList } from '@/components/CircleList';
 import { Popover } from '@/components/Popover';
 import { Body, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
+import { getCirclesSync } from '@/data/circles';
 import type { PersonSharedCircleLink } from '@/hooks/use-person-shared-circles';
 import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
+// TEMPORARY (picker-latency diagnostic): press → open → ready breadcrumbs on the
+// same LAN-forwarded buffer as the rest of the probes. Remove with the diagnostic.
+import { notePickerOpen, notePickerReady } from '@/lib/undo-debug';
 
 /**
  * Circle keys never offered as a move destination. The intake ("New and
@@ -144,6 +148,28 @@ export function sharedRowAccessibilityLabel(
   return `${circleName} shared circle. Tap to add ${who} to it. Their own circle won't change.`;
 }
 
+/**
+ * TEMPORARY (picker-latency diagnostic). PURE: how many rows the open sheet
+ * offers — the live circles it did NOT exclude (mirroring `CircleList`'s own
+ * filter, so the count is what is actually on screen) plus one row per shared
+ * circle. Pure and read only at the two moments a probe fires: a hook here would
+ * re-resolve the circle registry on every store bump for every mounted picker,
+ * which is precisely the kind of idle background work these probes exist to hunt.
+ * Remove with the diagnostic.
+ */
+export function pickerOptionCount(
+  liveKeys: readonly string[],
+  excludeKeys: readonly string[],
+  sharedCircles?: readonly PersonSharedCircleLink[],
+): number {
+  return (
+    liveKeys.filter((key) => !excludeKeys.includes(key)).length + (sharedCircles?.length ?? 0)
+  );
+}
+
+/** TEMPORARY (picker-latency diagnostic): the live registry's keys, unresolved. */
+const liveCircleKeys = (): string[] => getCirclesSync().map((circle) => circle.key);
+
 type Props = {
   visible: boolean;
   /** the person being moved — shown in the title and highlighted as current */
@@ -199,10 +225,48 @@ export function CirclePicker({
     [sharedCircles, current],
   );
 
+  // ── TEMPORARY picker-latency probes ────────────────────────────────────────
+  // Both milestones are LATCHED per open, so the option count settling or a
+  // rotation re-layout can't re-log them. The latches (rather than a trimmed
+  // dependency list) are deliberate: suppressing `react-hooks/exhaustive-deps`
+  // here would make the React Compiler skip optimizing this very component, which
+  // is the opposite of what these probes exist to measure.
+  const openLogged = useRef(false);
+  const readyLogged = useRef(false);
+  useEffect(() => {
+    if (!visible) {
+      openLogged.current = false;
+      readyLogged.current = false;
+      return;
+    }
+    if (openLogged.current) return;
+    openLogged.current = true;
+    // First commit in which the sheet is mounted: how long the press took to
+    // become a picker.
+    notePickerOpen(pickerOptionCount(liveCircleKeys(), excludeKeys, sharedCircles));
+  }, [visible, excludeKeys, sharedCircles]);
+  const noteListLaidOut = () => {
+    if (readyLogged.current) return;
+    readyLogged.current = true;
+    notePickerReady(pickerOptionCount(liveCircleKeys(), excludeKeys, sharedCircles));
+  };
+
   // Shared inner content — identical on native and web so the two branches stay
   // in sync. Native wraps it in the bottom-sheet chrome; web (desktop) renders it
   // in a Popover anchored to the trigger.
-  const body = (
+  //
+  // Built ONLY while the sheet is on screen. Both wrappers already render nothing
+  // when hidden (RN's `Modal` returns null, so does `Popover`), so a closed picker
+  // was constructing a tree — header, every option row, every shared row with its
+  // own closures and style arrays — that was thrown away unrendered. And it did so
+  // REPEATEDLY: this content memoizes on `useCircleColors()` and on the
+  // shared-circle links, and both mint a fresh identity on every store-version
+  // bump, so every background write rebuilt it once per mounted picker (the person
+  // card's, plus one per card in the Today deck) while the user was looking at
+  // something else. Gating on `visible` moves that build to the one moment it is
+  // needed — the open, which was going to mount these very elements anyway — so
+  // nothing on screen looks or times differently, and a closed picker is free.
+  const body = visible ? (
     <>
       {/* With a shared section the title spans BOTH lists, so it can't say "Move … to" any more:
           tapping a shared circle copies the person into a pool and moves nobody. It names the
@@ -227,7 +291,9 @@ export function CirclePicker({
           anyone with a few custom circles, and hiding it is what let the shared section disappear
           with nothing to suggest there was more below. Cancel lives OUTSIDE this ScrollView so it
           stays reachable no matter how tall the list gets. */}
-      <ScrollView style={[styles.options, { maxHeight: pickerListMaxHeight(viewportHeight) }]}>
+      <ScrollView
+        onLayout={noteListLaidOut}
+        style={[styles.options, { maxHeight: pickerListMaxHeight(viewportHeight) }]}>
         {/* The live registry (built-ins + user-created) drives the options
             via CircleList's default, so a newly-added circle appears here.
             The intake ("New Friends") circle is excluded — it's never a
@@ -324,7 +390,7 @@ export function CirclePicker({
         <Body style={styles.cancelText}>Cancel</Body>
       </Pressable>
     </>
-  );
+  ) : null;
 
   // Desktop web: a themed popover near the trigger instead of a bottom sheet.
   if (Platform.OS === 'web') {

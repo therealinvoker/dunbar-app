@@ -12,6 +12,7 @@ import { PrimaryEmailPicker } from '@/components/PrimaryEmailPicker';
 import type { InfoRequest, Person } from '@/data/types';
 import { CONTACTS_WRITEBACK_PROMPT_SEEN_KEY } from '@/lib/contacts-writeback-prompt';
 import { formatPhonePretty } from '@/lib/format';
+import { getUndoDebugEvents } from '@/lib/undo-debug';
 
 import PersonDetail from './[id]';
 
@@ -431,6 +432,24 @@ describe('PersonDetail circle picker', () => {
     const picker = tree.root.findByType(CirclePicker);
 
     expect(picker.props.visible).toBe(true);
+  });
+
+  // TEMPORARY (picker-latency diagnostic). The press stamps the clock the picker's
+  // own `open`/`ready` lines are measured against, so without it the log can't tell
+  // a slow button from a slow sheet. Delete with the probes themselves.
+  it('should stamp the launcher press so the picker can report its open as a delta', () => {
+    const tree = render();
+
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+
+    const lines = getUndoDebugEvents().map((e) => e.line);
+
+    expect(lines).toContain('PICKER press');
+    expect(lines.filter((line) => line.startsWith('PICKER open')).at(-1)).toMatch(
+      /^PICKER open \+\d+ms n=\d+$/,
+    );
   });
 
   it('should apply the picked circle optimistically via setCircle', () => {

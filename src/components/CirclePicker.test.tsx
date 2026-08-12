@@ -2,10 +2,13 @@
 import { Dimensions, Modal, Platform, ScrollView, StyleSheet } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
+import { getUndoDebugEvents, notePickerPress } from '@/lib/undo-debug';
+
 import {
   CirclePicker,
   personalCircleExcludeKeys,
   pickerListMaxHeight,
+  pickerOptionCount,
   pickerTitle,
   sharedCircleDisplayName,
   sharedRowAccessibilityLabel,
@@ -760,5 +763,110 @@ describe('CirclePicker dedupe of mapped circles', () => {
     const personal = labels(tree).filter((label) => label.startsWith('Close'));
 
     expect(personal.length).toBeGreaterThan(0);
+  });
+});
+
+// PERF. A hidden `Modal` renders nothing, so the sheet's contents were built and
+// thrown away — and rebuilt on EVERY store-version bump, since the content
+// memoizes on the circle colours and the shared-circle links and both mint a
+// fresh identity per bump. With one picker mounted per person card and one per
+// card in the Today deck, that was steady background work on the JS thread the
+// launcher tap has to share. The tree handed to the Modal is the observable:
+// `findByType(Modal)` sees the element even though it renders null.
+describe('CirclePicker while closed', () => {
+  /** The unrendered element tree the Modal was handed. */
+  const sheetTree = (tree: TestRenderer.ReactTestRenderer): unknown =>
+    tree.root.findByType(Modal).props.children;
+
+  /** Whether an UNRENDERED element tree contains an element of `type` anywhere. */
+  const treeHasType = (node: unknown, type: unknown): boolean => {
+    if (Array.isArray(node)) return node.some((child) => treeHasType(child, type));
+    if (!node || typeof node !== 'object') return false;
+    const element = node as { type?: unknown; props?: { children?: unknown } };
+    if (element.type === type) return true;
+    return treeHasType(element.props?.children, type);
+  };
+
+  const props = {
+    name: 'Ada',
+    current: 'inner',
+    onSelect: jest.fn(),
+    onCancel: jest.fn(),
+    onToggleShared: jest.fn(),
+    sharedCircles: [
+      { sharedCircleId: 'sc-a', name: 'Book club', isMember: true, localCircleKey: 'cabin' },
+    ],
+  };
+
+  it('should build no sheet content at all', () => {
+    const tree = render(<CirclePicker visible={false} {...props} />);
+
+    // The option list is the bulk of the sheet — header, rows, shared rows all
+    // live inside it, so its absence stands in for the whole tree.
+    expect(treeHasType(sheetTree(tree), ScrollView)).toBe(false);
+  });
+
+  it('should build the sheet content once it opens', () => {
+    const tree = render(<CirclePicker visible {...props} />);
+
+    expect(treeHasType(sheetTree(tree), ScrollView)).toBe(true);
+  });
+});
+
+// TEMPORARY (picker-latency diagnostic). Delete with the probes themselves.
+describe('pickerOptionCount', () => {
+  it('should count the circles on offer plus every shared row', () => {
+    expect(
+      pickerOptionCount(['inner', 'close', 'contact', 'new'], ['new'], [
+        { sharedCircleId: 'sc-a', name: 'Book club', isMember: true },
+      ]),
+    ).toBe(4);
+  });
+
+  it('should count the offered circles alone when there is no shared section', () => {
+    expect(pickerOptionCount(['inner', 'close', 'new'], ['new'])).toBe(2);
+  });
+});
+
+describe('CirclePicker latency probes', () => {
+  // The probes share one process-wide ring buffer, and every render in this file
+  // logs an open — so a probe assertion reads the LAST matching line, not the first.
+  const linesStartingWith = (prefix: string): string[] =>
+    getUndoDebugEvents()
+      .map((e) => e.line)
+      .filter((line) => line.startsWith(prefix));
+
+  it('should report the open as a delta from the launcher press, with the option count', () => {
+    notePickerPress();
+
+    const tree = render(
+      <CirclePicker visible name="Ada" current="inner" onSelect={jest.fn()} onCancel={jest.fn()} />,
+    );
+
+    const open = linesStartingWith('PICKER open').at(-1);
+
+    expect(open).toMatch(/^PICKER open \+\d+ms n=\d+$/);
+    // The count is the rows actually offered, so a slow open can be read against
+    // the size of the thing being built.
+    expect(open).toContain(`n=${rows(tree).length}`);
+  });
+
+  it('should report ready when the option list first lays out, and only then', () => {
+    notePickerPress();
+    const tree = render(
+      <CirclePicker visible name="Ada" current="inner" onSelect={jest.fn()} onCancel={jest.fn()} />,
+    );
+
+    const beforeLayout = linesStartingWith('PICKER ready');
+    act(() => {
+      // Two layouts — a rotation or a resize re-fires this; only the first counts.
+      tree.root.findByType(ScrollView).props.onLayout();
+      tree.root.findByType(ScrollView).props.onLayout();
+    });
+    const afterLayout = linesStartingWith('PICKER ready');
+
+    expect(beforeLayout).toHaveLength(0);
+    expect(afterLayout).toHaveLength(1);
+    expect(afterLayout[0]).toMatch(/^PICKER ready \+\d+ms n=\d+$/);
   });
 });

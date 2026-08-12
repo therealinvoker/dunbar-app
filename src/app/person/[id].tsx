@@ -93,6 +93,9 @@ import {
 import { isDesktopShell } from '@/lib/desktop-shell';
 import { FIELD_CHIP_LABELS, hasInfoField, INFO_FIELD_ORDER } from '@/lib/info-request';
 import { formatPhonePretty, normalizeEmail, relativeDayLabel } from '@/lib/format';
+// TEMPORARY (picker-latency diagnostic): stamps the launcher press so the picker
+// can report its open/ready milestones as a delta. Remove with the diagnostic.
+import { notePickerPress } from '@/lib/undo-debug';
 
 /** Diameter of the placeholder avatar shown in the enlarged photo viewer when
  *  the friend has no photo yet. */
@@ -910,7 +913,10 @@ export default function PersonDetail() {
         <Animated.View style={circleWiggle}>
           <Pressable
             style={styles.contactRow}
-            onPress={() => setPickerVisible(true)}
+            onPress={() => {
+              notePickerPress();
+              setPickerVisible(true);
+            }}
             accessibilityRole="button"
             accessibilityLabel={circleRowLabel(selectedMeta.label, sharedNames)}>
             <Muted style={styles.contactLabel}>Circle</Muted>

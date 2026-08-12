@@ -245,6 +245,45 @@ export function notePerf(line: string): void {
   noteEvent(`PERF ${line}`);
 }
 
+/**
+ * Wall-clock (ms) of the last circle-picker LAUNCHER press, stamped by
+ * {@link notePickerPress}. The picker reports both of its later milestones as a
+ * delta from this, so "the button was slow" and "the sheet was slow" can be told
+ * apart — the same press/mount split `noteTabPress`/`noteScreenMount` gives the
+ * bottom tabs. Module-level so every launcher (person card, Today deck) and the
+ * one picker share ONE clock; 0 until the first press of the session.
+ */
+let lastPickerPressAt = 0;
+
+/** ms since the last launcher press, or -1 when the picker opened without one. */
+function sincePickerPress(): number {
+  return lastPickerPressAt > 0 ? Date.now() - lastPickerPressAt : -1;
+}
+
+/**
+ * Stamp the launcher press instant and log `PICKER press` — called as the FIRST
+ * thing in the launcher's press handler, before the `setPickerVisible(true)`
+ * that opens the sheet. A long gap between the surrounding `rootTouches` bump
+ * and this line means the JS thread was busy when the user tapped.
+ */
+export function notePickerPress(): void {
+  if (!UNDO_DEBUG) return;
+  lastPickerPressAt = Date.now();
+  noteEvent('PICKER press');
+}
+
+/** The picker's first visible commit: `PICKER open +<ms>ms n=<options>`. */
+export function notePickerOpen(optionCount: number): void {
+  if (!UNDO_DEBUG) return;
+  noteEvent(`PICKER open +${sincePickerPress()}ms n=${optionCount}`);
+}
+
+/** The option list is computed, laid out and on screen: `PICKER ready +<ms>ms n=<options>`. */
+export function notePickerReady(optionCount: number): void {
+  if (!UNDO_DEBUG) return;
+  noteEvent(`PICKER ready +${sincePickerPress()}ms n=${optionCount}`);
+}
+
 /** Log one `PROBE <line>` line for the paired-sync reachability probe. */
 export function noteProbe(line: string): void {
   if (!UNDO_DEBUG) return;
