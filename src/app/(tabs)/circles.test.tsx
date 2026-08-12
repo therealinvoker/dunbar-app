@@ -11,6 +11,7 @@ import type { Person } from '@/data/types';
 import { ACTIVE_CIRCLE_STORAGE_KEY } from '@/lib/active-circle-memory';
 import { INTAKE_CIRCLE, overdueCardTint, withAlpha } from '@/lib/circles';
 import { setUserDisplayName } from '@/hooks/use-user-display-name';
+import { clearSelfPersonId, setSelfPersonId } from '@/hooks/use-self-person';
 
 import { SwipeGrabber } from '@/components/SwipeGrabber';
 import { requestOpenConnectSync } from '@/components/DesktopNavBridge';
@@ -2924,6 +2925,12 @@ describe('Circles pinned "You" card (native Inner circle)', () => {
     // Reset the module-level self display name so the synthetic "You" card does
     // not leak into other suites' trees.
     setUserDisplayName('');
+    // Reset any designated self-person so the exclusion test below doesn't leak
+    // into sibling suites (the store is module-level). Wrapped in `act` because
+    // the emit re-renders any still-mounted tree from the finished test.
+    act(() => {
+      clearSelfPersonId();
+    });
     mockRouterPush.mockClear();
   });
 
@@ -3056,6 +3063,35 @@ describe('Circles pinned "You" card (native Inner circle)', () => {
 
     // The synthetic profile-backed self card routes to the Profile editor.
     expect(mockRouterPush).toHaveBeenCalledWith('/profile');
+  });
+
+  it('should exclude a DESIGNATED self person from the Inner circle member cards while still pinning them as the "You" card', () => {
+    // A real imported row (`me`) sits in the Inner ring AND is designated as the
+    // user's self person. Regression: on native the designated self used to be
+    // bucketed into its ring, rendering twice — once as the pinned "You" card and
+    // again as an ordinary friend card. It must surface ONLY as the "You" card.
+    mockPeople = [
+      makePerson('me', 'Ryan Holmes', 'inner'),
+      makePerson('p1', 'Ada Lovelace', 'inner'),
+    ];
+    // Wrapped in `act` because the emit re-renders any tree a prior test left
+    // mounted (react-test-renderer doesn't auto-unmount between tests).
+    act(() => {
+      setSelfPersonId('me');
+    });
+
+    const tree = render();
+
+    // Exactly one "You" card (the designated self), never a second friend card.
+    expect(youCards(tree)).toHaveLength(1);
+
+    const inner = innerMemberList(tree);
+    expect(inner).toBeDefined();
+    const innerIds = (inner!.props.data as Person[]).map((p) => p.id);
+    // Self is gone from the member list…
+    expect(innerIds).not.toContain('me');
+    // …but a legitimate ring friend is untouched.
+    expect(innerIds).toContain('p1');
   });
 });
 

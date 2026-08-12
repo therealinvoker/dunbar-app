@@ -134,10 +134,7 @@ import {
 } from '@/lib/network-filter';
 import { edgeSwipeWidth, pageFromOffset } from '@/lib/pager';
 import {
-  circleListKey,
-  insertPendingGhost,
   pendingHoldRemaining,
-  pendingMoveLabel,
   removePendingMove,
   upsertPendingMove,
   type PendingMove,
@@ -155,9 +152,7 @@ import {
   noteEvent,
   notePerf,
   noteRevealTouch,
-  noteRowMount,
   noteScreenMount,
-  noteStripTouch,
   noteTap,
 } from '@/lib/undo-debug';
 import type { Person } from '@/data/types';
@@ -708,6 +703,12 @@ export default function Circles() {
   // across memo recomputes; keyed by circle key (bounded by the registry).
   const sortCacheRef = useRef(createCircleSortCache<Person>());
 
+  // Id of the person pinned in the "You" card, excluded from the circle card
+  // lists below so a designated self person never also renders as a friend card
+  // in their ring. Null for the synthetic profile-backed self (no imported row
+  // to duplicate). Primitive so the bucketing memo only re-runs when it changes.
+  const selfBucketId = selfPerson?.id ?? null;
+
   // Single pass: bucket everyone by circle so we don't refilter per page.
   // Pending moves already live in `to` via `people`; we also keep a strip
   // placeholder in `from` at the swipe's original index so the row swaps
@@ -755,7 +756,15 @@ export default function Circles() {
     for (const k of allKeys) {
       const pendingHere = moves.filter((m) => m.from === k);
       const pendingIds = new Set(pendingHere.map((m) => m.id));
-      const rest = map[k].filter((p) => !pendingIds.has(p.id));
+      // Keep the designated self person OUT of every real circle's card list:
+      // they're already pinned in the "You" card header, so leaving their
+      // imported row in whatever ring it sits in renders them twice (once as
+      // "You", once as an ordinary friend card). Mirrors the web board's
+      // `membersFor` self-exclusion (see `CirclesBoard.web.tsx`). Only excludes
+      // from the rendered list, not `counts`, so the ring total is unchanged.
+      const rest = map[k].filter(
+        (p) => !pendingIds.has(p.id) && p.id !== selfBucketId,
+      );
       // Sort here for every circle rendered as a FLAT list — i.e. all circles
       // EXCEPT an over-threshold one still on the default (name-asc) sort, which
       // renders through the A-Z `buildSectionedRows` scroller (it re-sorts by
@@ -802,7 +811,15 @@ export default function Circles() {
     // eslint-disable-next-line react-hooks/purity -- diagnostic-only wall-clock read; gated OFF in production and never feeds render output
     if (UNDO_DEBUG) notePerf(`bucketing ${Date.now() - bucketT0}ms n=${visiblePeople.length}`);
     return { byCircle: map, counts };
-  }, [visiblePeople, displayName, pendingMoves, allKeys, circleSort, sortIsDefault]);
+  }, [
+    visiblePeople,
+    displayName,
+    pendingMoves,
+    allKeys,
+    circleSort,
+    sortIsDefault,
+    selfBucketId,
+  ]);
 
   // DEBUG: prove the optimistic Undo re-render actually LANDS — i.e. the just-
   // reverted contact is re-bucketed back into its ORIGIN circle's list data
