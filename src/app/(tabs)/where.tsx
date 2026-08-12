@@ -103,6 +103,16 @@ import { IN_THIS_AREA_LABEL } from '@/lib/viewport-cities';
 // the span since the last tab press. No-op when `UNDO_DEBUG` is off.
 import { noteScreenMount, notePerfSincePressOnce } from '@/lib/undo-debug';
 
+/**
+ * Zoom for the DEFAULT resting view — the map's first-load / re-mount camera when
+ * nothing is selected or searched. Deliberately wider than the fly-to zooms below
+ * so the opening view is a metro-area / multi-city overview (`initialCameraTarget`
+ * centers on the most-common meet-up place), not a street-level close-up. Lower =
+ * more zoomed out. This does NOT affect the fly-to-a-place zooms
+ * (`SELECTED_PLACE_ZOOM` / `SEARCHED_PLACE_ZOOM`), which still frame a picked place
+ * tightly.
+ */
+const DEFAULT_RESTING_ZOOM = 9;
 /** Zoom used when the camera follows the focused meet-up's place. */
 const SELECTED_PLACE_ZOOM = 15;
 /** City-ish zoom used when panning to a free-text PLACE search (e.g. "Cannes")
@@ -591,7 +601,15 @@ function WhereScreen() {
   const initialCamera = useMemo(() => {
     const preferred = mostFrequentLocatedPlace(allMeetups);
     const cam = initialCameraTarget(preferred, baseMarkers);
-    return { coordinates: { latitude: cam.latitude, longitude: cam.longitude }, zoom: cam.zoom };
+    // Widen the default resting view: `initialCameraTarget` returns a city-ish
+    // zoom (INITIAL_PLACE_ZOOM = 12) when centered on a real place. Clamp it to a
+    // wider metro-area overview so first load isn't a street-level close-up.
+    // `Math.min` leaves the neutral continental fallback (zoom 3, no located pins
+    // yet) untouched and never zooms the resting view IN past the default.
+    return {
+      coordinates: { latitude: cam.latitude, longitude: cam.longitude },
+      zoom: Math.min(cam.zoom, DEFAULT_RESTING_ZOOM),
+    };
   }, [allMeetups, baseMarkers]);
 
   const calConnectedSetting = useSetting(CAL_CONNECTED_SETTING_KEY) !== undefined;

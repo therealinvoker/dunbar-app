@@ -1131,6 +1131,35 @@ describe('Where ▸ keep a live map behind the card / never move to unusable coo
   });
 });
 
+// User request: "Let's default the Where map zoom to be more zoomed out." The
+// resting view (no place selected/searched) must open on a wider metro-area
+// overview rather than the old city-ish close-up (INITIAL_PLACE_ZOOM = 12).
+describe('Where ▸ default resting camera zoom', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockPlaceCoords = [];
+    mockAddedLocations = [];
+    mockWhereMap.props = null;
+    mockWhereMap.renderCount = 0;
+  });
+
+  it('opens the default resting view zoomed out (metro-area overview, not street level)', () => {
+    // A single geocoded meet-up → the resting camera centers on it.
+    mockMeetups = [makeMeetup({ location: 'Portland, OR' })];
+    mockPlaceCoords = [okCoord('Portland, OR', PORTLAND)];
+
+    render();
+
+    const props = mockWhereMap.props;
+    expect(props?.initialCamera?.coordinates).toEqual({
+      latitude: PORTLAND.lat,
+      longitude: PORTLAND.lng,
+    });
+    // Wider than the previous city-ish default of 12 (lower zoom = more out).
+    expect(props?.initialCamera?.zoom).toBe(9);
+  });
+});
+
 // The Where tab's FIRST mount was a deterministic ~450ms (every other tab <90ms):
 // mounting the whole heavy screen — every hook + a deep JSX tree — on the tab
 // transition's first commit. The default export is now a thin GATE that paints

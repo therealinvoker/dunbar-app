@@ -159,6 +159,17 @@ function WhereMapInner({
   const lastMoveAtRef = useRef(0);
   const trailingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // The map's LIVE zoom level. Seeded from the initial (default, zoomed-out)
+  // camera, then kept in sync with the real viewport via `onCameraMove` (which
+  // fires on user pinch/zoom and once on mount). Scrub/pan-to-place moves reuse
+  // this instead of imposing a fixed zoom, so recentering never changes the zoom
+  // the user (or the default framing) is currently at. A ref — not state — so
+  // updating it never re-renders the map or re-runs the move effect.
+  const currentZoomRef = useRef<number | undefined>(initialCamera?.zoom);
+  const handleCameraMove = (e: { zoom?: number }): void => {
+    if (typeof e?.zoom === 'number') currentZoomRef.current = e.zoom;
+  };
+
   // Drive the map's appearance from the APP's resolved light/dark theme, not the
   // OS. `useIsDark` subscribes to the theme store, so a live theme toggle
   // re-renders this component and hands the native view the new colorScheme.
@@ -175,19 +186,23 @@ function WhereMapInner({
   const fallbackPinIcon = useImage(require('@/assets/images/mapPins/pin-fallback.png'));
 
   useEffect(() => {
-    // Prefer following the focused located pin; otherwise fall back to a region
-    // framing the nearest pins (when the focused meet-up has no usable place).
-    let target: CameraTarget | undefined;
+    // Recenter-only: pick the new CENTER (the focused located pin, else a nearby
+    // fallback region's center), but KEEP the current zoom. The user asked that
+    // scrub / pan-to-place / query-resolve moves preserve the zoom they're at
+    // instead of snapping to a fixed level, so `followZoom` / `followFallback.zoom`
+    // are no longer imposed — they only survive as a defensive seed before the
+    // first `onCameraMove`.
+    let center: { latitude: number; longitude: number } | undefined;
     if (followMarker && isUsableCoord(followMarker.lat, followMarker.lng)) {
-      target = {
-        coordinates: { latitude: followMarker.lat, longitude: followMarker.lng },
-        zoom: followZoom,
-      };
+      center = { latitude: followMarker.lat, longitude: followMarker.lng };
     } else if (followFallback) {
-      target = followFallback;
+      center = followFallback.coordinates;
     }
-    if (!target) return;
-    const cam: CameraTarget = target;
+    if (!center) return;
+    const cam: CameraTarget = {
+      coordinates: center,
+      zoom: currentZoomRef.current ?? followZoom,
+    };
 
     // Authoritative camera move only. We deliberately do NOT call selectMarker to
     // highlight the focused pin: that native call emits a synthetic onMarkerClick
@@ -330,6 +345,7 @@ function WhereMapInner({
         ref={appleMapRef}
         style={[styles.map, style]}
         cameraPosition={initialCamera}
+        onCameraMove={handleCameraMove}
         colorScheme={colorScheme}
         properties={{ isMyLocationEnabled: false, selectionEnabled: true }}
         uiSettings={{
@@ -356,6 +372,7 @@ function WhereMapInner({
         ref={googleMapRef}
         style={[styles.map, style]}
         cameraPosition={initialCamera}
+        onCameraMove={handleCameraMove}
         colorScheme={colorScheme}
         properties={{ isMyLocationEnabled: false }}
         uiSettings={{ myLocationButtonEnabled: false }}

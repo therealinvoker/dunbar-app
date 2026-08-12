@@ -26,19 +26,29 @@ jest.mock('expo-image', () => ({
 // Capture the props expo-maps' native view receives so we can assert on the
 // annotations (pins) the component builds, without a real MapKit view.
 const mockAppleView = { props: null as Record<string, any> | null };
-jest.mock('expo-maps', () => ({
-  AppleMaps: {
-    View: (props: Record<string, any>) => {
-      mockAppleView.props = props;
-      return null;
+// Capture the imperative camera moves so the "keep current zoom" behavior can be
+// asserted; the mock view forwards a ref exposing setCameraPosition like the real
+// native view, and re-exposes its props (incl. onCameraMove) for driving events.
+const mockSetCameraPosition = jest.fn();
+jest.mock('expo-maps', () => {
+  const React = require('react');
+  const MockAppleMapsView = React.forwardRef((props: Record<string, any>, ref: unknown) => {
+    mockAppleView.props = props;
+    React.useImperativeHandle(ref, () => ({ setCameraPosition: mockSetCameraPosition }));
+    return null;
+  });
+  MockAppleMapsView.displayName = 'MockAppleMapsView';
+  return {
+    AppleMaps: {
+      View: MockAppleMapsView,
+      MapColorScheme: { AUTOMATIC: 'automatic', LIGHT: 'light', DARK: 'dark' },
     },
-    MapColorScheme: { AUTOMATIC: 'automatic', LIGHT: 'light', DARK: 'dark' },
-  },
-  GoogleMaps: {
-    View: () => null,
-    MapColorScheme: { FOLLOW_SYSTEM: 'follow', LIGHT: 'light', DARK: 'dark' },
-  },
-}));
+    GoogleMaps: {
+      View: () => null,
+      MapColorScheme: { FOLLOW_SYSTEM: 'follow', LIGHT: 'light', DARK: 'dark' },
+    },
+  };
+});
 
 // The map's appearance follows the APP's resolved theme via `useIsDark`; drive it
 // per test so the light/dark colorScheme mapping can be asserted deterministically.
@@ -227,6 +237,64 @@ describe('WhereMap theme-aware color scheme', () => {
     render({ followMarker: MARKERS[0] });
 
     expect(mockAppleView.props?.colorScheme).toBe('dark');
+  });
+});
+
+// User request: "When we pan or scrub I'd like to keep the zoom level instead of
+// changing it." A pan-to-place / scrub move must recenter ONLY, reusing the live
+// zoom (seeded from the default initial camera, then tracked via onCameraMove) —
+// never snapping back to a fixed followZoom.
+describe('WhereMap keeps the current zoom on recenter', () => {
+  beforeEach(() => {
+    mockAppleView.props = null;
+    mockSetCameraPosition.mockClear();
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('recenters at the default initial zoom (seed), not followZoom, before any user zoom', () => {
+    act(() => {
+      TestRenderer.create(
+        <WhereMap {...baseProps} followMarker={MARKERS[0]} followZoom={15} />,
+      );
+    });
+
+    const call = mockSetCameraPosition.mock.calls.at(-1)?.[0];
+    expect(call?.coordinates).toEqual({ latitude: MARKERS[0].lat, longitude: MARKERS[0].lng });
+    // Seeded from initialCamera.zoom (12), NOT the fixed followZoom (15).
+    expect(call?.zoom).toBe(12);
+  });
+
+  it('recenters at the current user zoom after onCameraMove, ignoring followZoom, on a scrub', () => {
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(
+        <WhereMap {...baseProps} followMarker={MARKERS[0]} followZoom={15} />,
+      );
+    });
+
+    // The user pinch-zooms → the live viewport reports zoom 8.
+    act(() => {
+      mockAppleView.props?.onCameraMove?.({ zoom: 8 });
+    });
+
+    // Advance past the camera throttle so the NEXT move fires on the leading edge.
+    act(() => {
+      jest.advanceTimersByTime(200);
+    });
+    mockSetCameraPosition.mockClear();
+
+    // Scrub the timeline to a different located place.
+    act(() => {
+      tree.update(<WhereMap {...baseProps} followMarker={MARKERS[1]} followZoom={15} />);
+    });
+
+    const call = mockSetCameraPosition.mock.calls.at(-1)?.[0];
+    expect(call?.coordinates).toEqual({ latitude: MARKERS[1].lat, longitude: MARKERS[1].lng });
+    // Kept the user's zoom (8), NOT followZoom (15) — recenter only.
+    expect(call?.zoom).toBe(8);
   });
 });
 
