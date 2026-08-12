@@ -110,6 +110,7 @@ import {
   sortCircleMembers,
   sortDirectionArrow,
 } from '@/lib/circle-member-sort';
+import { createCircleSortCache, sortCircleMembersCached } from '@/lib/circle-sort-cache';
 import { readActiveCircle, writeActiveCircle } from '@/lib/active-circle-memory';
 import { CIRCLES_TOUR_FLAG_KEY, shouldRunCirclesTour } from '@/lib/circles-tour';
 import { isSharedCircleRelayConfigured } from '@/lib/config';
@@ -696,6 +697,17 @@ export default function Circles() {
     peopleRef.current = people;
   }, [people]);
 
+  // Per-circle sorted-order cache backing the `byCircle` memo below. The board
+  // re-buckets on EVERY store change; without this, a flat-rendered circle
+  // re-ran an O(n log n) Intl sort of all its members each pass — >1.1s on the
+  // JS thread for the ~8,300-person Network ring under a non-default sort
+  // (`PERF bucketing`), which starved the Undo tap and delayed screen mounts.
+  // `sortCircleMembersCached` reuses the previous order and folds in only the
+  // changed rows (a single swipe/undo → one binary insert), so a recompute is
+  // O(n) cheap linear + O(changed·log n) Intl. Held in a ref so it survives
+  // across memo recomputes; keyed by circle key (bounded by the registry).
+  const sortCacheRef = useRef(createCircleSortCache<Person>());
+
   // Single pass: bucket everyone by circle so we don't refilter per page.
   // Pending moves already live in `to` via `people`; we also keep a strip
   // placeholder in `from` at the swipe's original index so the row swaps
@@ -706,6 +718,12 @@ export default function Circles() {
     // flag is off (no Date.now(), no logging). See `PERF bucketing` in the log.
     // eslint-disable-next-line react-hooks/purity -- diagnostic-only wall-clock read; gated OFF in production and never feeds render output
     const bucketT0 = UNDO_DEBUG ? Date.now() : 0;
+    // Persistent per-circle sort cache (see the ref declaration above). Read once
+    // here as a memoization store, not render-affecting state — the incremental
+    // sort's output is fully determined by its inputs; the cache only makes it
+    // cheap. This component already opts out of the compiler (`'use no memo'`).
+    // eslint-disable-next-line react-hooks/refs -- memoization cache held in a ref; folds the sort incrementally without affecting render output
+    const sortCache = sortCacheRef.current;
     // Bucket by circle key from the live registry order. People whose stored
     // circle isn't in the registry fall into the terminal (unsorted) group.
     // Built over EVERY registry key (including the intake "New" circle) so its
@@ -749,7 +767,18 @@ export default function Circles() {
       const rendersSectioned = sortIsDefault && counts[k] > SECTION_THRESHOLD;
       let list = rendersSectioned
         ? rest
-        : sortCircleMembers(rest, circleSort, (p) => displayName(p.name));
+        : // Incremental sort: reuse the cached order for this circle and fold in
+          // only the changed rows instead of re-Intl-sorting every member each
+          // recompute. `displayName` is the stable name-order token — a name-order
+          // flip re-creates it and invalidates the cache. See `circle-sort-cache`.
+          sortCircleMembersCached(
+            sortCache,
+            k,
+            rest,
+            circleSort,
+            (p) => displayName(p.name),
+            displayName,
+          );
       for (const move of pendingHere) {
         const person = byId.get(move.id);
         const ghost: Person = person ?? {

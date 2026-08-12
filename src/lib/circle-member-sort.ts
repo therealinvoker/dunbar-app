@@ -121,9 +121,13 @@ function compareByName<T extends SortablePerson>(a: T, b: T, getName: (p: T) => 
 }
 
 /**
- * Return a NEW array of `members` ordered per `sort`. `getName` extracts the
- * name to compare (callers pass their display-name formatter so the A–Z order
- * matches what's on screen). Never mutates the input.
+ * Build the exact comparator `sortCircleMembers` applies for a given `sort` +
+ * `getName`. Factored out so the incremental circle-sort cache
+ * (`circle-sort-cache.ts`) can binary-insert a changed row into an already-sorted
+ * circle using the SAME total order a full re-sort would produce — never a
+ * separate reimplementation that could drift. Every branch ends in a
+ * name-then-id tiebreak, so the order is a STRICT total order (ids are unique):
+ * repeated single-row insertions yield byte-identical output to one `Array.sort`.
  *
  *  - `name` — case-insensitive by `getName`, `asc`/`desc`, id tiebreak.
  *  - `recent` — by `lastContactAt`; `desc` = most-recent first, `asc` = oldest
@@ -133,16 +137,13 @@ function compareByName<T extends SortablePerson>(a: T, b: T, getName: (p: T) => 
  *    has-photo-first, `desc` = no-photo-first. Within each group the order is
  *    always A–Z (direction flips the GROUP order, not the within-group order).
  */
-export function sortCircleMembers<T extends SortablePerson>(
-  members: readonly T[],
+export function circleMemberComparator<T extends SortablePerson>(
   sort: CircleSort,
   getName: (p: T) => string,
-): T[] {
-  const arr = [...members];
+): (a: T, b: T) => number {
   if (sort.field === 'name') {
     const dir = sort.direction === 'asc' ? 1 : -1;
-    arr.sort((a, b) => dir * compareByName(a, b, getName));
-    return arr;
+    return (a, b) => dir * compareByName(a, b, getName);
   }
   if (sort.field === 'photo') {
     // Group people WITH a photo apart from those still on initials, then keep a
@@ -150,17 +151,16 @@ export function sortCircleMembers<T extends SortablePerson>(
     // `desc` leads with the no-photo group. Within a group the order never
     // reverses, so flipping direction just swaps the two blocks.
     const photoFirst = sort.direction === 'asc';
-    arr.sort((a, b) => {
+    return (a, b) => {
       const aHas = hasPhoto(a);
       const bHas = hasPhoto(b);
       if (aHas !== bHas) return aHas === photoFirst ? -1 : 1;
       return compareByName(a, b, getName);
-    });
-    return arr;
+    };
   }
   // Recency: split real-anchor people from placeholder-only ones (which never
   // have a genuine recency and so always trail), then order each by timestamp.
-  arr.sort((a, b) => {
+  return (a, b) => {
     const aHas = a.hasRealContact && a.lastContactAt > 0;
     const bHas = b.hasRealContact && b.lastContactAt > 0;
     if (aHas !== bHas) return aHas ? -1 : 1;
@@ -171,8 +171,22 @@ export function sortCircleMembers<T extends SortablePerson>(
         : a.lastContactAt - b.lastContactAt;
     }
     return compareByName(a, b, getName);
-  });
-  return arr;
+  };
+}
+
+/**
+ * Return a NEW array of `members` ordered per `sort`. `getName` extracts the
+ * name to compare (callers pass their display-name formatter so the A–Z order
+ * matches what's on screen). Never mutates the input.
+ *
+ * See {@link circleMemberComparator} for the per-field ordering rules.
+ */
+export function sortCircleMembers<T extends SortablePerson>(
+  members: readonly T[],
+  sort: CircleSort,
+  getName: (p: T) => string,
+): T[] {
+  return [...members].sort(circleMemberComparator(sort, getName));
 }
 
 /** A short arrow reflecting the direction, for the sort control's active chip. */
