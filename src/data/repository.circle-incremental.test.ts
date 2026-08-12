@@ -24,6 +24,7 @@ import { DDL } from './ddl';
 import * as schema from './schema';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
 import {
+  __getLastScanCause,
   __getPeopleReloadStats,
   __notePeopleTableChangeForTest,
   __resetPeopleReloadStats,
@@ -439,6 +440,47 @@ describe('listPeople — incremental circle-move fold', () => {
     expect(people.find((p) => p.id === 'p1')?.name).toBe('Ada B. Lovelace'); // reflected
     expect(after.fullReloads).toBe(before.fullReloads + 1);
     expect(after.incrementalFolds).toBe(before.incrementalFolds);
+  });
+
+  // Attribution breadcrumb: when a write forces a full scan, the diagnostic must
+  // name the exact table(s) that changed and the gate check that rejected the
+  // fold — the tool for pinning a recurring writer that keeps tripping the gate.
+  it('should attribute a forced scan to the changed input table + gate check', async () => {
+    await listPeople(); // baseline snapshot (resets the scan-cause tally)
+
+    // A genuine people-row edit with NO recorded circle move → must full-scan.
+    mockDrizzle!
+      .update(schema.people)
+      .set({ name: 'Carl E. Sagan' })
+      .where(eq(schema.people.id, 'p3'))
+      .run();
+    __notePeopleTableChangeForTest('people');
+    bumpVersion();
+    await listPeople();
+
+    const cause = __getLastScanCause();
+    expect(cause?.cause).toBe('input>recorded'); // a real input-table change forced it
+    expect(cause?.tables).toBe('people:1'); // names exactly what wrote
+  });
+
+  it('should NOT attribute a scan cause when a people-irrelevant write folds', async () => {
+    await listPeople();
+    await setCircle('p3', 'friends');
+    await findPerson('p3'); // fold, clears pending
+
+    // A settings-only write must reuse the snapshot — no NEW scan attributed.
+    mockDrizzle!
+      .insert(schema.settings)
+      .values({ key: 'birthday_last_prime', value: String(NOW) })
+      .run();
+    __notePeopleTableChangeForTest('settings');
+    bumpVersion();
+    const before = __getPeopleReloadStats();
+    await listPeople();
+    const after = __getPeopleReloadStats();
+
+    expect(after.fullReloads).toBe(before.fullReloads); // reused, not scanned
+    expect(__getLastScanCause()?.cause).not.toBe('input>recorded');
   });
 
   it('should still full-scan a genuine people edit that lands after a fold (no recorded move)', async () => {

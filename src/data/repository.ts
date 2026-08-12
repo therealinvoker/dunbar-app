@@ -620,11 +620,45 @@ let changeSeqAll = 0;
 let changeSeqInput = 0;
 let changeSeqUnknown = 0;
 
+/**
+ * Attribution for a FORCED full scan: the tables observed changing since the last
+ * snapshot (→ their change count) and the gate check that rejected the fold. Fed
+ * by {@link noteTableChange} and reset in {@link computePeople} after each
+ * (re)compute, so at scan time it names EXACTLY what wrote — the tool for pinning
+ * a recurring writer that keeps tripping the input-change gate (a poll rewriting
+ * identical rows, a per-nav reload, …). O(1) per change + per scan, like the
+ * reload counters, so the bookkeeping stays on; only the human-readable
+ * `SCAN cause=…` breadcrumb it feeds is `UNDO_DEBUG`-gated.
+ */
+const tablesChangedSinceSnapshot = new Map<string, number>();
+let lastScanCause: { cause: string; tables: string } | null = null;
+
+/** Test seam: why the most recent forced full scan could not fold, and what wrote. */
+export function __getLastScanCause(): { cause: string; tables: string } | null {
+  return lastScanCause;
+}
+
+/**
+ * Record (and, when `UNDO_DEBUG`, log) why the fold fell back to a full scan: the
+ * gate check that rejected it plus every table seen changing since the snapshot.
+ * Returns null so callers can `return noteScanCause(...)` inline at each bail-out.
+ */
+function noteScanCause(cause: string, detail: string): null {
+  const tables =
+    tablesChangedSinceSnapshot.size > 0
+      ? Array.from(tablesChangedSinceSnapshot, ([t, n]) => `${t}:${n}`).join(',')
+      : 'none';
+  lastScanCause = { cause, tables };
+  if (UNDO_DEBUG) notePerf(`SCAN cause=${cause} tables=[${tables}] ${detail}`);
+  return null;
+}
+
 /** Classify one observed row-change by its table for the fold's change gate. */
 function noteTableChange(tableName: string): void {
   changeSeqAll += 1;
   if (PEOPLE_INPUT_TABLES.has(tableName)) changeSeqInput += 1;
   else if (!PEOPLE_IRRELEVANT_TABLES.has(tableName)) changeSeqUnknown += 1;
+  tablesChangedSinceSnapshot.set(tableName, (tablesChangedSinceSnapshot.get(tableName) ?? 0) + 1);
 }
 
 let peopleChangeListenerSub: { remove: () => void } | null = null;
@@ -688,6 +722,8 @@ export function __resetPeopleReloadStats(): void {
   peopleCache = null;
   pendingCirclePatchIds.clear();
   pendingCirclePatchRowCount = 0;
+  tablesChangedSinceSnapshot.clear();
+  lastScanCause = null;
 }
 
 /**
@@ -801,13 +837,13 @@ function reloadOnePerson(id: string, now: number): Person | null {
 function tryFoldCirclePatches(): Person[] | null {
   if (!db) return null;
   const snap = peopleSnapshot;
-  if (!snap || snap.totalChanges == null) return null;
+  if (!snap || snap.totalChanges == null) return noteScanCause('cold', 'no prior snapshot');
   const recorded = pendingCirclePatchRowCount;
   const total = readTotalRowChanges();
-  if (total == null) return null;
+  if (total == null) return noteScanCause('no-total-changes', `recorded=${recorded}`);
   const delta = total - snap.totalChanges;
   // Fewer changes than we recorded should be impossible; treat as unsafe.
-  if (delta < recorded) return null;
+  if (delta < recorded) return noteScanCause('delta<recorded', `delta=${delta} recorded=${recorded}`);
   if (delta !== recorded) {
     // Writes landed since the snapshot beyond our recorded circle moves. Fold /
     // reuse only if we can PROVE (via the observed per-table change stream) that
@@ -817,11 +853,14 @@ function tryFoldCirclePatches(): Person[] | null {
     const seenUnknown = changeSeqUnknown - snap.changeSeqUnknown;
     // (1) Every row-change must have been observed + classified (no listener, or
     // events still in flight → we can't prove it, so scan).
-    if (seenAll !== delta) return null;
+    if (seenAll !== delta)
+      return noteScanCause('events-in-flight', `delta=${delta} seenAll=${seenAll} recorded=${recorded}`);
     // (2) A table we don't recognise changed — assume it could affect the list.
-    if (seenUnknown !== 0) return null;
+    if (seenUnknown !== 0)
+      return noteScanCause('unknown-table', `delta=${delta} seenUnknown=${seenUnknown} recorded=${recorded}`);
     // (3) The only input-table writes were our recorded circle moves.
-    if (seenInput !== recorded) return null;
+    if (seenInput !== recorded)
+      return noteScanCause('input>recorded', `delta=${delta} seenInput=${seenInput} recorded=${recorded}`);
   }
   // Nothing but people-irrelevant churn (and no recorded move) touched the DB
   // since the snapshot — most often the change-event echo of the user's own
@@ -834,9 +873,9 @@ function tryFoldCirclePatches(): Person[] | null {
     const at = indexById.get(id);
     // The id wasn't in the snapshot (e.g. a just-added person) — the full reload
     // is the only thing that can place them correctly.
-    if (at === undefined) return null;
+    if (at === undefined) return noteScanCause('patched-id-missing', `id=${id}`);
     const updated = reloadOnePerson(id, snap.now);
-    if (!updated) return null;
+    if (!updated) return noteScanCause('patched-row-vanished', `id=${id}`);
     next[at] = updated;
   }
   return next;
@@ -870,6 +909,9 @@ function computePeople(version: number): Person[] {
   };
   pendingCirclePatchIds.clear();
   pendingCirclePatchRowCount = 0;
+  // Re-baseline the scan-attribution tally against this snapshot: any change
+  // observed AFTER this point is "since the snapshot" for the next fold's cause.
+  tablesChangedSinceSnapshot.clear();
   if (UNDO_DEBUG) {
     notePerf(`computePeople ${Date.now() - perfT0}ms n=${value.length} ${folded ? 'fold' : 'fullscan'}`);
   }
