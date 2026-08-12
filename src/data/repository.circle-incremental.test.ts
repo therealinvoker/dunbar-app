@@ -367,6 +367,80 @@ describe('listPeople — incremental circle-move fold', () => {
     expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
   });
 
+  // Cold-start leak: background maintenance writes a NON-people table (a settings
+  // cursor, a contact-sync side table) with no circle move pending, and its bump
+  // used to force a ~600ms full people scan because the table was UNKNOWN to the
+  // change gate. On device this was the ~1s outlier ~20s into launch, caused by
+  // `primeBirthdayNotifications` stamping its last-prime `settings` cursor. Now
+  // `settings` (and the person side tables) are known-irrelevant, so the snapshot
+  // is reused in O(1) instead of rescanned.
+  it('should reuse the snapshot when only a settings row changed (no people write)', async () => {
+    await listPeople(); // baseline snapshot
+    const before = __getPeopleReloadStats();
+
+    // A pure settings write — e.g. the birthday-notification last-prime cursor.
+    mockDrizzle!
+      .insert(schema.settings)
+      .values({ key: 'birthday_last_prime', value: String(NOW) })
+      .run();
+    __notePeopleTableChangeForTest('settings');
+    bumpVersion();
+
+    const people = await listPeople();
+    const after = __getPeopleReloadStats();
+
+    expect(people.find((p) => p.id === 'p3')?.circle).toBe('network'); // unchanged
+    expect(after.fullReloads).toBe(before.fullReloads); // reused, not rescanned
+    expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
+  });
+
+  it('should reuse the snapshot when only a per-person side table changed (tags)', async () => {
+    await listPeople();
+    const before = __getPeopleReloadStats();
+
+    // Contact/LinkedIn sync writes a tag row — the people list never reads tags.
+    mockDrizzle!
+      .insert(schema.personTags)
+      .values({ id: 't1', personId: 'p1', tag: 'Rust', normalizedKey: 'rust', createdAt: NOW })
+      .run();
+    __notePeopleTableChangeForTest('person_tags');
+    bumpVersion();
+
+    const people = await listPeople();
+    const after = __getPeopleReloadStats();
+
+    expect(people.length).toBe(3);
+    expect(after.fullReloads).toBe(before.fullReloads); // reused, not rescanned
+    expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
+  });
+
+  it('should still full-scan when a settings write is bundled with a genuine people edit', async () => {
+    await listPeople();
+    const before = __getPeopleReloadStats();
+
+    // A settings write AND a real people-row edit land together: the people
+    // change must still force a recompute — folding past it would drop the edit.
+    mockDrizzle!
+      .insert(schema.settings)
+      .values({ key: 'name_order', value: 'given_first' })
+      .run();
+    __notePeopleTableChangeForTest('settings');
+    mockDrizzle!
+      .update(schema.people)
+      .set({ name: 'Ada B. Lovelace' })
+      .where(eq(schema.people.id, 'p1'))
+      .run();
+    __notePeopleTableChangeForTest('people');
+    bumpVersion();
+
+    const people = await listPeople();
+    const after = __getPeopleReloadStats();
+
+    expect(people.find((p) => p.id === 'p1')?.name).toBe('Ada B. Lovelace'); // reflected
+    expect(after.fullReloads).toBe(before.fullReloads + 1);
+    expect(after.incrementalFolds).toBe(before.incrementalFolds);
+  });
+
   it('should still full-scan a genuine people edit that lands after a fold (no recorded move)', async () => {
     await listPeople();
     await setCircle('p3', 'friends');

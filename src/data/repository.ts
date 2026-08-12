@@ -579,6 +579,31 @@ const PEOPLE_IRRELEVANT_TABLES = new Set<string>([
   // Geocode cache + the legacy per-day skip store (no longer written).
   'place_coords',
   'daily_skips',
+  // Key/value app settings. `queryPeople`/`rowToPerson` derive NOTHING from
+  // settings — per-circle cadence comes from the `circles` registry, not the
+  // legacy `settings['cadence_days']` — so a settings write can never change the
+  // people list. It IS written heavily during cold-start maintenance, each write
+  // otherwise forcing a ~600ms full scan: `syncDailyNudgeFromSettings`,
+  // `primeBirthdayNotifications` (the birthday last-prime cursor — the ~1s outlier
+  // scan ~20s in), the info-request/shared-circle pull cursors, and the iMessage
+  // snapshot stamps. Settings-driven UI still refreshes via its OWN reactive reads
+  // (`useSetting`, `useCadenceDays`); this only skips the people rescan.
+  'settings',
+  // Per-person side tables the people list never reads. `rowToPerson` reads phone/
+  // email straight off the `people` row (the canonical primary), and the family/
+  // tags/secondary-contact detail lives on the person screen via its own hooks
+  // (`useContactPoints`/`useRelationships`/`useTags`) — none feed `queryPeople`.
+  // Contact sync / LinkedIn / the assistant write these during cold start; any
+  // edit that also needs to move the list writes the `people` row too (caught as
+  // an input change on its own), so folding past a side-table-only write is exact.
+  'contact_points',
+  'relationships',
+  'person_tags',
+  // New-friend goal ledger (Insights "new friends this week") + identity-dedupe
+  // suppression set. Neither is read by `queryPeople`/`rowToPerson`; written by the
+  // age-out/goal tracking and contact-dedupe passes that run at cold start.
+  'new_friends',
+  'suppressed_identities',
 ]);
 
 /**
