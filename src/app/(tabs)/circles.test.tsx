@@ -1251,19 +1251,20 @@ const undoingStrips = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[
   tree.root.findAll((n) => n.props.accessibilityLabel === 'Undoing move');
 
 // The reported bug: swiping a contact between circles and then tapping Undo lagged
-// twice — the strip took time to read "Undoing…" and the card took time to return.
-// The undo write (`setCircleQuiet` + the coalesced `bumpVersionSoon` reload of the
-// whole people list) ran inline in the tap frame, stalling both. The fix defers that
-// write off the interaction frame (mirroring the circle-picker fix c4432a8) so the
-// loader paints — and the strip stays live — immediately, and the reload lands after.
-describe('Circles swipe move ▸ Undo defers the revert write off the tap frame', () => {
+// twice — an "Undoing…" spinner gated the visible return behind the deferred DB
+// write + a `listPeople` reload, so the card didn't snap back on the tap and the
+// strip lingered (users tapped repeatedly). The fix makes Undo OPTIMISTIC: the
+// first tap synchronously drops the strip and snaps the card back to its origin
+// circle on the tap frame; the `setCircleQuiet` revert write is still deferred off
+// the interaction frame (raced against a hard fallback) so it never blocks paint.
+describe('Circles swipe move ▸ Undo is optimistic and defers the revert write off the tap frame', () => {
   afterEach(() => {
     mockPeople = [];
     mockSettings = {};
     (setCircleQuiet as jest.Mock).mockClear();
   });
 
-  it('should show "Undoing…" and DEFER the revert write when Undo is tapped, then write once interactions drain', () => {
+  it('should OPTIMISTICALLY dismiss the strip on the tap frame and DEFER the revert write, then write once interactions drain', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
@@ -1295,9 +1296,11 @@ describe('Circles swipe move ▸ Undo defers the revert write off the tap frame'
       undo!.props.onAccessibilityTap();
     });
 
-    // The strip flips to "Undoing…" straight away, and the revert write has NOT run
-    // yet — it's queued behind interactions, not blocking the loader's paint.
-    expect(undoingStrips(tree).length).toBeGreaterThan(0);
+    // Optimistic: the confirm strip is GONE on the tap frame (no lingering
+    // "Undoing…" loader), and the revert write has NOT run yet — it's queued
+    // behind interactions, not blocking the card's snap-back.
+    expect(undoingStrips(tree).length).toBe(0);
+    expect(pendingUndoButton(tree)).toBeUndefined();
     expect(setCircleQuiet as jest.Mock).not.toHaveBeenCalled();
 
     // Once interactions drain, the deferred revert write lands (back to the source circle).
@@ -1320,10 +1323,8 @@ describe('Circles swipe move ▸ Undo defers the revert write off the tap frame'
   // fired. A single tap must STILL land the revert write, via the hard fallback timer.
   it('should revert on a SINGLE tap even when runAfterInteractions is starved (no second tap)', () => {
     jest.useFakeTimers();
-    // The fallback races runAfterInteractions; keep the two windows independent so
-    // advancing to the fallback can't accidentally also fire the strip-removal timer.
+    // The fallback timer races the (here-starved) runAfterInteractions path.
     const UNDO_WRITE_FALLBACK_MS = 32;
-    const UNDO_SPINNER_MS = 450;
     try {
       mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
@@ -1374,10 +1375,6 @@ describe('Circles swipe move ▸ Undo defers the revert write off the tap frame'
       expect((setCircleQuiet as jest.Mock).mock.calls[0]).toEqual(['p1', 'inner']);
 
       spy.mockRestore();
-      // Flush the strip-removal timer so it can't leak past the test, then unmount.
-      act(() => {
-        jest.advanceTimersByTime(UNDO_SPINNER_MS);
-      });
       act(() => tree.unmount());
     } finally {
       jest.clearAllTimers();
@@ -1403,8 +1400,9 @@ describe('Circles swipe move ▸ Undo defers the revert write off the tap frame'
   //   1. the tap target is the STRIP itself (role="button" + `onAccessibilityTap`),
   //      NOT a separate nested Pressable with its own `onPress` (the old competing
   //      arena is gone), and
-  //   2. a SINGLE first activation paints "Undoing…" immediately — no second tap.
-  it('should make the STRIP the Undo tap target (no competing Pressable) and paint "Undoing…" on the FIRST activation', () => {
+  //   2. a SINGLE first activation OPTIMISTICALLY dismisses the strip immediately
+  //      (no lingering loader) — no second tap.
+  it('should make the STRIP the Undo tap target (no competing Pressable) and OPTIMISTICALLY dismiss on the FIRST activation', () => {
     mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
 
     const tree = render();
@@ -1431,18 +1429,118 @@ describe('Circles swipe move ▸ Undo defers the revert write off the tap frame'
     );
     expect(competingPressables).toHaveLength(0);
 
-    // Nothing is undoing yet…
+    // The strip never shows an "Undoing…" loader anymore (the spinner path is gone).
     expect(undoingStrips(tree).length).toBe(0);
 
-    // …one — and only one — activation flips the strip to "Undoing…" immediately,
-    // proving the FIRST interaction reaches the handler and paints feedback.
+    // …one — and only one — activation reaches the handler and OPTIMISTICALLY
+    // dismisses the strip on the tap frame (the card snaps back to its origin
+    // circle); no loader is ever painted.
     act(() => {
       undo!.props.onAccessibilityTap();
     });
-    expect(undoingStrips(tree).length).toBeGreaterThan(0);
+    expect(undoingStrips(tree).length).toBe(0);
+    expect(pendingUndoButton(tree)).toBeUndefined();
 
-    // Unmount clears the strip's dismiss/undoing timers (the tab's cleanup effect),
-    // so nothing leaks a state update into a later test's tree.
+    // Unmount clears the strip's dismiss timers (the tab's cleanup effect), so
+    // nothing leaks a state update into a later test's tree.
+    act(() => tree.unmount());
+  });
+});
+
+// Finds the CircleContactCard for a specific person id (the pager can mount the
+// source page more than once, so there may be several; the first is enough to
+// prove the card exists again).
+const cardForId = (
+  tree: TestRenderer.ReactTestRenderer,
+  id: string,
+): ReactTestInstance | undefined =>
+  contactCards(tree).find((c) => c.props.person.id === id);
+
+// The RESIDUAL slowness this change targets: the first Undo tap must SYNCHRONOUSLY
+// (on the tap frame) clear the pending-move state — dropping the confirm strip and
+// snapping the card back to its origin circle — WITHOUT waiting on the deferred DB
+// write or a `listPeople` reload. And it must be re-entrancy-safe: a second tap for
+// the same move is a no-op, so the revert write (`setCircleQuiet`) runs at most once
+// per contact (the on-device log showed it firing 5× because each lingering-strip
+// tap re-entered the handler).
+describe('Circles swipe move ▸ Undo is synchronous (optimistic) and re-entrant-safe', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+    (setCircleQuiet as jest.Mock).mockClear();
+  });
+
+  it('should clear the pending move SYNCHRONOUSLY on the first tap: strip gone, card back in its origin circle, no timers drained', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+    expect(inner).toBeDefined();
+
+    // Commit a swipe move inner → close: the source card is replaced by the
+    // confirm strip (so there is no CircleContactCard for p1 while pending).
+    act(() => {
+      inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
+    });
+    expect(pendingUndoButton(tree)).toBeDefined();
+    expect(cardForId(tree, 'p1')).toBeUndefined();
+
+    (setCircleQuiet as jest.Mock).mockClear();
+
+    // ONE tap, and nothing else — no interaction drain, no timer advance. The
+    // pending move is cleared on this very frame: the strip is gone and p1's card
+    // is back in its ORIGIN circle ('inner'), optimistically — before any DB write.
+    const undo = pendingUndoButton(tree);
+    act(() => {
+      undo!.props.onAccessibilityTap();
+    });
+    expect(pendingUndoButton(tree)).toBeUndefined();
+    expect(undoingStrips(tree).length).toBe(0);
+    const back = cardForId(tree, 'p1');
+    expect(back).toBeDefined();
+    expect(back!.props.person.circle).toBe('inner');
+
+    act(() => tree.unmount());
+  });
+
+  it('should treat a SECOND tap for the same move as a no-op, so the revert write runs at most once', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace', 'inner')];
+
+    const tree = render();
+    const inner = cardFor(tree, 'inner');
+    expect(inner).toBeDefined();
+
+    act(() => {
+      inner!.props.onMove('p1', 'inner', 'Ada Lovelace', 'close', 0);
+    });
+
+    const undo = pendingUndoButton(tree);
+    expect(undo).toBeDefined();
+
+    // Only the UNDO path's writes are under test — clear the move's own write.
+    (setCircleQuiet as jest.Mock).mockClear();
+
+    // Run the deferred revert immediately so each initiated undo would write once.
+    const spy = jest
+      .spyOn(InteractionManager, 'runAfterInteractions')
+      .mockImplementation((task) => {
+        if (typeof task === 'function') (task as () => void)();
+        return { then: () => undefined, done: () => undefined, cancel: () => undefined } as never;
+      });
+
+    // Two taps on the SAME captured strip handler, back-to-back on one frame. The
+    // re-entrancy guard makes the second a no-op (the guard is consulted/updated
+    // synchronously, before React re-renders the strip away).
+    act(() => {
+      undo!.props.onAccessibilityTap();
+      undo!.props.onAccessibilityTap();
+    });
+
+    // The revert write ran exactly once, back to the source circle.
+    expect(setCircleQuiet as jest.Mock).toHaveBeenCalledTimes(1);
+    expect((setCircleQuiet as jest.Mock).mock.calls[0]).toEqual(['p1', 'inner']);
+
+    spy.mockRestore();
     act(() => tree.unmount());
   });
 });
@@ -1576,14 +1674,15 @@ describe('Circles swipe move ▸ the strip is the sole tappable inline-Undo afte
     );
     expect(undoHandlers.length).toBeGreaterThanOrEqual(1);
 
-    // And the first activation of that sole handler reverts the move (back to the
-    // source circle), proving the strip — not the decorative band — is the one
-    // wired to undo.
+    // And the first activation of that sole handler OPTIMISTICALLY dismisses the
+    // strip (back to the origin circle), proving the strip — not the decorative
+    // band — is the one wired to undo.
     (setCircleQuiet as jest.Mock).mockClear();
     act(() => {
       undoHandlers[0]!.props.onAccessibilityTap();
     });
-    expect(undoingStrips(tree).length).toBeGreaterThan(0);
+    expect(undoingStrips(tree).length).toBe(0);
+    expect(pendingUndoButton(tree)).toBeUndefined();
 
     act(() => tree.unmount());
   });

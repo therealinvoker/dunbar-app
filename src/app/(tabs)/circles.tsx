@@ -2,7 +2,6 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   type FlatListProps,
   InteractionManager,
@@ -254,22 +253,17 @@ const PENDING_MOVE_HOLD_MS = 1400;
 /** Fade + height collapse duration for the pending-move confirm strip. */
 const PENDING_MOVE_FADE_MS = 350;
 /**
- * How long the confirm strip shows an "Undoing…" loader after Undo is tapped —
- * covers the coalesced circle re-write + list reload so the strip only swaps
- * back to the real card once the person is actually back in their circle.
- */
-const UNDO_SPINNER_MS = 450;
-/**
- * Hard upper bound on how long the deferred Undo revert write may wait after the
- * tap. `InteractionManager.runAfterInteractions` is the FAST path (fires the
- * instant interaction handles are idle), but it only runs once EVERY handle has
- * cleared — a still-settling swipe/undo Reanimated animation, an active pan, or a
+ * Hard upper bound on how long the deferred Undo revert WRITE may wait after the
+ * tap. The visible undo is now OPTIMISTIC (the card snaps back on the tap frame),
+ * so this only bounds the DB `setCircleQuiet` revert, not the paint.
+ * `InteractionManager.runAfterInteractions` is the FAST path (fires the instant
+ * interaction handles are idle), but it only runs once EVERY handle has cleared —
+ * a still-settling swipe/undo Reanimated animation, an active pan, or a
  * foreground pair/sync can hold a handle and STARVE the callback until the next
  * interaction (the user's second tap) flushes the queue. That starvation is the
  * reported "press Undo twice" bug. This timer races `runAfterInteractions` so the
- * revert always lands on the FIRST tap within a bounded time. ~2 frames: long
- * enough for the "Undoing…" loader to paint first (the win from cf1a8d6), short
- * enough that the coalesced reload still lands well within `UNDO_SPINNER_MS`.
+ * revert always lands on the FIRST tap within a bounded time. ~2 frames: short
+ * enough that the persisted revert lands promptly behind the optimistic snap-back.
  */
 const UNDO_WRITE_FALLBACK_MS = 32;
 /**
@@ -498,10 +492,26 @@ export default function Circles() {
     pendingMovesRef.current = pendingMoves;
   }, [pendingMoves]);
 
-  // Ids whose Undo was tapped and whose revert is in flight — the strip shows an
-  // "Undoing…" loader until the reverted circle reload lands and it swaps back
-  // to the real card.
-  const [undoingIds, setUndoingIds] = useState<Set<string>>(() => new Set());
+  // OPTIMISTIC UNDO: circle overrides for moves whose Undo was tapped, keyed by
+  // person id → `{ from, to }` (the origin ring to snap back to, and the moved-to
+  // ring the DB still shows until the deferred revert lands). Applied over
+  // `people` in `visiblePeople` so the card returns to its origin circle on the
+  // SAME tap frame — before the `setCircleQuiet` revert write + `listPeople`
+  // reload land. Deliberately SELF-INERTING: an override is honoured ONLY while
+  // the loaded person is still in `to` (the un-reverted state); the instant the
+  // reload reflects `from` — or ANY other later, genuine circle change — the
+  // override no longer matches and is ignored, so it can never mask a subsequent
+  // move. Dead entries are swept on the next undo and dropped on a fresh commit.
+  const [revertedCircles, setRevertedCircles] = useState<
+    Map<string, { from: CircleKey; to: CircleKey }>
+  >(() => new Map());
+  // Re-entrancy guard: person ids whose Undo has already been initiated for the
+  // CURRENT pending move. A second tap on the same strip is a no-op (the revert
+  // write must run at most once per move). Reset when a NEW move commits for that
+  // id (see `onMoveCommit`), so a fresh swipe is undoable again. Held in a ref so
+  // the guard is consulted/updated synchronously within the tap, independent of
+  // React's render/commit cycle.
+  const undoInitiatedRef = useRef<Set<string>>(new Set());
 
   // The circle whose reach-out rhythm popup is open (tapped from a page's
   // "Every X days" label). Null when closed.
@@ -636,13 +646,30 @@ export default function Circles() {
   );
 
   // Everyone still on screen: `people` minus the ids optimistically removed by a
-  // Network swipe-delete that the DB hide hasn't dropped yet. Every downstream
-  // view (per-circle lists, the header count, cross-circle search) reads this so
-  // a swiped-away card vanishes everywhere at once, instantly.
-  const visiblePeople = useMemo(
-    () => (removedIds.size ? people.filter((p) => !removedIds.has(p.id)) : people),
-    [people, removedIds],
-  );
+  // Network swipe-delete that the DB hide hasn't dropped yet, THEN with each
+  // just-undone move's circle snapped back to its origin (`revertedCircles`) so
+  // the card returns to its original ring instantly — before the deferred revert
+  // write + reload land. The override is honoured ONLY while the person is still
+  // in `to` (the un-reverted state), so once the reload reflects `from` (or any
+  // later genuine change) it stops matching and is ignored. Every downstream view
+  // (per-circle lists, the header count, cross-circle search) reads this so both
+  // effects apply everywhere at once, instantly.
+  const visiblePeople = useMemo(() => {
+    const base = removedIds.size ? people.filter((p) => !removedIds.has(p.id)) : people;
+    if (revertedCircles.size === 0) return base;
+    return base.map((p) => {
+      const ov = revertedCircles.get(p.id);
+      return ov && p.circle === ov.to ? { ...p, circle: ov.from } : p;
+    });
+  }, [people, removedIds, revertedCircles]);
+
+  // Latest people list, read without re-binding closures — used to sweep dead
+  // optimistic revert overrides (their person already left `to`) inside the undo
+  // handler, so the map stays bounded without a setState-in-effect.
+  const peopleRef = useRef(people);
+  useEffect(() => {
+    peopleRef.current = people;
+  }, [people]);
 
   // Single pass: bucket everyone by circle so we don't refilter per page.
   // Pending moves already live in `to` via `people`; we also keep a strip
@@ -1105,44 +1132,65 @@ export default function Circles() {
     };
   }, []);
 
-  // Undo: reverse the already-committed move with the same fast, coalesced path
-  // as a normal commit (quiet write + debounced reload), showing an "Undoing…"
-  // loader on the strip until the person is back — then swap to the real card.
+  // Undo: OPTIMISTIC + re-entrancy-safe. On the FIRST tap we synchronously snap
+  // the card back to its origin circle (via `revertedCircles`) and drop the
+  // confirm strip (`removePendingMove`) on this tap frame — the visible return
+  // never waits on the DB write or a `listPeople` reload. The actual revert write
+  // (`setCircleQuiet`) is deferred off the interaction frame; the reload lands
+  // later and the optimistic override is pruned once it reflects the reverted
+  // circle. A SECOND tap for the same move is a no-op (guarded), so the revert
+  // write runs at most once per contact.
   const cancelPendingMove = useCallback((id: string) => {
     const move = pendingMovesRef.current.get(id);
+    // Re-entrancy guard: once an undo is initiated for this move, further taps are
+    // no-ops. `found` reports the ACTIONABLE state to the diagnostic — false when
+    // there is nothing to undo (already handled or unknown id).
+    const found = !!move && !undoInitiatedRef.current.has(id);
     if (CIRCLES_UNDO_DEBUG) {
       undoDebugNoteTap();
-      undoDebugLog(`>> cancelPendingMove ${id.slice(0, 4)} found=${!!move}`);
+      undoDebugLog(`>> cancelPendingMove ${id.slice(0, 4)} found=${found}`);
     }
-    if (!move) return;
-    if (CIRCLES_UNDO_DEBUG) undoDebugLog(`   setUndoing=true ${id.slice(0, 4)}`);
+    if (!found) return;
+    undoInitiatedRef.current.add(id);
+    if (CIRCLES_UNDO_DEBUG) undoDebugLog(`   undo optimistic ${id.slice(0, 4)}`);
     setTourUndoCount((n) => n + 1);
+    // Cancel the strip's auto-dismiss timer; the strip is removed synchronously below.
     const timers = dismissTimersRef.current;
     const existing = timers.get(id);
-    if (existing) clearTimeout(existing);
-    setUndoingIds((prev) => {
-      if (prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.add(id);
+    if (existing) {
+      clearTimeout(existing);
+      timers.delete(id);
+    }
+    // OPTIMISTIC UI (this tap frame): snap the card back to its origin circle and
+    // drop the confirm strip immediately — no DB write / reload gating the return.
+    // Sweep any now-dead overrides (their person already left `to`) while we're
+    // here so the map stays bounded.
+    setRevertedCircles((prev) => {
+      const byId = new Map(peopleRef.current.map((p) => [p.id, p]));
+      const next = new Map<string, { from: CircleKey; to: CircleKey }>();
+      for (const [key, ov] of prev) {
+        if (key === id) continue;
+        const person = byId.get(key);
+        if (person && person.circle === ov.to) next.set(key, ov);
+      }
+      next.set(id, { from: move.from, to: move.to });
       return next;
     });
-    // Defer the revert write off the interaction frame, mirroring the circle-picker fix (c4432a8):
-    // `setCircleQuiet` runs its SQLite write inline in this tap's tick (and on iOS the native
-    // change hook fires synchronously during that write), and `bumpVersionSoon` then reloads the
-    // whole people list (`usePeople`) + re-buckets the board on the JS thread. Run inline, that
-    // work queues behind (and stalls) the paint of the "Undoing…" loader and the strip's
-    // return-to-card swap. Deferring lets the loader paint first; the coalesced reload then lands
-    // and swaps the strip back to the real card.
+    setPendingMoves((prev) => removePendingMove(prev, id));
+    // Defer the revert write off the interaction frame, mirroring the swipe-move / circle-picker
+    // fix: `setCircleQuiet` runs its SQLite write inline (and on iOS the native change hook fires
+    // synchronously during that write), and `bumpVersionSoon` then reloads the whole people list
+    // (`usePeople`) + re-buckets the board on the JS thread. Run inline, that work would stall the
+    // optimistic snap-back's paint; deferring lets the card return first, then the reload lands.
     //
-    // BUT `runAfterInteractions` alone is STARVABLE — it only fires once every interaction handle
+    // `runAfterInteractions` alone is STARVABLE — it only fires once every interaction handle
     // clears, so a still-settling swipe/undo animation, an active pan, or a foreground pair/sync
-    // can hold a handle and delay the revert until the NEXT interaction (the user's second tap)
-    // flushes the queue. That was the "press Undo twice" regression. So we RACE the fast
+    // can hold a handle and delay the revert until the NEXT interaction. So we RACE the fast
     // `runAfterInteractions` path against a hard fallback timer that always fires; whichever wins
     // runs the (idempotent) revert exactly once and cancels the other. The write is guaranteed on
-    // the FIRST tap within `UNDO_WRITE_FALLBACK_MS`, even while animations/gestures/a sync are
-    // active. Order is preserved (FIFO), and the write is never cancelled, so the revert persists
-    // even if the user navigates away before it lands.
+    // the FIRST tap within `UNDO_WRITE_FALLBACK_MS`, and — combined with the re-entrancy guard
+    // above — runs at most once per contact even if the user taps again. Order is preserved
+    // (FIFO), and the write is never cancelled, so the revert persists even across navigation.
     let reverted = false;
     let revertFallback: ReturnType<typeof setTimeout>;
     const revert = () => {
@@ -1154,19 +1202,6 @@ export default function Circles() {
     };
     InteractionManager.runAfterInteractions(revert);
     revertFallback = setTimeout(revert, UNDO_WRITE_FALLBACK_MS);
-    timers.set(
-      id,
-      setTimeout(() => {
-        timers.delete(id);
-        setUndoingIds((prev) => {
-          if (!prev.has(id)) return prev;
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
-        setPendingMoves((prev) => removePendingMove(prev, id));
-      }, UNDO_SPINNER_MS),
-    );
   }, []);
 
   // Swipe commit: register the Undo strip immediately (optimistic), then write
@@ -1208,6 +1243,18 @@ export default function Circles() {
           else if (res.alreadyLinked) showSuccessToast(`${name} is already in ${label}`);
         });
       }
+      // A fresh move supersedes any prior undo for this contact: clear the
+      // re-entrancy guard so the NEW strip is undoable, and drop any stale
+      // optimistic revert override so it can't mask this move's destination.
+      // (The functional updater returns the same map reference when absent, so
+      // React bails out — no extra render on the common no-override path.)
+      undoInitiatedRef.current.delete(id);
+      setRevertedCircles((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Map(prev);
+        next.delete(id);
+        return next;
+      });
       setPendingMoves((prev) =>
         upsertPendingMove(prev, {
           id,
@@ -1632,7 +1679,6 @@ export default function Circles() {
         return (
           <PendingMoveRow
             move={pending}
-            undoing={undoingIds.has(pending.id)}
             edgeInset={edgeWidth}
             pagerRef={pagerRef}
             onUndo={cancelPendingMove}
@@ -1673,7 +1719,6 @@ export default function Circles() {
       toggleSelect,
       enterCircleSelection,
       pendingMoves,
-      undoingIds,
       cancelPendingMove,
       pendingDeletes,
       cancelDelete,
@@ -2820,15 +2865,12 @@ const PendingDeleteRow = memo(function PendingDeleteRow({
  */
 const PendingMoveRow = memo(function PendingMoveRow({
   move,
-  undoing,
   edgeInset,
   pagerRef,
   onUndo,
   holdOpen,
 }: {
   move: PendingMove;
-  /** true once Undo was tapped — shows a loader until the revert lands */
-  undoing: boolean;
   /** list edge-swipe gutter; the strip bleeds into it to stay full-width */
   edgeInset: number;
   pagerRef: React.MutableRefObject<GestureType | undefined>;
@@ -2858,10 +2900,10 @@ const PendingMoveRow = memo(function PendingMoveRow({
   }, [move.id]);
 
   // Fade only (fixed row height) when the hold elapses, resuming from
-  // `committedAt` so a remount doesn't restart it. Skipped while undoing (the
-  // strip must stay solid under the loader). Removal is owned by the parent.
+  // `committedAt` so a remount doesn't restart it. Removal is owned by the parent
+  // (and Undo now removes the strip synchronously on tap, so there is no loader
+  // state to hold the strip solid for).
   useEffect(() => {
-    if (undoing) return;
     if (holdOpen) {
       opacity.value = withTiming(1, { duration: 120 });
       return;
@@ -2876,7 +2918,7 @@ const PendingMoveRow = memo(function PendingMoveRow({
     }
     const hold = setTimeout(fade, remaining);
     return () => clearTimeout(hold);
-  }, [move.id, move.committedAt, opacity, undoing, holdOpen]);
+  }, [move.id, move.committedAt, opacity, holdOpen]);
 
   const wrapStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
@@ -2886,17 +2928,6 @@ const PendingMoveRow = memo(function PendingMoveRow({
   // Full-bleed into the edge gutters (matches the swipe reveal), so the strip
   // doesn't snap from full width to card width when it replaces the card.
   const bleed = { marginHorizontal: -edgeInset, paddingHorizontal: Spacing.md };
-
-  if (undoing) {
-    return (
-      <Animated.View
-        style={[styles.pendingWrap, styles.pendingUndoing, bleed, { backgroundColor: view.tint }, wrapStyle]}
-        accessibilityLabel="Undoing move">
-        <ActivityIndicator size="small" color={view.color} />
-        <Body style={[styles.pendingLabel, { color: view.color }]}>Undoing…</Body>
-      </Animated.View>
-    );
-  }
 
   return (
     // The whole strip is the tap target (not a nested Pressable) so the tap-to-
@@ -3662,11 +3693,6 @@ const makeStyles = (c: Palette) =>
       overflow: 'hidden',
       // Above edge strips (zIndex 2) so Undo wins the hit-test while strips are up.
       zIndex: 5,
-    },
-    // Center the loader + "Undoing…" while a revert is in flight.
-    pendingUndoing: {
-      justifyContent: 'center',
-      gap: 8,
     },
     pendingLabel: {
       fontSize: 13,
