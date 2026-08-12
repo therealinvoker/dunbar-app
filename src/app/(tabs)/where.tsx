@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   InteractionManager,
   Keyboard,
   Platform,
@@ -46,7 +47,7 @@ import {
 import { bumpVersion } from '@/data/store';
 import { triggerGoogleCalendarSync } from '@/lib/calendar-google-sync';
 import {
-  useCalendarMeetups,
+  useCalendarMeetupsWithStatus,
   usePeopleAddedLocations,
   usePlaceCoords,
   useSetting,
@@ -223,6 +224,7 @@ function formatWhen(ms: number): string {
  */
 export default function Where(): React.ReactNode {
   const styles = useThemedStyles(makeStyles);
+  const c = useColors();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const [ready, setReady] = useState(false);
@@ -235,6 +237,11 @@ export default function Where(): React.ReactNode {
 
   if (ready) return <WhereScreen />;
 
+  // Shell: the SAME root + header WhereScreen paints on its first frame, plus a
+  // centered spinner. Data isn't known yet, so showing the spinner here (rather
+  // than nothing, or worse the "connect calendar" CTA) means the load indicator
+  // is visible from the very first cheap commit and flows seamlessly into
+  // WhereScreen's own loading state — no gap, no flash of the connect CTA.
   const landscape = width > height;
   return (
     <View style={[styles.root, { paddingTop: insets.top + (landscape ? Spacing.xs : Spacing.lg) }]}>
@@ -249,6 +256,9 @@ export default function Where(): React.ReactNode {
           </Muted>
         </View>
       )}
+      <View style={styles.empty} accessibilityLabel="Loading places">
+        <ActivityIndicator size="large" color={c.accent} />
+      </View>
     </View>
   );
 }
@@ -288,7 +298,7 @@ function WhereScreen() {
     return () => handle.cancel();
   }, []);
 
-  const allMeetups = useCalendarMeetups();
+  const { value: allMeetups, loading: meetupsLoading } = useCalendarMeetupsWithStatus();
   const total = allMeetups.length;
 
   // Freshness trigger: whenever Where regains focus, kick a throttled pull of the
@@ -1643,6 +1653,16 @@ function WhereScreen() {
             </View>
           </View>
         </>
+      ) : meetupsLoading ? (
+        // First-data window: the meet-ups (and therefore whether a calendar is
+        // connected) aren't known yet. Show a spinner rather than momentarily
+        // flashing the "Connect Google Calendar" CTA — a user who DOES have data
+        // must never see that CTA. Falls through only once loading has settled.
+        <View
+          style={[styles.empty, contentLeftInset != null && { paddingLeft: contentLeftInset }]}
+          accessibilityLabel="Loading places">
+          <ActivityIndicator size="large" color={c.accent} />
+        </View>
       ) : (
         <View style={[styles.empty, contentLeftInset != null && { paddingLeft: contentLeftInset }]}>
           <Muted style={styles.emptyText}>

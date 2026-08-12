@@ -32,12 +32,19 @@ jest.mock('expo-maps', () => ({
       mockAppleView.props = props;
       return null;
     },
-    MapColorScheme: { AUTOMATIC: 'automatic' },
+    MapColorScheme: { AUTOMATIC: 'automatic', LIGHT: 'light', DARK: 'dark' },
   },
   GoogleMaps: {
     View: () => null,
-    MapColorScheme: { FOLLOW_SYSTEM: 'follow' },
+    MapColorScheme: { FOLLOW_SYSTEM: 'follow', LIGHT: 'light', DARK: 'dark' },
   },
+}));
+
+// The map's appearance follows the APP's resolved theme via `useIsDark`; drive it
+// per test so the light/dark colorScheme mapping can be asserted deterministically.
+let mockIsDark = false;
+jest.mock('@/hooks/use-theme', () => ({
+  useIsDark: () => mockIsDark,
 }));
 
 type Annotation = {
@@ -195,6 +202,31 @@ describe('WhereMap focused (active) pin ordering', () => {
 
     expect(focusedPins).toHaveLength(1);
     expect(list[list.length - 1]?.focused).toBe(true);
+  });
+});
+
+describe('WhereMap theme-aware color scheme', () => {
+  beforeEach(() => {
+    mockAppleView.props = null;
+  });
+  afterEach(() => {
+    mockIsDark = false;
+  });
+
+  it('passes the LIGHT map color scheme when the app is in light mode', () => {
+    mockIsDark = false;
+
+    render({ followMarker: MARKERS[0] });
+
+    expect(mockAppleView.props?.colorScheme).toBe('light');
+  });
+
+  it('passes the DARK map color scheme when the app is in dark mode', () => {
+    mockIsDark = true;
+
+    render({ followMarker: MARKERS[0] });
+
+    expect(mockAppleView.props?.colorScheme).toBe('dark');
   });
 });
 

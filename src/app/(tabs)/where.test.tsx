@@ -1,6 +1,6 @@
 /// <reference types="jest" />
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { InteractionManager, Platform, StyleSheet, TextInput } from 'react-native';
+import { ActivityIndicator, InteractionManager, Platform, StyleSheet, TextInput } from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
@@ -39,8 +39,12 @@ let mockPlaceCoords: {
 }[] = [];
 let mockAddedLocations: { id: string; name: string; initials: string; lat: number; lng: number }[] =
   [];
+// Drive the calendar-meetups LOADING flag per test so the spinner-vs-CTA path is
+// exercised. Defaults to settled (false) so existing tests see resolved content.
+let mockMeetupsLoading = false;
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useCalendarMeetups: () => mockMeetups,
+  useCalendarMeetupsWithStatus: () => ({ value: mockMeetups, loading: mockMeetupsLoading }),
   usePlaceCoords: () => mockPlaceCoords,
   usePeopleAddedLocations: () => mockAddedLocations,
   useSetting: () => undefined,
@@ -1155,6 +1159,9 @@ describe('Where ▸ instant-transition gate', () => {
 
     // Shell painted: the header text is on screen from the first frame …
     expect(textContent(tree)).toContain('Where and');
+    // … with a loading spinner (not the connect CTA) in the cheap first commit …
+    expect(tree.root.findAllByType(ActivityIndicator).length).toBeGreaterThan(0);
+    expect(textContent(tree)).not.toContain('Connect Google Calendar');
     // … but the heavy screen body (its search field) is NOT mounted yet.
     expect(tree.root.findAllByType(TextInput)).toHaveLength(0);
 
@@ -1165,5 +1172,49 @@ describe('Where ▸ instant-transition gate', () => {
     expect(tree.root.findAllByType(TextInput).length).toBeGreaterThan(0);
     // The header is unchanged across the swap → no flash of different chrome.
     expect(textContent(tree)).toContain('Where and');
+  });
+});
+
+// Request: "It says 'connect google calendar' in the background while loading.
+// Let's just add a loading spinner while loading." The first-data window (shell
+// → WhereScreen mount → empty data on the first frames) must show a spinner, and
+// the connect CTA must appear ONLY once loading has settled AND no calendar is
+// connected — never as a flash during load, and never for a user who has data.
+describe('Where ▸ first-data loading state', () => {
+  afterEach(() => {
+    mockMeetups = [];
+    mockPlaceCoords = [];
+    mockAddedLocations = [];
+    mockMeetupsLoading = false;
+  });
+
+  it('shows a spinner (not the connect CTA) while the first data is still loading', () => {
+    mockMeetupsLoading = true;
+    mockMeetups = [];
+
+    const tree = render();
+
+    expect(tree.root.findAllByType(ActivityIndicator).length).toBeGreaterThan(0);
+    expect(textContent(tree)).not.toContain('Connect Google Calendar');
+  });
+
+  it('shows the connect CTA only once loading has settled with no calendar connected', () => {
+    // Settled (loading false), no meet-ups, and useSetting → undefined (unconnected).
+    mockMeetupsLoading = false;
+    mockMeetups = [];
+
+    const tree = render();
+
+    expect(textContent(tree)).toContain('Connect Google Calendar');
+    expect(tree.root.findAllByType(ActivityIndicator)).toHaveLength(0);
+  });
+
+  it('never shows the connect CTA for a user who has meet-ups', () => {
+    mockMeetupsLoading = false;
+    mockMeetups = [makeMeetup()];
+
+    const tree = render();
+
+    expect(textContent(tree)).not.toContain('Connect Google Calendar');
   });
 });

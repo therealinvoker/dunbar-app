@@ -3,6 +3,7 @@ import { Component, type ErrorInfo, type ReactNode, useEffect, useMemo, useRef }
 import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 
 import { type Palette } from '@/constants/theme';
+import { useIsDark } from '@/hooks/use-theme';
 import {
   FOCUSED_MARKER_ZINDEX,
   isUsableCoord,
@@ -11,14 +12,18 @@ import {
   type PlaceMarker,
 } from '@/lib/place-markers';
 
+// `MapColorScheme` values used to make the map follow the APP's resolved theme
+// (`useIsDark`) rather than the OS. Verified against expo-maps@56.0.7's
+// `AppleMapsColorScheme` (AUTOMATIC | LIGHT | DARK) and `GoogleMapsColorScheme`
+// (LIGHT | DARK | FOLLOW_SYSTEM) — see node_modules/expo-maps/build/**/*.types.d.ts.
 type ExpoMapsModule = {
   AppleMaps?: {
     View: React.ComponentType<Record<string, unknown>>;
-    MapColorScheme: { AUTOMATIC: unknown };
+    MapColorScheme: { AUTOMATIC: unknown; LIGHT: unknown; DARK: unknown };
   };
   GoogleMaps?: {
     View: React.ComponentType<Record<string, unknown>>;
-    MapColorScheme: { FOLLOW_SYSTEM: unknown };
+    MapColorScheme: { FOLLOW_SYSTEM: unknown; LIGHT: unknown; DARK: unknown };
   };
 };
 
@@ -154,6 +159,11 @@ function WhereMapInner({
   const lastMoveAtRef = useRef(0);
   const trailingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Drive the map's appearance from the APP's resolved light/dark theme, not the
+  // OS. `useIsDark` subscribes to the theme store, so a live theme toggle
+  // re-renders this component and hands the native view the new colorScheme.
+  const isDark = useIsDark();
+
   // Real map-pin PNGs for the iOS `icon` prop. Loaded via expo-image's useImage so
   // expo-maps receives the SharedRef<'image'> it expects. Bundled assets, so these
   // resolve almost immediately (null only on the very first frame).
@@ -253,7 +263,9 @@ function WhereMapInner({
 
   if (Platform.OS === 'ios' && maps?.AppleMaps?.View) {
     const AppleMapsView = maps.AppleMaps.View;
-    const colorScheme = maps.AppleMaps.MapColorScheme?.AUTOMATIC;
+    const colorScheme = isDark
+      ? maps.AppleMaps.MapColorScheme?.DARK
+      : maps.AppleMaps.MapColorScheme?.LIGHT;
     // Icons load async on the first frame; until BOTH are ready render no PNG pins
     // (the map still shows) so a marker never falls back to a default box even
     // briefly. The fallback red pin uses an SF Symbol (no PNG), so it is added
@@ -336,7 +348,9 @@ function WhereMapInner({
 
   if (Platform.OS === 'android' && maps?.GoogleMaps?.View) {
     const GoogleMapsView = maps.GoogleMaps.View;
-    const colorScheme = maps.GoogleMaps.MapColorScheme?.FOLLOW_SYSTEM;
+    const colorScheme = isDark
+      ? maps.GoogleMaps.MapColorScheme?.DARK
+      : maps.GoogleMaps.MapColorScheme?.LIGHT;
     return (
       <GoogleMapsView
         ref={googleMapRef}

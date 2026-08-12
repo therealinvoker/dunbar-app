@@ -112,6 +112,7 @@ let mockPlaceCoords: {
 }[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useCalendarMeetups: () => mockMeetups,
+  useCalendarMeetupsWithStatus: () => ({ value: mockMeetups, loading: false }),
   usePlaceCoords: () => mockPlaceCoords,
   usePeopleAddedLocations: () => [],
   useSetting: () => undefined,

@@ -373,6 +373,18 @@ export function useCalendarMeetups(): Meetup[] {
   return useDbValue(async () => buildMeetups(await listCalendarMeetups()), NO_MEETUPS);
 }
 
+/**
+ * Like {@link useCalendarMeetups}, but also reports a `loading` flag (true until
+ * the first load resolves). The Where tab uses this to show a spinner during the
+ * first-data window instead of briefly flashing the "Connect Google Calendar"
+ * empty state — the meet-ups aren't known yet, so "not connected" can't be
+ * inferred. Backed by `useDbValueWithStatus`, so the load is deferred off the
+ * first paint and the prior value is kept across a version-bump recompute.
+ */
+export function useCalendarMeetupsWithStatus(): DbValueStatus<Meetup[]> {
+  return useDbValueWithStatus(async () => buildMeetups(await listCalendarMeetups()), NO_MEETUPS);
+}
+
 const NO_PLACE_COORDS: PlaceCoordRow[] = [];
 /**
  * Cached on-device geocode results for meet-up places, reactive to imports and

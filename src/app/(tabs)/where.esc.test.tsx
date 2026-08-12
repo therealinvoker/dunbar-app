@@ -46,6 +46,7 @@ jest.mock('@/lib/where-slider-hint', () => ({
 let mockMeetups: Meetup[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useCalendarMeetups: () => mockMeetups,
+  useCalendarMeetupsWithStatus: () => ({ value: mockMeetups, loading: false }),
   usePlaceCoords: () => [],
   usePeopleAddedLocations: () => [],
   useSetting: () => undefined,
