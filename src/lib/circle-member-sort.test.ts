@@ -103,6 +103,25 @@ describe('circle-member-sort', () => {
 
       expect(names(people)).toEqual(originalOrder);
     });
+
+    // Guards the perf refactor that swapped the per-call `localeCompare` for one
+    // shared, module-level `Intl.Collator`: the order must stay byte-identical to
+    // the old case- and diacritic-insensitive (`sensitivity: 'base'`) comparison.
+    it('should keep case- and diacritic-insensitive order via the shared collator', () => {
+      const people = [
+        person('4', 'Zoe'),
+        person('1', 'ana'),
+        person('3', 'Bob'),
+        person('2', 'Ána'),
+        person('5', 'bob'),
+      ];
+
+      const sorted = sortCircleMembers(people, { field: 'name', direction: 'asc' }, getName);
+
+      // "ana"/"Ána" collate equal under base sensitivity, so the id tiebreak (1 < 2)
+      // keeps them adjacent and ahead of the "Bob"/"bob" pair, then Zoe.
+      expect(names(sorted)).toEqual(['ana', 'Ána', 'Bob', 'bob', 'Zoe']);
+    });
   });
 
   describe('sort by last contacted', () => {

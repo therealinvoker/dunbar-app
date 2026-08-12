@@ -67,6 +67,24 @@ import {
 
 SplashScreen.preventAutoHideAsync();
 
+/**
+ * Debounce window (ms) for the foreground maintenance cascade below. Because
+ * `foregroundSync` fires on mount AND on every background→active `AppState`
+ * transition, a user flicking away and straight back — or iOS's rapid
+ * inactive→active churn — would otherwise re-run the ENTIRE battery
+ * (`contactsChain`, `primeBirthdayNotifications`, `pullSharedCircles`,
+ * `syncDailyNudgeFromSettings`, …) every single time. That battery dominates the
+ * first ~7s of a session and produces the worst first-visit tab mounts, so
+ * collapsing rapid re-entries into one run keeps the redundant work off the
+ * interaction hot path. 60s is long enough to swallow quick app-switch bounces
+ * yet short enough that a genuine return after a minute still refreshes; a
+ * cold start always runs because the cursor starts at 0.
+ */
+const FOREGROUND_SYNC_DEBOUNCE_MS = 60_000;
+// Epoch-ms of the last cascade run, module-scoped so it survives the effect
+// re-subscribing; a foreground within FOREGROUND_SYNC_DEBOUNCE_MS is skipped.
+let lastForegroundSyncAt = 0;
+
 export default function RootLayout() {
   const [loaded] = useFonts({
     Newsreader_500Medium,
@@ -135,6 +153,14 @@ export default function RootLayout() {
   useEffect(() => {
     if (!ready) return;
     const foregroundSync = () => {
+      // Skip a redundant re-run if the whole battery ran within the debounce
+      // window (see FOREGROUND_SYNC_DEBOUNCE_MS). Stamp BEFORE deferring so a
+      // second foreground that lands while this run is still queued behind
+      // interactions doesn't enqueue a second cascade. A cold start (cursor 0)
+      // and a genuine return after the window both fall through and run.
+      const now = Date.now();
+      if (now - lastForegroundSyncAt < FOREGROUND_SYNC_DEBOUNCE_MS) return;
+      lastForegroundSyncAt = now;
       InteractionManager.runAfterInteractions(() => {
         // Every job below is wrapped in `traceUserDataVersion`, which under `DUNBAR_DEBUG` reports how
         // much that job advanced the USER-DATA version — the counter the paired call-home reads to decide
@@ -268,12 +294,40 @@ export default function RootLayout() {
     // user watches an already-foreground app (send a test link, then wait for it)
     // was never fetched. This self-throttled tick closes that gap; see
     // `startInfoRequestAnswerPolling`.
-    const stopInfoRequestPolling = startInfoRequestAnswerPolling();
+    //
+    // IDLE-DEFER (bottom-nav responsiveness): each tick's pull mutates the store,
+    // which forces a `computePeople` full scan — running that synchronously while
+    // the user is tapping queues taps behind it. We keep the SAME cadence (the
+    // interval still fires on time) but push each tick's store-mutating work behind
+    // `InteractionManager.runAfterInteractions`, so it yields until the active
+    // interaction settles instead of contending with it. Both pulls are already
+    // self-throttled + in-flight-guarded, so a deferred tick that overlaps the next
+    // one is a cheap no-op and functional behavior is unchanged.
+    const stopInfoRequestPolling = startInfoRequestAnswerPolling(
+      undefined,
+      () =>
+        new Promise<void>((resolve) => {
+          InteractionManager.runAfterInteractions(() => {
+            void pullInfoRequestAnswers().finally(() => resolve());
+          });
+        }),
+    );
     // Same gap, same fix, for the SHARED (pooled) circles relay pull: without
     // this tick a peer's contribution only landed on a relaunch or when the
     // shared-circle drawer was opened, so on desktop — open for hours, never
-    // firing background→active — the pooled cards on the board never grew.
-    const stopSharedCirclePolling = startSharedCirclePolling();
+    // firing background→active — the pooled cards on the board never grew. Its
+    // periodic work is idle-deferred the same way (see above).
+    const stopSharedCirclePolling = startSharedCirclePolling(
+      undefined,
+      () =>
+        new Promise<number>((resolve) => {
+          InteractionManager.runAfterInteractions(() => {
+            void pullSharedCircles()
+              .then((applied) => resolve(applied))
+              .catch(() => resolve(0));
+          });
+        }),
+    );
     return () => {
       sub.remove();
       stopInfoRequestPolling();

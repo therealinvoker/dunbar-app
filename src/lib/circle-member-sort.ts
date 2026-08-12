@@ -113,9 +113,21 @@ function hasPhoto(person: SortablePerson): boolean {
   return resolveStoredPhotoUri(person.photoUri) !== undefined;
 }
 
+/**
+ * One shared, case-insensitive collator reused for EVERY name comparison. Built
+ * once at module load with the SAME locale (host default) + options
+ * (`sensitivity: 'base'`) the per-call `localeCompare` used, so the order is
+ * byte-identical — but `String.prototype.localeCompare` constructs a fresh
+ * `Intl.Collator` on each call, which is the dominant cost when ordering
+ * thousands of members. Reusing one collator turns that O(n log n) allocation
+ * churn into a single up-front build (a confirmed cold-start / interaction hog
+ * across 8k+ names).
+ */
+const nameCollator = new Intl.Collator(undefined, { sensitivity: 'base' });
+
 /** A stable, case-insensitive name-then-id comparator (always ascending). */
 function compareByName<T extends SortablePerson>(a: T, b: T, getName: (p: T) => string): number {
-  const byName = getName(a).localeCompare(getName(b), undefined, { sensitivity: 'base' });
+  const byName = nameCollator.compare(getName(a), getName(b));
   if (byName !== 0) return byName;
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
