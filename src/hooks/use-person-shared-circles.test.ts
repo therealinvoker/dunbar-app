@@ -387,6 +387,50 @@ describe('usePersonSharedCircles', () => {
     expect(onceResolved.links).toHaveLength(2);
   });
 
+  // PERF. The links are the circle picker's `sharedCircles` prop, and the React
+  // Compiler memoizes the picker's entire sheet — and the person card's Circle row
+  // — against their identity. Background polls bump the store constantly, so a
+  // fresh array per bump meant rebuilding both, for every mounted picker, over and
+  // over, for an answer that had not changed.
+  it('should keep the SAME links array when a reload resolves to the same answer', async () => {
+    const handle = await renderPersonSharedCircles('p1');
+
+    const before = handle.current.links;
+    mockListCircles.mockClear();
+
+    await act(async () => {
+      bumpVersion();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const after = handle.current.links;
+
+    // The bump really did re-resolve — the identity held because the ANSWER was
+    // the same, not because nothing ran.
+    expect(mockListCircles).toHaveBeenCalled();
+    expect(after).toBe(before);
+  });
+
+  it('should publish a new links array once the answer actually changes', async () => {
+    const handle = await renderPersonSharedCircles('p1');
+    const before = handle.current.links;
+    // The person has since been pooled into sc-b as well — a real change the picker
+    // must see, so the identity check can never mask one.
+    mockGetContribution.mockImplementation(async () => ({ id: 'x', deleted: 0 }));
+
+    await act(async () => {
+      bumpVersion();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const after = handle.current.links;
+
+    expect(after).not.toBe(before);
+    expect(after.every((link) => link.isMember)).toBe(true);
+  });
+
   it('should be inert with no database (empty links, ready, no writes)', async () => {
     dbHolder.hasDatabase = false;
 

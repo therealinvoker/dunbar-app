@@ -80,6 +80,87 @@ export type PersonSharedCircles = {
 /** Stable empty result, so a caller reading through an unresolved subject doesn't re-render on identity. */
 const NO_LINKS: PersonSharedCircleLink[] = [];
 
+/**
+ * PURE: whether two resolved link lists describe the SAME shared-circle state.
+ *
+ * {@link usePersonSharedCircles} re-resolves on every store-version bump, and the
+ * always-on background polls bump it constantly, so the overwhelmingly common
+ * reload answers exactly what the last one did. Publishing a fresh array for that
+ * non-answer is not free: the links are the circle picker's `sharedCircles` prop,
+ * and the React Compiler memoizes the picker's whole content — and the person
+ * card's Circle row — against their identity, so a new array per bump invalidated
+ * both. Comparing the fields the UI actually reads (order is stable: it follows
+ * `listSharedCircles`, then the unjoined mappings) lets an unchanged reload keep
+ * the previous array, which makes the `setLinks` a no-op React bails out of.
+ */
+export function sameSharedCircleLinks(
+  a: readonly PersonSharedCircleLink[],
+  b: readonly PersonSharedCircleLink[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.sharedCircleId !== right.sharedCircleId ||
+      left.name !== right.name ||
+      left.isMember !== right.isMember ||
+      left.localCircleKey !== right.localCircleKey ||
+      left.onThisDevice !== right.onThisDevice
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Contribute the person to a shared circle, or withdraw them from it. Never throws.
+ *
+ * Lives at module scope, OUTSIDE the hook, on purpose. The React Compiler's HIR
+ * builder cannot lower a `try` with a `finally` and no `catch`, and such a bail
+ * inside a hook or component SILENTLY disables memoization for the whole function
+ * — the same defect that left the person screen un-memoized until `changePhoto`'s
+ * `try`/`finally` was hoisted out (see `pickAndPersistContactPhoto` in
+ * `app/person/[id].tsx`). This hook feeds the circle picker, so it has to compile
+ * for the same reason. The caller reconciles afterwards with promise `.finally`,
+ * which is an ordinary method call the compiler handles.
+ */
+async function applySharedCircleMembership(
+  sharedCircleId: string,
+  personId: string,
+  next: boolean,
+): Promise<void> {
+  if (!next) {
+    await withdrawSharedContribution(sharedCircleId, personId);
+    return;
+  }
+  // Contribute with ALL fields — the same whole-circle FULL_CONSENT the
+  // drag/auto-share path uses (name, phone, email AND the freeform note).
+  const person = await getPerson(personId);
+  if (!person) return;
+  // Share the avatar too so the recipient sees a face — same source and
+  // encode-to-inline path the board drag uses (a file ref is turned into an
+  // inline `data:` thumbnail so it loads on a peer).
+  const photoThumb = await resolveShareableAvatarThumb(person.photoUri, person.photoFullUri);
+  const change = buildConsentedContribution(
+    {
+      localContribId: personId,
+      name: person.name,
+      phone: person.phone ?? null,
+      email: person.email ?? null,
+      note: person.contactNote ?? null,
+      photoThumb,
+    },
+    FULL_CONSENT,
+    Date.now(),
+  );
+  if (!change) return;
+  // Toggling a shared circle ON in a profile is a deliberate add, so it clears any
+  // eviction of this contribution — see `SaveContributionOptions.deliberateAdd`.
+  await saveSharedContribution(sharedCircleId, change, { deliberateAdd: true });
+}
+
 export function usePersonSharedCircles(personId: string | undefined): PersonSharedCircles {
   const [links, setLinks] = useState<PersonSharedCircleLink[]>([]);
   const [ready, setReady] = useState(false);
@@ -103,8 +184,8 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
     // nothing to resolve, so skip all async work (mirrors useSharedCircleIndicators).
     if (!hasDatabase || !personId) {
       if (activeRef.current) {
-        linksRef.current = [];
-        setLinks([]);
+        linksRef.current = NO_LINKS;
+        setLinks(NO_LINKS);
         setResolvedFor(personId);
         setReady(true);
       }
@@ -158,8 +239,13 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
       });
     }
     if (activeRef.current) {
-      linksRef.current = next;
-      setLinks(next);
+      // Keep the PREVIOUS array when this reload resolved to the same answer, so a
+      // background bump can't churn the picker's props (see
+      // `sameSharedCircleLinks`). A changed answer still publishes, including the
+      // snap-back that reconciles a failed optimistic toggle.
+      const settledLinks = sameSharedCircleLinks(linksRef.current, next) ? linksRef.current : next;
+      linksRef.current = settledLinks;
+      setLinks(settledLinks);
       setResolvedFor(personId);
       setReady(true);
     }
@@ -193,47 +279,14 @@ export function usePersonSharedCircles(personId: string | undefined): PersonShar
       setLinks((prev) =>
         prev.map((l) => (l.sharedCircleId === sharedCircleId ? { ...l, isMember: next } : l)),
       );
-      void (async () => {
-        try {
-          if (next) {
-            // Contribute with ALL fields — the same whole-circle FULL_CONSENT the
-            // drag/auto-share path uses (name, phone, email AND the freeform note).
-            const person = await getPerson(personId);
-            if (person) {
-              // Share the avatar too so the recipient sees a face — same source
-              // and encode-to-inline path the board drag uses (a file ref is
-              // turned into an inline `data:` thumbnail so it loads on a peer).
-              const photoThumb = await resolveShareableAvatarThumb(
-                person.photoUri,
-                person.photoFullUri,
-              );
-              const change = buildConsentedContribution(
-                {
-                  localContribId: personId,
-                  name: person.name,
-                  phone: person.phone ?? null,
-                  email: person.email ?? null,
-                  note: person.contactNote ?? null,
-                  photoThumb,
-                },
-                FULL_CONSENT,
-                Date.now(),
-              );
-              // Toggling a shared circle ON in a profile is a deliberate add,
-              // so it clears any eviction of this contribution — see
-              // `SaveContributionOptions.deliberateAdd`.
-              if (change) {
-                await saveSharedContribution(sharedCircleId, change, { deliberateAdd: true });
-              }
-            }
-          } else {
-            await withdrawSharedContribution(sharedCircleId, personId);
-          }
-        } finally {
-          // Reconcile against the store (also snaps back a failed optimistic flip).
-          await reload();
-        }
-      })();
+      // The write itself lives at module scope (`applySharedCircleMembership`) so no
+      // `try`/`finally` sits in this hook's body — see that helper for why that
+      // matters to the React Compiler. `.finally` reconciles against the store
+      // either way (it also snaps back a failed optimistic flip); the trailing
+      // `.catch` just keeps a failed write from surfacing as an unhandled rejection.
+      void applySharedCircleMembership(sharedCircleId, personId, next)
+        .finally(() => reload())
+        .catch(() => {});
     },
     [personId, reload],
   );
