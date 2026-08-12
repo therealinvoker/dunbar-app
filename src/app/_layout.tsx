@@ -29,6 +29,7 @@ import { SyncUnreachableNotice } from '@/components/SyncUnreachableNotice';
 import { UndoToast } from '@/components/UndoToast';
 import { ageOutNewPeople, ensureCirclesSorted } from '@/data/repository';
 import { initDatabaseSync } from '@/data/init';
+import { runCoalescedAsync, whenChangeEventsSettle } from '@/data/store';
 import { useIncomingContact } from '@/hooks/use-incoming-contact';
 import { refreshLinkedContactName } from '@/hooks/use-linked-contact';
 import { useNotificationRouting } from '@/hooks/use-notification-routing';
@@ -191,7 +192,20 @@ export default function RootLayout() {
         // laptop forwarder when that job settles — sizing the DB-maintenance battery
         // (a cold-start suspect) on-device. It's a no-op passthrough when the flag
         // is off and never changes ordering, concurrency, or error handling.
-        void (async () => {
+        //
+        // COALESCE PEOPLE RECOMPUTES (cold-start): every people-writing job below
+        // (age-out, circle sort, contact sync, the fire-and-forget birthday /
+        // address / photo backfills) bumps the version, so each used to fire its OWN
+        // full `computePeople` scan (~600ms) — N jobs → N scans on the JS thread
+        // right as the first taps land. `runCoalescedAsync` HOLDS every recompute —
+        // explicit bumps AND iOS's tick-late native change events — for the whole
+        // async span and flushes EXACTLY ONE at the end (in a `finally`, so the
+        // terminal recompute fires even if a job throws — the final state is always
+        // visible). The trailing `whenChangeEventsSettle()` keeps the scope open
+        // until the write burst goes quiet, so the fire-and-forget backfills' first
+        // passes collapse into that single recompute too; the thumbnail backfill's
+        // deliberately 20s-spaced later passes settle out and refresh on their own.
+        void runCoalescedAsync(async () => {
           // Drain the intake ("New") circle of anyone left un-triaged for >7 days
           // into Network. Pure DB maintenance (no contacts permission needed),
           // idempotent, and best-effort — runs independently of the contacts sync.
@@ -288,11 +302,17 @@ export default function RootLayout() {
           await traceUserDataVersion('refreshLinkedContactName', () =>
             timeMaintenance('refreshLinkedContactName', () => refreshLinkedContactName()),
           );
+          // Absorb the TAIL of the write burst inside the coalescing scope: the
+          // fire-and-forget backfills launched above (and iOS's tick-late native
+          // change events) are still landing, so wait for the change-event stream to
+          // go quiet before the scope closes and flushes its single recompute.
+          await whenChangeEventsSettle();
           endSpan();
-        })().catch(() => {
+        }).catch(() => {
           // Best-effort maintenance: every job above already swallows its own errors, and under the
           // trace flag `traceUserDataVersion` re-throws after logging the delta, so keep that from
-          // surfacing as an unhandled rejection in a diagnostic build.
+          // surfacing as an unhandled rejection in a diagnostic build. `runCoalescedAsync` still flushes
+          // its one terminal recompute from its `finally` before the rejection reaches here.
         });
 
         // Birthday priming (DEFERRED): pulled out of the awaited cascade above —

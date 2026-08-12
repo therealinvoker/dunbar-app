@@ -498,6 +498,43 @@ export function runBatched<T>(fn: () => T): T {
 }
 
 /**
+ * ASYNC analogue of {@link runBatched}, for the cold-start maintenance cascade in
+ * `app/_layout.tsx`.
+ *
+ * `runBatched` coalesces only a SYNCHRONOUS write burst — its batch closes at the
+ * first `await`. The cascade `await`s between jobs, and each people-writing backfill
+ * (age-out, circle sort, contact sync, and the fire-and-forget birthday / address /
+ * thumbnail / photo backfills the contacts chain launches) makes real `people`
+ * writes that each bump the version, so without coalescing every one fired its OWN
+ * full `computePeople` recompute (N jobs → N ~600ms scans, blocking the cold-start
+ * JS thread right as the first taps land).
+ *
+ * This holds every UI recompute — explicit `bumpVersion()` AND the native per-row
+ * change events (delivered a tick+ late on iOS) — for the WHOLE async span of `fn`,
+ * then flushes EXACTLY ONE bump when the outermost scope closes. Callers should
+ * `await whenChangeEventsSettle()` as the last thing inside `fn` so the tail of the
+ * write burst is absorbed here rather than firing extra recomputes after release.
+ *
+ * The single terminal bump is emitted in a `finally`, so the list ALWAYS reflects
+ * the final on-disk state — the last write wins — even if `fn` throws or is
+ * interrupted partway; the throw is re-raised after the bump. Shares the batch depth
+ * with {@link runBatched} (the two nest correctly), and flushes nothing when `fn`
+ * wrote nothing, so it never triggers a spurious recompute.
+ */
+export async function runCoalescedAsync<T>(fn: () => Promise<T>): Promise<T> {
+  batchDepth += 1;
+  try {
+    return await fn();
+  } finally {
+    batchDepth -= 1;
+    if (batchDepth === 0 && pending) {
+      pending = false;
+      emit();
+    }
+  }
+}
+
+/**
  * Run `fn` — the device-sync's apply of a merged snapshot — with {@link userDataVersion} bumps
  * suppressed for the rows it writes. Without this, the sync's own apply would look like a local edit and
  * withhold the digest from the paired call-home probe on every pass (see {@link syncSnapshotApplyDepth}).

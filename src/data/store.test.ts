@@ -24,8 +24,11 @@ import {
   getVersion,
   INITIAL_USER_DATA_VERSION,
   isDeviceLocalSettingKey,
+  runBatched,
+  runCoalescedAsync,
   runWhileApplyingSyncSnapshot,
   runWhileWritingDeviceLocalSetting,
+  subscribe,
 } from './store';
 
 // `jest.mock` is hoisted above the import by babel-jest, so the real store still loads through these
@@ -395,6 +398,100 @@ describe('store — runaway version-bump detector', () => {
     jest.advanceTimersByTime(5001); // clear the warn throttle
     for (let i = 0; i < 60; i += 1) bumpVersion(); // storm reported again
     expect(report).toHaveBeenCalledTimes(2);
+  });
+});
+
+// The cold-start maintenance cascade in `app/_layout.tsx` runs many people-writing
+// jobs back-to-back, each of which bumps the version — and each bump used to fire
+// its OWN full `computePeople` recompute (~600ms) on the JS thread right as the
+// first taps land. `runCoalescedAsync` wraps the whole async cascade and HOLDS
+// every recompute (explicit bumps AND iOS's tick-late native change events) for the
+// span, flushing EXACTLY ONE at the end. A subscriber invocation IS a recompute, so
+// these pin: N writes across a cascade → 1 recompute; the terminal one always fires
+// (incl. when a job throws partway, so the final state is never left stale); and it
+// nests correctly with the synchronous `runBatched`.
+describe('store — runCoalescedAsync (cold-start cascade coalescing)', () => {
+  it('should collapse N async writes across the cascade into a SINGLE recompute', async () => {
+    const seen = jest.fn();
+    const unsub = subscribe(seen);
+    const before = getVersion();
+
+    // Model the cascade: each "job" writes people and bumps, with an await between
+    // (which is exactly what closes a synchronous `runBatched` — hence the async
+    // variant). A native per-row change event (delivered a tick late on iOS) is
+    // simulated with `emitChange` and must be held too.
+    await runCoalescedAsync(async () => {
+      for (let i = 0; i < 5; i += 1) {
+        bumpVersion();
+        emitChange('people');
+        await Promise.resolve();
+      }
+    });
+
+    unsub();
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(getVersion()).toBe(before + 1);
+  });
+
+  it('should still flush the terminal recompute when a job throws partway (final state stays visible)', async () => {
+    const seen = jest.fn();
+    const unsub = subscribe(seen);
+    const before = getVersion();
+
+    await expect(
+      runCoalescedAsync(async () => {
+        bumpVersion();
+        emitChange('people');
+        await Promise.resolve();
+        bumpVersion(); // a second write lands…
+        throw new Error('cascade interrupted'); // …then a job fails partway
+      }),
+    ).rejects.toThrow('cascade interrupted');
+
+    unsub();
+    // The `finally` fired the one held recompute before re-raising, so the list
+    // reflects the last write rather than being left stale.
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(getVersion()).toBe(before + 1);
+  });
+
+  it('should flush NOTHING when the cascade wrote nothing (no spurious recompute)', async () => {
+    const seen = jest.fn();
+    const unsub = subscribe(seen);
+    const before = getVersion();
+
+    await runCoalescedAsync(async () => {
+      await Promise.resolve();
+    });
+
+    unsub();
+    expect(seen).not.toHaveBeenCalled();
+    expect(getVersion()).toBe(before);
+  });
+
+  it('should nest with a synchronous runBatched so inner writes join the one terminal flush', async () => {
+    const seen = jest.fn();
+    const unsub = subscribe(seen);
+    const before = getVersion();
+
+    await runCoalescedAsync(async () => {
+      runBatched(() => {
+        bumpVersion();
+        bumpVersion();
+      });
+      await Promise.resolve();
+      bumpVersion();
+    });
+
+    unsub();
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(getVersion()).toBe(before + 1);
+  });
+
+  it('should return the callback result', async () => {
+    const result = await runCoalescedAsync(async () => 'done');
+
+    expect(result).toBe('done');
   });
 });
 
