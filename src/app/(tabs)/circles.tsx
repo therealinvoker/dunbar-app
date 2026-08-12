@@ -151,7 +151,6 @@ import {
   noteCommit,
   noteEvent,
   notePerf,
-  noteRevealTouch,
   noteScreenMount,
   noteTap,
 } from '@/lib/undo-debug';
@@ -184,10 +183,6 @@ function undoDebugNoteTap(): void {
 /** `onMoveCommit` entered — the swipe-move committed (copy path flagged). */
 function undoDebugNoteCommit(id: string, to: string, caseB: boolean): void {
   noteCommit(id, to, caseB);
-}
-/** Raw RN touchStart on a `CircleContactCard` reveal band (decorative Undo). */
-function undoDebugNoteRevealTouch(): void {
-  noteRevealTouch();
 }
 /** Stable JS callback for FlatList `onScrollBeginDrag` (a vertical scroll won). */
 function undoDebugScrollBegin(): void {
@@ -3135,11 +3130,10 @@ const CircleContactCard = memo(function CircleContactCard({
       ) : null}
       {distantRevealKey ? (
         <Animated.View
-          // DEBUG: this band's "Undo" (below) is decorative — no handler — yet it
-          // stays visible after the card slides off. `onTouchStart` is a passive
-          // listener (the band is NOT inside a GestureDetector) so it can't alter
-          // gesture recognition; it just proves whether the user taps here.
-          onTouchStart={CIRCLES_UNDO_DEBUG ? undoDebugNoteRevealTouch : undefined}
+          // Decorative move-reveal band: shows the destination circle behind the
+          // card as it drags RIGHT (more distant). The Undo affordance that used
+          // to live here was removed — Undo is now the bottom snackbar overlay —
+          // so this band is a pure destination indicator.
           style={[
             styles.hint,
             styles.hintRow,
@@ -3153,30 +3147,21 @@ const CircleContactCard = memo(function CircleContactCard({
           <Body style={[styles.hintText, { color: circleColors[distantRevealKey]?.color ?? c.ink }]}>
             {`→  ${circleColors[distantRevealKey]?.label ?? distantRevealKey}`}
           </Body>
-          {/* Optimistic grip + Undo — same cluster as PendingMoveRow so neither
-              is delayed until the post-commit strip mounts. */}
-          <View style={styles.undoCluster}>
-            <UndoGrip color={circleColors[distantRevealKey]?.color ?? c.faint} />
-            <Body style={[styles.hintUndo, { color: circleColors[distantRevealKey]?.color ?? c.faint }]}>Undo</Body>
-          </View>
         </Animated.View>
       ) : null}
       {closerRevealKey ? (
         <Animated.View
-          // DEBUG: see the distant band above — passive touch listener on the
-          // decorative reveal "Undo" so the HUD's `rvl` counter can catch it.
-          onTouchStart={CIRCLES_UNDO_DEBUG ? undoDebugNoteRevealTouch : undefined}
+          // Decorative move-reveal band: shows the destination circle behind the
+          // card as it drags LEFT (closer). The card uncovers this band's RIGHT
+          // edge, so the label is pinned right. Undo lives in the bottom snackbar
+          // now, so no Undo control is rendered here.
           style={[
             styles.hint,
             styles.hintRow,
-            { left: -edgeInset, right: -edgeInset, paddingHorizontal: Spacing.md },
+            { left: -edgeInset, right: -edgeInset, paddingHorizontal: Spacing.md, justifyContent: 'flex-end' },
             { backgroundColor: circleColors[closerRevealKey]?.tint ?? c.surfaceAlt },
             closerHintStyle,
           ]}>
-          <View style={styles.undoCluster}>
-            <UndoGrip color={circleColors[closerRevealKey]?.color ?? c.faint} />
-            <Body style={[styles.hintUndo, { color: circleColors[closerRevealKey]?.color ?? c.faint }]}>Undo</Body>
-          </View>
           <Body style={[styles.hintText, { color: circleColors[closerRevealKey]?.color ?? c.ink }]}>
             {`${circleColors[closerRevealKey]?.label ?? closerRevealKey}  ←`}
           </Body>
@@ -3739,10 +3724,6 @@ const makeStyles = (c: Palette) =>
     },
     hintText: {
       fontSize: 13,
-      fontWeight: '700',
-    },
-    hintUndo: {
-      fontSize: 14,
       fontWeight: '700',
     },
     card: {

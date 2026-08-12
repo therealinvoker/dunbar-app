@@ -1085,6 +1085,48 @@ describe('Circles swipe-to-move excludes the intake circle', () => {
   });
 });
 
+// The swipe-move reveal band behind a contact card names the destination circle
+// as you drag. It USED to also paint a decorative "Undo" (grip dots + label) —
+// redundant now that the real Undo is the bottom snackbar. That decorative Undo
+// was removed; the band must still show the destination indicator so the swipe
+// keeps reading as a move. `distantRevealKey`/`closerRevealKey` default to the
+// immediate neighbour, so both bands render at rest (opacity 0) and are
+// inspectable without simulating a live gesture.
+describe('Circles swipe-move reveal band ▸ no redundant Undo', () => {
+  afterEach(() => {
+    mockPeople = [];
+    mockSettings = {};
+  });
+
+  // All literal string children rendered anywhere inside a card's subtree.
+  const cardTexts = (card: ReactTestInstance): string[] =>
+    card
+      .findAll((n) => n.children.some((ch) => typeof ch === 'string'))
+      .flatMap((n) => n.children.filter((ch): ch is string => typeof ch === 'string'));
+
+  it('renders the destination indicator but no "Undo" control behind a movable card', () => {
+    // `close` sits between `inner` and `friends`, so BOTH reveal bands render.
+    mockPeople = [
+      makePerson('p1', 'Ada Lovelace', 'inner'),
+      makePerson('p2', 'Alan Turing', 'close'),
+      makePerson('p3', 'Grace Hopper', 'friends'),
+    ];
+
+    const tree = render();
+    const card = cardFor(tree, 'close');
+    const texts = cardTexts(card!);
+
+    // The move reveal still names where the swipe lands (the arrow is hardcoded
+    // into the destination label), so the gesture's visual is intact…
+    expect(card).toBeDefined();
+    expect(texts.some((t) => t.includes('→') || t.includes('←'))).toBe(true);
+    // …but the now-redundant swipe-background "Undo" is gone.
+    expect(texts.some((t) => t.includes('Undo'))).toBe(false);
+
+    act(() => tree.unmount());
+  });
+});
+
 // Case B: a card's `onMove` is wired to the screen's `onMoveCommit`. On BOTH
 // WEB/DESKTOP and NATIVE, dropping onto a SHARED ring is a COPY/overlay ADD —
 // contribute to the pool WITHOUT rewriting the person's personal `circle` — so
