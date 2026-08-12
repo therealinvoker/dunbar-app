@@ -203,7 +203,7 @@ export const TodayConnectCard = memo(function TodayConnectCard({
             <Animated.View style={circleWiggle}>
               <Pressable
                 onPress={() => {
-                  notePickerPress();
+                  notePickerPress(pickerVisible);
                   setPickerVisible(true);
                 }}
                 style={[styles.circlePill, { backgroundColor: circle.tint }]}

@@ -914,7 +914,7 @@ export default function PersonDetail() {
           <Pressable
             style={styles.contactRow}
             onPress={() => {
-              notePickerPress();
+              notePickerPress(pickerVisible);
               setPickerVisible(true);
             }}
             accessibilityRole="button"

@@ -490,6 +490,61 @@ describe('PersonDetail circle picker', () => {
     spy.mockRestore();
   });
 
+  // The reported "after picking I need to tap the launcher twice" bug. The tap was
+  // being eaten by the outgoing sheet rather than lost in state, but the state
+  // machine has to be sound too: one press after a pick must reopen, and the log
+  // must show that press being honoured rather than a swallowed one.
+  it('should reopen the picker on the FIRST launcher tap after a circle was picked', () => {
+    const tree = render();
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+    act(() => {
+      tree.root.findByType(CirclePicker).props.onSelect('close');
+    });
+    const closedAfterPick = tree.root.findByType(CirclePicker).props.visible;
+
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+
+    const lines = getUndoDebugEvents().map((e) => e.line);
+    expect(closedAfterPick).toBe(false);
+    expect(tree.root.findByType(CirclePicker).props.visible).toBe(true);
+    // Honoured, not `PICKER press ignored (…)` — and no ghost tap in between.
+    expect(lines.filter((line) => line.startsWith('PICKER press')).at(-1)).toBe('PICKER press');
+  });
+
+  it('should close and show the new circle the moment an option is tapped, before any write', () => {
+    const tree = render();
+    act(() => {
+      circleRow(tree).props.onPress();
+    });
+    // Hold the deferred write so this proves the tap feels instant on its own,
+    // with nothing having round-tripped through the store yet.
+    const deferred: (() => void)[] = [];
+    const spy = jest
+      .spyOn(InteractionManager, 'runAfterInteractions')
+      .mockImplementation((task) => {
+        if (typeof task === 'function') deferred.push(task as () => void);
+        return { then: () => undefined, done: () => undefined, cancel: () => undefined } as never;
+      });
+
+    // Drive the real option row, so the picker's own select handler runs.
+    act(() => {
+      pickerRowMatching(tree, 'Close').props.onPress();
+    });
+
+    const lines = getUndoDebugEvents().map((e) => e.line);
+    expect(tree.root.findByType(CirclePicker).props.visible).toBe(false);
+    expect(circleRow(tree).props.accessibilityLabel).toBe('Circle: Close. Tap to change.');
+    expect(mockSetCircle).not.toHaveBeenCalled();
+    expect(lines).toContain('PICKER close reason=select');
+    expect(lines.some((line) => line.startsWith('PICKER select close'))).toBe(true);
+
+    spy.mockRestore();
+  });
+
   it('should be a no-op when the already-current circle is picked', () => {
     const tree = render();
 

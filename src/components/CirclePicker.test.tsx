@@ -6,6 +6,7 @@ import { getUndoDebugEvents, notePickerPress } from '@/lib/undo-debug';
 
 import {
   CirclePicker,
+  nextPickerPresented,
   personalCircleExcludeKeys,
   pickerListMaxHeight,
   pickerOptionCount,
@@ -773,20 +774,20 @@ describe('CirclePicker dedupe of mapped circles', () => {
 // card in the Today deck, that was steady background work on the JS thread the
 // launcher tap has to share. The tree handed to the Modal is the observable:
 // `findByType(Modal)` sees the element even though it renders null.
+/** The unrendered element tree the Modal was handed. */
+const sheetTree = (tree: TestRenderer.ReactTestRenderer): unknown =>
+  tree.root.findByType(Modal).props.children;
+
+/** Whether an UNRENDERED element tree contains an element of `type` anywhere. */
+const treeHasType = (node: unknown, type: unknown): boolean => {
+  if (Array.isArray(node)) return node.some((child) => treeHasType(child, type));
+  if (!node || typeof node !== 'object') return false;
+  const element = node as { type?: unknown; props?: { children?: unknown } };
+  if (element.type === type) return true;
+  return treeHasType(element.props?.children, type);
+};
+
 describe('CirclePicker while closed', () => {
-  /** The unrendered element tree the Modal was handed. */
-  const sheetTree = (tree: TestRenderer.ReactTestRenderer): unknown =>
-    tree.root.findByType(Modal).props.children;
-
-  /** Whether an UNRENDERED element tree contains an element of `type` anywhere. */
-  const treeHasType = (node: unknown, type: unknown): boolean => {
-    if (Array.isArray(node)) return node.some((child) => treeHasType(child, type));
-    if (!node || typeof node !== 'object') return false;
-    const element = node as { type?: unknown; props?: { children?: unknown } };
-    if (element.type === type) return true;
-    return treeHasType(element.props?.children, type);
-  };
-
   const props = {
     name: 'Ada',
     current: 'inner',
@@ -810,6 +811,122 @@ describe('CirclePicker while closed', () => {
     const tree = render(<CirclePicker visible {...props} />);
 
     expect(treeHasType(sheetTree(tree), ScrollView)).toBe(true);
+  });
+});
+
+// The reopen bug. On iOS a `<Modal>` keeps its children mounted from the moment
+// `visible` goes false until the OS finishes dismissing it (RN's
+// `Modal._shouldShowModal` is `visible || isRendered`), and Jest's RN preset
+// reports `Platform.OS === 'ios'`, so the renderer reproduces that window exactly:
+// the sheet below is still rendered after it has been told to close. Everything
+// here is about behaving correctly INSIDE that window — it is where a launcher tap
+// used to be eaten by the outgoing backdrop, which is why reopening took two taps.
+describe('CirclePicker while the sheet is dismissing', () => {
+  const props = {
+    name: 'Ada',
+    current: 'inner' as const,
+    onSelect: jest.fn(),
+    onToggleShared: jest.fn(),
+  };
+
+  /** Open the picker, then tell it to close — leaving it mid-dismissal. */
+  function renderClosing(onCancel: () => void): TestRenderer.ReactTestRenderer {
+    const tree = render(<CirclePicker visible {...props} onCancel={onCancel} />);
+    act(() => {
+      tree.update(<CirclePicker visible={false} {...props} onCancel={onCancel} />);
+    });
+    return tree;
+  }
+
+  const modal = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.findByType(Modal);
+  /** The full-screen backdrop element the Modal was handed. */
+  const backdrop = (tree: TestRenderer.ReactTestRenderer) => modal(tree).props.children;
+
+  it('should keep its contents for the whole dismissal', () => {
+    const tree = renderClosing(jest.fn());
+
+    // Emptying the sheet the instant `visible` flipped left the user watching a
+    // blank card animate away — which read as the pick hanging.
+    expect(treeHasType(sheetTree(tree), ScrollView)).toBe(true);
+  });
+
+  it('should drop its contents once the modal reports it has been dismissed', () => {
+    const tree = renderClosing(jest.fn());
+
+    act(() => {
+      modal(tree).props.onDismiss();
+    });
+
+    // Off screen for real now, so the closed picker goes back to costing nothing.
+    expect(treeHasType(sheetTree(tree), ScrollView)).toBe(false);
+  });
+
+  it('should tear down without an animation, so nothing outlives the close', () => {
+    const tree = renderClosing(jest.fn());
+
+    // Every frame of a dismissal animation is a frame in which this Modal's
+    // backdrop sits over the launcher the user is reaching for.
+    expect(modal(tree).props.animationType).toBe('none');
+  });
+
+  it('should still animate on the way IN', () => {
+    const tree = render(<CirclePicker visible {...props} onCancel={jest.fn()} />);
+
+    expect(modal(tree).props.animationType).toBe('fade');
+  });
+
+  it('should make the outgoing backdrop non-interactive', () => {
+    const tree = renderClosing(jest.fn());
+
+    expect(backdrop(tree).props.pointerEvents).toBe('none');
+  });
+
+  it('should leave the backdrop interactive while the sheet is genuinely open', () => {
+    const tree = render(<CirclePicker visible {...props} onCancel={jest.fn()} />);
+
+    expect(backdrop(tree).props.pointerEvents).toBe('auto');
+  });
+
+  it('should not cancel again when a tap lands on the outgoing backdrop', () => {
+    const onCancel = jest.fn();
+    const tree = renderClosing(onCancel);
+    onCancel.mockClear();
+
+    act(() => {
+      backdrop(tree).props.onPress();
+    });
+
+    // This touch was aimed at whatever is underneath — nearly always the launcher.
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('should record the swallowed tap so the double-tap is visible in the log', () => {
+    const tree = renderClosing(jest.fn());
+
+    act(() => {
+      backdrop(tree).props.onPress();
+    });
+
+    const ghost = getUndoDebugEvents()
+      .map((e) => e.line)
+      .filter((line) => line.startsWith('PICKER ghost tap'));
+
+    expect(ghost.at(-1)).toMatch(/^PICKER ghost tap \+\d+ms after close$/);
+  });
+});
+
+describe('nextPickerPresented', () => {
+  it('should report presented as soon as the sheet is visible', () => {
+    expect(nextPickerPresented(true, false, true)).toBe(true);
+  });
+
+  it('should stay presented on iOS after visible goes false, until the dismissal lands', () => {
+    expect(nextPickerPresented(false, true, true)).toBe(true);
+  });
+
+  it('should drop immediately anywhere the modal renders null on the same commit', () => {
+    expect(nextPickerPresented(false, true, false)).toBe(false);
   });
 });
 

@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   Platform,
@@ -20,7 +20,15 @@ import { useCircleColors, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 // TEMPORARY (picker-latency diagnostic): press → open → ready breadcrumbs on the
 // same LAN-forwarded buffer as the rest of the probes. Remove with the diagnostic.
-import { notePickerOpen, notePickerReady } from '@/lib/undo-debug';
+import {
+  notePickerClose,
+  notePickerDismissed,
+  notePickerGhostTap,
+  notePickerOpen,
+  notePickerReady,
+  notePickerSelect,
+  type PickerCloseReason,
+} from '@/lib/undo-debug';
 
 /**
  * Circle keys never offered as a move destination. The intake ("New and
@@ -170,6 +178,35 @@ export function pickerOptionCount(
 /** TEMPORARY (picker-latency diagnostic): the live registry's keys, unresolved. */
 const liveCircleKeys = (): string[] => getCirclesSync().map((circle) => circle.key);
 
+const IS_IOS = Platform.OS === 'ios';
+
+/**
+ * PURE: whether the native sheet is still on screen, which on iOS OUTLASTS
+ * `visible` going false.
+ *
+ * React Native's `Modal` renders its children while `visible === true || <the
+ * native dismissal has not landed yet>` (`Modal._shouldShowModal`), and only iOS
+ * has that second clause. So from the instant the picker is asked to close until
+ * the OS finishes tearing the presented view controller down, the sheet — and
+ * critically its full-screen backdrop — is STILL MOUNTED AND STILL ON SCREEN
+ * while `visible` already reads false.
+ *
+ * That gap is the whole bug: a launcher tap in it hits the closing sheet's
+ * backdrop instead of the launcher, which is why reopening took two taps. This
+ * latch names the gap so the sheet can keep its contents through it (rather than
+ * emptying the moment `visible` flips, which made a pick look like a stutter)
+ * while refusing to act on touches. Everywhere but iOS the Modal renders null on
+ * the same commit, so there is no gap and the content drops immediately.
+ */
+export function nextPickerPresented(
+  visible: boolean,
+  presented: boolean,
+  isIos: boolean,
+): boolean {
+  if (visible) return true;
+  return isIos ? presented : false;
+}
+
 type Props = {
   visible: boolean;
   /** the person being moved — shown in the title and highlighted as current */
@@ -210,10 +247,45 @@ export function CirclePicker({
   const { height: viewportHeight } = useWindowDimensions();
   const router = useRouter();
 
+  // Whether the native sheet is still on screen — on iOS that outlasts `visible`
+  // for the length of the dismissal (see `nextPickerPresented`). Derived during
+  // render rather than in an effect so the very first closing commit already
+  // knows it is closing, and cleared by the Modal's `onDismiss` below.
+  const [presented, setPresented] = useState(false);
+  const stillPresented = nextPickerPresented(visible, presented, IS_IOS);
+  if (stillPresented !== presented) setPresented(stillPresented);
+
+  const closeWith = (reason: PickerCloseReason) => {
+    notePickerClose(reason);
+    onCancel();
+  };
+
   const addCircle = () => {
     // Close the sheet first, then open the add-circle screen.
-    onCancel();
+    closeWith('cancel');
     router.push('/new-circle');
+  };
+
+  // Picking a circle closes the sheet through the caller, which is what makes the
+  // tap feel instant: the screen underneath updates optimistically and the write
+  // is deferred, so nothing here waits on the database.
+  const handleSelect = (key: CircleKey) => {
+    notePickerSelect(key);
+    notePickerClose('select');
+    onSelect(key);
+  };
+
+  // A tap on the backdrop dismisses — UNLESS the sheet is already closing, in
+  // which case this touch was aimed at whatever is underneath (nearly always the
+  // launcher the user is trying to reopen) and the backdrop merely got in the
+  // way. Swallow it rather than firing a second, bogus cancel, and record it: a
+  // `PICKER ghost tap` in the log IS the tap the user had to repeat.
+  const handleBackdropPress = () => {
+    if (!visible) {
+      notePickerGhostTap();
+      return;
+    }
+    closeWith('backdrop');
   };
 
   const who = name ?? 'this person';
@@ -263,10 +335,15 @@ export function CirclePicker({
   // shared-circle links, and both mint a fresh identity on every store-version
   // bump, so every background write rebuilt it once per mounted picker (the person
   // card's, plus one per card in the Today deck) while the user was looking at
-  // something else. Gating on `visible` moves that build to the one moment it is
-  // needed — the open, which was going to mount these very elements anyway — so
-  // nothing on screen looks or times differently, and a closed picker is free.
-  const body = visible ? (
+  // something else. Gating this moves the build to the one moment it is needed —
+  // the open, which was going to mount these very elements anyway — so a closed
+  // picker is free.
+  //
+  // The gate is `stillPresented`, NOT `visible`: on iOS the sheet stays on screen
+  // for the whole dismissal after `visible` goes false, and emptying it on the
+  // first closing commit left the user watching a blank card animate away, which
+  // is what made picking a circle read as a stutter.
+  const body = stillPresented ? (
     <>
       {/* With a shared section the title spans BOTH lists, so it can't say "Move … to" any more:
           tapping a shared circle copies the person into a pool and moves nobody. It names the
@@ -301,7 +378,7 @@ export function CirclePicker({
             shared pool (see `personalCircleExcludeKeys`). The label carries the
             "move" verb the title used to, scoped to the section it's true of. */}
         {sharedCircles ? <Muted style={styles.sectionLabel}>Move to</Muted> : null}
-        <CircleList selected={current} onSelect={onSelect} excludeKeys={excludeKeys} />
+        <CircleList selected={current} onSelect={handleSelect} excludeKeys={excludeKeys} />
 
         {/* Shared (pooled) circles this device belongs to, folded into the same
             picker so ALL circle membership — personal and shared — is managed in
@@ -386,7 +463,7 @@ export function CirclePicker({
         ) : null}
       </ScrollView>
 
-      <Pressable onPress={onCancel} style={styles.cancel} hitSlop={6}>
+      <Pressable onPress={() => closeWith('cancel')} style={styles.cancel} hitSlop={6}>
         <Body style={styles.cancelText}>Cancel</Body>
       </Pressable>
     </>
@@ -395,15 +472,35 @@ export function CirclePicker({
   // Desktop web: a themed popover near the trigger instead of a bottom sheet.
   if (Platform.OS === 'web') {
     return (
-      <Popover visible={visible} onClose={onCancel}>
+      <Popover visible={visible} onClose={() => closeWith('cancel')}>
         <View style={styles.webBody}>{body}</View>
       </Popover>
     );
   }
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
-      <Pressable style={styles.backdrop} onPress={onCancel}>
+    <Modal
+      visible={visible}
+      transparent
+      // Fade IN, but tear down with no animation. The dismissal animation is dead
+      // time in which iOS keeps this Modal's children — including the full-screen
+      // backdrop below — mounted over the app, so every frame of it is a frame
+      // where a tap on the launcher hits the sheet that is on its way out instead.
+      // Removing it is what makes "pick a circle, immediately reopen the picker"
+      // work on the FIRST tap, and what stops a pick feeling like it hangs.
+      animationType={visible ? 'fade' : 'none'}
+      onRequestClose={() => closeWith('request')}
+      // iOS-only, and the moment the window above finally closes.
+      onDismiss={() => {
+        setPresented(false);
+        notePickerDismissed();
+      }}>
+      <Pressable
+        style={styles.backdrop}
+        onPress={handleBackdropPress}
+        // Already closing: stop the outgoing sheet from hit-testing at all, so a
+        // tap meant for the launcher has the best chance of reaching it.
+        pointerEvents={visible ? 'auto' : 'none'}>
         <View style={styles.sheetWrap}>
           {/* Stop taps inside the sheet from dismissing it. */}
           <Pressable style={styles.sheet} onPress={() => {}}>

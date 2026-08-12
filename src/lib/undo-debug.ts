@@ -261,13 +261,33 @@ function sincePickerPress(): number {
 }
 
 /**
+ * Wall-clock (ms) of the last `PICKER close`, stamped by {@link notePickerClose}.
+ * The window between a close and the native dismissal that follows it is where
+ * the "tap the launcher twice to reopen" bug lives, so it gets its own clock.
+ */
+let lastPickerCloseAt = 0;
+
+/** ms since the picker was last asked to close, or -1 if it never has been. */
+function sincePickerClose(): number {
+  return lastPickerCloseAt > 0 ? Date.now() - lastPickerCloseAt : -1;
+}
+
+/**
  * Stamp the launcher press instant and log `PICKER press` — called as the FIRST
  * thing in the launcher's press handler, before the `setPickerVisible(true)`
  * that opens the sheet. A long gap between the surrounding `rootTouches` bump
  * and this line means the JS thread was busy when the user tapped.
+ *
+ * `alreadyVisible` separates a press that OPENS from one that lands while the
+ * picker is already up and therefore does nothing — without it a swallowed tap
+ * and a tap that never happened look identical in the stream.
  */
-export function notePickerPress(): void {
+export function notePickerPress(alreadyVisible = false): void {
   if (!UNDO_DEBUG) return;
+  if (alreadyVisible) {
+    noteEvent('PICKER press ignored (visible=true)');
+    return;
+  }
   lastPickerPressAt = Date.now();
   noteEvent('PICKER press');
 }
@@ -282,6 +302,46 @@ export function notePickerOpen(optionCount: number): void {
 export function notePickerReady(optionCount: number): void {
   if (!UNDO_DEBUG) return;
   noteEvent(`PICKER ready +${sincePickerPress()}ms n=${optionCount}`);
+}
+
+/** An option was tapped: `PICKER select <circle> +<ms>ms` (delta from the press that opened). */
+export function notePickerSelect(circle: string): void {
+  if (!UNDO_DEBUG) return;
+  noteEvent(`PICKER select ${circle} +${sincePickerPress()}ms`);
+}
+
+/** Why the sheet is going away, and the start of the dismissal clock. */
+export type PickerCloseReason = 'select' | 'backdrop' | 'cancel' | 'request';
+
+/** The picker was asked to close: `PICKER close reason=<reason>`. */
+export function notePickerClose(reason: PickerCloseReason): void {
+  if (!UNDO_DEBUG) return;
+  lastPickerCloseAt = Date.now();
+  noteEvent(`PICKER close reason=${reason}`);
+}
+
+/**
+ * The native sheet is actually GONE: `PICKER dismissed +<ms>ms`.
+ *
+ * The headline number for the reopen bug. On iOS a `<Modal>` keeps its children
+ * mounted — including the full-screen backdrop that swallows taps — from the
+ * moment `visible` goes false until this fires, so this delta IS the length of
+ * the window in which a launcher tap cannot land.
+ */
+export function notePickerDismissed(): void {
+  if (!UNDO_DEBUG) return;
+  noteEvent(`PICKER dismissed +${sincePickerClose()}ms`);
+}
+
+/**
+ * A tap that hit the closing sheet's backdrop instead of whatever was underneath
+ * it: `PICKER ghost tap +<ms>ms after close`. This is the swallowed launcher
+ * press caught in the act — if the user reports "I had to tap twice", there will
+ * be one of these immediately before the `PICKER press` that finally worked.
+ */
+export function notePickerGhostTap(): void {
+  if (!UNDO_DEBUG) return;
+  noteEvent(`PICKER ghost tap +${sincePickerClose()}ms after close`);
 }
 
 /** Log one `PROBE <line>` line for the paired-sync reachability probe. */
