@@ -22,6 +22,9 @@ import { RELATIONSHIP_OPTIONS, type RelationshipLabel } from '@/lib/relationship
 /** How many people rows to show at once (the list stays scrollable; typing narrows it). */
 const MAX_PEOPLE_ROWS = 20;
 
+/** Stable empty result for the closed picker, so a skipped scan can't churn identities either. */
+const NO_MATCHES: readonly Person[] = [];
+
 /** Fixed height for the results / relationship list so the picker doesn't shrink as filters change. */
 export const OPTIONS_LIST_HEIGHT = 280;
 
@@ -89,9 +92,18 @@ export function FamilyMemberPicker({ visible, people, excludePersonId, onSubmit,
 
   const trimmed = query.trim();
   const q = trimmed.toLowerCase();
-  const matches = people
-    .filter((p) => !p.hidden && p.id !== excludePersonId && (q === '' || p.name.toLowerCase().includes(q)))
-    .slice(0, MAX_PEOPLE_ROWS);
+  // This component stays mounted (closed) for the whole life of the person screen, and `people` is a
+  // fresh array on every store bump — so scanning all of it here ran a full pass over every contact on
+  // each of the two bumps a single circle pick used to fire, to fill a list nobody could see. Nothing
+  // below reads `matches` while closed; the search field is `autoFocus`ed and the query reset on open,
+  // so the first visible render recomputes it from scratch anyway.
+  const matches = visible
+    ? people
+        .filter(
+          (p) => !p.hidden && p.id !== excludePersonId && (q === '' || p.name.toLowerCase().includes(q)),
+        )
+        .slice(0, MAX_PEOPLE_ROWS)
+    : NO_MATCHES;
   // Always offer the typed text as a free-text name whenever something is typed — even when an
   // existing contact shares that exact name — so a NEW namesake can still be added as a name-only
   // member. (Previously an exact-name collision suppressed this row, hiding the "Add" option.)

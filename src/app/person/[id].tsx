@@ -96,10 +96,18 @@ import { formatPhonePretty, normalizeEmail, relativeDayLabel } from '@/lib/forma
 // TEMPORARY (picker-latency diagnostic): stamps the launcher press so the picker
 // can report its open/ready milestones as a delta. Remove with the diagnostic.
 import { notePickerPress } from '@/lib/undo-debug';
+import type { Person } from '@/data/types';
 
 /** Diameter of the placeholder avatar shown in the enlarged photo viewer when
  *  the friend has no photo yet. */
 const ENLARGED_AVATAR_SIZE = 200;
+
+/**
+ * Shared empty index for a friend with no LINKED family members — the common case. Returning one
+ * stable instance (rather than a fresh `new Map()`) keeps the rows that read it memo-stable across the
+ * store bumps that fire on every write anywhere in the app.
+ */
+const NO_LINKED_PEOPLE: ReadonlyMap<string, Person> = new Map();
 
 /** How many of the most-recent touchpoints the "Recent touchpoints" list shows before the "more"
  *  toggle. A DISPLAY cap only — the full history stays in the record and is one tap away. */
@@ -423,7 +431,21 @@ export default function PersonDetail() {
   // `people`, so it's safe to compute while `person` is still loading, and hoisting it keeps the
   // hook count stable across the loading→loaded transition (else React #310: "Rendered more hooks
   // than during the previous render").
-  const peopleById = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
+  // Only the LINKED ids are ever looked up, and `people` is a fresh array on every store bump, so
+  // indexing all of it rebuilt an 8,300-entry Map twice per circle pick to answer at most a handful of
+  // `get`s — usually none, since most friends have no linked family. Narrowing to the ids the rows
+  // actually resolve keeps the common case allocation-free and the linked case one small Map.
+  const linkedFamilyIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const rel of relationships) if (rel.relatedPersonId) ids.add(rel.relatedPersonId);
+    return ids;
+  }, [relationships]);
+  const peopleById = useMemo(() => {
+    if (linkedFamilyIds.size === 0) return NO_LINKED_PEOPLE;
+    const out = new Map<string, Person>();
+    for (const p of people) if (linkedFamilyIds.has(p.id)) out.set(p.id, p);
+    return out;
+  }, [people, linkedFamilyIds]);
 
   // Desktop web presents this route as a right-hand side panel. Wrap BOTH the
   // loading placeholder and the loaded content in the SAME `<SidePanel visible>`

@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 import { Platform } from 'react-native';
 
+import type { AddedLocationPerson } from '@/data/repository';
 import type { Person } from '@/data/types';
 
 import {
@@ -36,6 +37,7 @@ import {
   planCalendarPeopleRemoval,
   resortCirclePatch,
   rowToPerson,
+  sameAddedLocations,
   selectImportedTouchpointBackfillIds,
   selectImportStampAnchorRepairIds,
   selectSkipMasqueradeCorrectionIds,
@@ -1684,5 +1686,66 @@ describe('setPersonPhoto (db write)', () => {
     const [payload] = set.mock.calls[0];
 
     expect(payload).toEqual({ photoUri: null, photoThumb: null });
+  });
+});
+
+/**
+ * The Where map's pin list reloads on EVERY store bump — the always-on background polls and every
+ * unrelated write included — but a circle move, a skip, or a touchpoint cannot move a pin. Publishing a
+ * fresh array for that non-answer re-rendered the whole map surface as part of the reload cascade a
+ * single pick pays for, so an unchanged rescan now hands back the previous array and React bails out of
+ * the `setValue`. This is the comparison that decides "unchanged", so it has to be exact in both
+ * directions: a missed difference silently freezes a pin at a stale place.
+ */
+describe('sameAddedLocations', () => {
+  const pin = (over: Partial<AddedLocationPerson> = {}): AddedLocationPerson => ({
+    id: 'p1',
+    name: 'Ada Lovelace',
+    initials: 'AL',
+    lat: 51.5,
+    lng: -0.12,
+    ...over,
+  });
+
+  it('should treat an identical rescan as unchanged', () => {
+    // Arrange: two separately-built lists with the same contents, as consecutive scans produce.
+    const before = [pin(), pin({ id: 'p2', name: 'Grace Hopper', initials: 'GH' })];
+    const after = [pin(), pin({ id: 'p2', name: 'Grace Hopper', initials: 'GH' })];
+
+    // Act / Assert: value-equal, so the map has nothing to redraw.
+    expect(sameAddedLocations(before, after)).toBe(true);
+  });
+
+  it('should notice a moved pin', () => {
+    // Arrange: same person, new coordinates.
+    const before = [pin()];
+
+    // Act / Assert: both axes must count, or a pin would stick at its old place.
+    expect(sameAddedLocations(before, [pin({ lat: 40.7 })])).toBe(false);
+    expect(sameAddedLocations(before, [pin({ lng: -74 })])).toBe(false);
+  });
+
+  it('should notice a renamed pin', () => {
+    // Arrange: the label and its initials are both drawn on the map.
+    const before = [pin()];
+
+    // Act / Assert.
+    expect(sameAddedLocations(before, [pin({ name: 'Ada Byron' })])).toBe(false);
+    expect(sameAddedLocations(before, [pin({ initials: 'AB' })])).toBe(false);
+  });
+
+  it('should notice a pin added, removed, or swapped for a different person', () => {
+    // Arrange.
+    const before = [pin()];
+
+    // Act / Assert: length changes and same-length substitutions both have to fail.
+    expect(sameAddedLocations(before, [])).toBe(false);
+    expect(sameAddedLocations(before, [pin(), pin({ id: 'p2' })])).toBe(false);
+    expect(sameAddedLocations(before, [pin({ id: 'p2' })])).toBe(false);
+  });
+
+  it('should call two empty lists unchanged', () => {
+    // Arrange / Act / Assert: a device with no pinned locations must settle, not churn every bump.
+    expect(sameAddedLocations([], [])).toBe(true);
   });
 });

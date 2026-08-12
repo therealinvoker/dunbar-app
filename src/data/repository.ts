@@ -881,6 +881,30 @@ function tryFoldCirclePatches(): Person[] | null {
   return next;
 }
 
+/**
+ * Only breadcrumb a loader that actually cost something — below this it is noise in a log whose whole
+ * value is that a reader can see the expensive span at a glance.
+ */
+const SLOW_LOAD_MS = 8;
+
+/**
+ * TEMPORARY (per-bump cascade diagnostic): time one reactive loader and, when `UNDO_DEBUG` is on,
+ * breadcrumb it as `PERF load <name> <ms>` if it ran long.
+ *
+ * EVERY store bump re-runs EVERY `useDbValue` loader in the mounted tree, and only `computePeople` was
+ * timed — so a pick's cascade showed up in the device log as an unexplained ~600ms hole between
+ * `PERF computePeople … fold` and the board's next `PERF bucketing`. These name what is in that hole.
+ * No-op (not even a clock read) when the flag is off; remove with the rest of the diagnostic.
+ */
+function timedLoad<T>(name: string, run: () => T): T {
+  if (!UNDO_DEBUG) return run();
+  const t0 = Date.now();
+  const out = run();
+  const ms = Date.now() - t0;
+  if (ms >= SLOW_LOAD_MS) notePerf(`load ${name} ${ms}ms`);
+  return out;
+}
+
 /** Fold or full-scan, then refresh the snapshot/cache and clear pending patches. */
 function computePeople(version: number): Person[] {
   // Diagnostic-only: time the synchronous people rebuild (fold or full scan) —
@@ -2649,27 +2673,70 @@ export async function saveAddedLocation(
  * search. Only manually-added contacts are ever stamped, so this is naturally
  * scoped to them. Empty on web / no-database.
  */
+/**
+ * PURE: do two pinned-location lists describe the same map?
+ *
+ * The order is the table's, so a positional walk is exact. Every field the map draws is compared, so
+ * "same" really does mean "nothing to redraw" — see {@link listPeopleAddedLocations} for why holding the
+ * previous array matters more than the comparison costs.
+ */
+export function sameAddedLocations(
+  a: readonly AddedLocationPerson[],
+  b: readonly AddedLocationPerson[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.id !== right.id ||
+      left.lat !== right.lat ||
+      left.lng !== right.lng ||
+      left.name !== right.name ||
+      left.initials !== right.initials
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The last list handed out, kept so an unchanged rescan can return the SAME array (see
+ * {@link listPeopleAddedLocations}). Module-level for the same reason the people snapshot is.
+ */
+let addedLocationsSnapshot: AddedLocationPerson[] = [];
+
 export async function listPeopleAddedLocations(): Promise<AddedLocationPerson[]> {
   if (!db) return [];
-  const rows = db
-    .select({
-      id: schema.people.id,
-      name: schema.people.name,
-      initials: schema.people.initials,
-      lat: schema.people.addedLat,
-      lng: schema.people.addedLng,
-      hidden: schema.people.hidden,
-    })
-    .from(schema.people)
-    .all();
-  const out: AddedLocationPerson[] = [];
-  for (const r of rows) {
-    if (r.hidden) continue;
-    if (r.lat == null || r.lng == null) continue;
-    if (!Number.isFinite(r.lat) || !Number.isFinite(r.lng)) continue;
-    out.push({ id: r.id, name: r.name, initials: r.initials, lat: r.lat, lng: r.lng });
-  }
-  return out;
+  return timedLoad('addedLocations', () => {
+    const rows = db!
+      .select({
+        id: schema.people.id,
+        name: schema.people.name,
+        initials: schema.people.initials,
+        lat: schema.people.addedLat,
+        lng: schema.people.addedLng,
+        hidden: schema.people.hidden,
+      })
+      .from(schema.people)
+      .all();
+    const out: AddedLocationPerson[] = [];
+    for (const r of rows) {
+      if (r.hidden) continue;
+      if (r.lat == null || r.lng == null) continue;
+      if (!Number.isFinite(r.lat) || !Number.isFinite(r.lng)) continue;
+      out.push({ id: r.id, name: r.name, initials: r.initials, lat: r.lat, lng: r.lng });
+    }
+    // This reloads on EVERY store bump, and a circle move (or any of the always-on background polls)
+    // cannot move a pin — yet a fresh array per bump invalidated the map's marker memos and re-rendered
+    // the whole Where surface each time, which is part of the reload cascade a single pick pays for.
+    // Holding the previous array when the answer is identical makes the `setValue` a no-op React bails
+    // out of. Same trick as `sameSharedCircleLinks` in `use-person-shared-circles`.
+    if (sameAddedLocations(addedLocationsSnapshot, out)) return addedLocationsSnapshot;
+    addedLocationsSnapshot = out;
+    return out;
+  });
 }
 
 // --- Multi-value contact points (phone/email per friend) -----------------
@@ -6184,6 +6251,11 @@ export async function recomputeCalendarPeople(emails: string[]): Promise<void> {
  * doesn't use SQL joins).
  */
 export async function listCalendarMeetups(): Promise<MeetupTouchpoint[]> {
+  return timedLoad('calendarMeetups', queryCalendarMeetups);
+}
+
+/** The synchronous body of {@link listCalendarMeetups}, split out only so it can be timed as one span. */
+function queryCalendarMeetups(): MeetupTouchpoint[] {
   if (!db) return [];
   const rows = db
     .select({
@@ -9058,7 +9130,7 @@ export async function deleteSetting(key: string): Promise<void> {
  */
 export async function listPlaceCoords(): Promise<PlaceCoordRow[]> {
   if (!db) return [];
-  return db.select().from(schema.placeCoords).all();
+  return timedLoad('placeCoords', () => db!.select().from(schema.placeCoords).all());
 }
 
 /**

@@ -265,3 +265,89 @@ describe('FamilyMemberPicker', () => {
     expect(optionLabels.indexOf('Add "sam" as a new name')).toBeLessThan(optionLabels.indexOf('Link Sam Rivers'));
   });
 });
+
+/**
+ * The picker is rendered by the person screen unconditionally and spends nearly all of its life CLOSED,
+ * while `people` — the whole contact list — is a fresh array on every store bump. Scanning it to fill a
+ * list nobody can see was part of the reload cascade a single circle pick pays for (the device log
+ * showed two full cascades per pick over an 8,300-person list), so the closed picker must not touch it.
+ */
+describe('FamilyMemberPicker while closed', () => {
+  /** A people list that records how many times a predicate looked at one of its rows. */
+  function countingPeople(): { people: Person[]; reads: () => number } {
+    let reads = 0;
+    const rows = ['p2', 'p3'].map(
+      (id) =>
+        ({
+          id,
+          name: `Person ${id}`,
+          get hidden() {
+            reads += 1;
+            return false;
+          },
+        }) as unknown as Person,
+    );
+    return { people: rows, reads: () => reads };
+  }
+
+  it('should not scan the people list while it is closed', () => {
+    // Arrange.
+    const { people, reads } = countingPeople();
+
+    // Act: mount closed, then re-render as an unrelated store bump would.
+    const tree = render(
+      <FamilyMemberPicker
+        visible={false}
+        people={people}
+        excludePersonId="self"
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />,
+    );
+    act(() => {
+      tree.update(
+        <FamilyMemberPicker
+          visible={false}
+          people={[...people]}
+          excludePersonId="self"
+          onSubmit={jest.fn()}
+          onCancel={jest.fn()}
+        />,
+      );
+    });
+
+    // Assert.
+    expect(reads()).toBe(0);
+  });
+
+  it('should scan the people list as soon as it opens', () => {
+    // Arrange: the control — skipping the scan must not cost the list when it is actually needed.
+    const { people, reads } = countingPeople();
+    const tree = render(
+      <FamilyMemberPicker
+        visible={false}
+        people={people}
+        excludePersonId="self"
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />,
+    );
+
+    // Act.
+    act(() => {
+      tree.update(
+        <FamilyMemberPicker
+          visible
+          people={people}
+          excludePersonId="self"
+          onSubmit={jest.fn()}
+          onCancel={jest.fn()}
+        />,
+      );
+    });
+
+    // Assert: the rows are resolved and offered for linking.
+    expect(reads()).toBeGreaterThan(0);
+    expect(byLabel(tree, 'Link Person p2')).toBeDefined();
+  });
+});

@@ -3033,3 +3033,69 @@ describe('PersonDetail multi-email editing', () => {
     expect(addAnother?.props.accessibilityRole).toBe('button');
   });
 });
+
+/**
+ * A circle pick bumps the store, and every bump re-runs every db hook and re-renders this screen — so
+ * anything here that walks the whole contact list is paid on each one. Indexing all of `people` to
+ * resolve linked family members did exactly that, rebuilding an 8,300-entry Map to answer the zero
+ * lookups a friend with no linked family needs. The index is now narrowed to the ids the rows actually
+ * resolve; these pin both halves of that: no scan when nothing is linked, and the live name still wins
+ * over the snapshot stored on the relationship row when something is.
+ */
+describe('PersonDetail linked-family index', () => {
+  /**
+   * A people list that records how many times a row's id was inspected during render. The accessor is
+   * installed with `defineProperty` rather than an object literal on purpose: an object spread carrying
+   * a getter is lowered to `Object.assign`, which READS the accessor and stores a plain value — so the
+   * counter would tick once per row at construction and measure nothing.
+   */
+  function countingPeople(rows: Person[]): { people: Person[]; reads: () => number } {
+    let reads = 0;
+    const people = rows.map((row) => {
+      const spy = { ...row } as Person;
+      Object.defineProperty(spy, 'id', {
+        get() {
+          reads += 1;
+          return row.id;
+        },
+      });
+      return spy;
+    });
+    return { people, reads: () => reads };
+  }
+
+  it('should not walk the people list when no family member is linked', () => {
+    // Arrange: an unlinked (name-only) family row — the common case — and a list big enough that a
+    // full pass over it is unmistakable in the read count.
+    mockRelationships = [makeRelationship({ id: 'rel_plain', name: 'Sam', relatedPersonId: null })];
+    const roster = Array.from({ length: 50 }, (_, i) => ({
+      ...mockPerson,
+      id: `p${i}`,
+      name: `Person ${i}`,
+    }));
+    const { people, reads } = countingPeople(roster);
+    mockPeople = people;
+
+    // Act.
+    render();
+
+    // Assert: indexing every contact (what building the whole id→person Map costs) would read each
+    // row at least once. A handful of incidental lookups by other rows on the card is fine.
+    expect(reads()).toBeLessThan(roster.length);
+  });
+
+  it('should still resolve a linked member’s CURRENT name from the people list', () => {
+    // Arrange: the relationship row holds a stale snapshot of the name ("Jamie"); the person row has
+    // since been renamed, and the card must show the rename.
+    mockRelationships = [
+      makeRelationship({ id: 'rel_link', name: 'Jamie', relationship: 'Parent', relatedPersonId: 'p2' }),
+    ];
+    mockPeople = [{ ...mockPerson, id: 'p2', name: 'Jamie Kin' }];
+
+    // Act.
+    const tree = render();
+
+    // Assert.
+    expect(hasText(tree, 'Jamie Kin')).toBe(true);
+  });
+});

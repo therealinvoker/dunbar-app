@@ -318,6 +318,41 @@ let pending = false;
 let softTimer: ReturnType<typeof setTimeout> | null = null;
 const SOFT_EMIT_MS = 140;
 
+/**
+ * SQLite's `total_changes()` as of the last {@link fire}, or null before the first one (and on any
+ * platform without the counter). The baseline that tells a genuine write apart from the change-event
+ * ECHO of one already rendered — see {@link isRedundantChangeEcho}.
+ */
+let lastFiredRowTotal: number | null = null;
+
+/**
+ * PURE: is an arriving row-change event merely the ECHO of writes a bump already covered?
+ *
+ * Every explicit writer (`setCircle`, `recordSkip`, `addTouchpoint`, …) writes its row and then calls
+ * `bumpVersion()` in the SAME tick, so subscribers re-render against the finished write immediately.
+ * iOS then delivers that row's native change event LATE — measured at 640–840ms after the write on an
+ * 8.3k-person database — and the listener used to `emitSoon()` for it unconditionally. That second bump
+ * carries NO new information, but the store has no way to say so, so it re-runs EVERY `useDbValue`
+ * loader in the mounted tree (people, contact points, relationships, tags, meet-ups, place coords,
+ * added locations, shared circles, …) and re-renders every screen a second time. On the person screen
+ * that doubled the cost of one circle pick and was the residual ~800ms JS-thread block after each
+ * `sc #<n>`: cascade one at the write, cascade two ~800ms later when the echo landed.
+ *
+ * `total_changes()` counts rows modified, so it is exactly the right discriminator: if it has not
+ * advanced past the value captured at the last bump, no row exists that subscribers have not already
+ * seen, and the event can be dropped. Anything that DID write — a background job that never bumps, a
+ * sync apply, a peer merge — advances the counter and still notifies normally, so this can only ever
+ * drop a duplicate, never a change. Degrades to "always notify" wherever the counter is unavailable
+ * (the web/sql.js host), which is also where there is no native listener to double-fire.
+ */
+export function isRedundantChangeEcho(
+  lastFiredTotal: number | null,
+  currentTotal: number | null,
+): boolean {
+  if (lastFiredTotal === null || currentTotal === null) return false;
+  return currentTotal <= lastFiredTotal;
+}
+
 // ── Runaway version-bump detector (pure diagnostic) ─────────────────────────────────────────────
 // A write → bumpVersion → re-render → write FEEDBACK LOOP pegs the renderer at ~100% CPU while the
 // screen looks merely "slow": every bump re-runs every `useDbValue` loader, which on desktop reads
@@ -382,6 +417,10 @@ function fire(): void {
     softTimer = null;
   }
   version += 1;
+  // Baseline the echo filter BEFORE notifying: a listener that writes during its own re-render must
+  // still get a bump for that write, so its rows have to land ABOVE this mark (see
+  // {@link isRedundantChangeEcho}).
+  lastFiredRowTotal = readTotalRowChanges();
   noteBumpForRunawayDetection();
   listeners.forEach((l) => l());
 }
@@ -434,6 +473,15 @@ if (expoDb) {
         recordCountedTable(event.tableName);
       }
     }
+    // Inside a batch the notification is already coalesced to the unwind, so take that path directly
+    // rather than paying a `total_changes()` read per row of a bulk write.
+    if (batchDepth > 0) {
+      emitSoon();
+      return;
+    }
+    // Drop the late echo of a write whose own `bumpVersion()` already refreshed every subscriber —
+    // otherwise one circle pick pays the whole reload cascade twice (see {@link isRedundantChangeEcho}).
+    if (isRedundantChangeEcho(lastFiredRowTotal, readTotalRowChanges())) return;
     emitSoon();
   });
 }
