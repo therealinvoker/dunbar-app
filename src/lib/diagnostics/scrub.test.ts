@@ -230,6 +230,97 @@ describe('scrubFrameLocation / scrubStack — file paths', () => {
   });
 });
 
+// ── The attachment-filename leak ──────────────────────────────────────────────
+// REGRESSION PIN, ported from dunbar-desktop 614ff71 where the leak was OBSERVED
+// in a delivered event: a report whose stack carried
+// `/Users/<me>/Library/Mail/.../Jane Smith CV.pdf` reached Sentry with the
+// contact's name intact, because the home-dir rule fired but frame locations skip
+// the name rules and nothing looked at the last segment.
+//
+// The phone reaches the same shape by its own routes. Sentry parses EVERY line of
+// a `stack` string, not only the ones the engine wrote, so any line carrying an
+// absolute path becomes a frame with that path as its `filename`; and outside
+// Expo, `@sentry/react-native`'s RewriteFrames rewrites that frame by dropping
+// the directory and KEEPING the filename (`app:///Jane Smith CV.pdf`). The files
+// are real: this app opens a picked WhatsApp export, a shared `.vcf` card and
+// contact photo uris, all by path. An attachment is named by a person; a script
+// is not.
+describe('scrubFrameLocation — a frame path that names a person', () => {
+  it('drops the filename of a shared contact card on the iOS container path', () => {
+    const out = scrubFrameLocation(
+      '/var/mobile/Containers/Data/Application/9F2C/Documents/Jane Smith.vcf',
+    );
+    expect(out).toBe('/var/mobile/Containers/Data/Application/9F2C/Documents/[file]');
+    assertClean(out);
+  });
+
+  it('drops the filename after the SDK has rewritten the frame to an app:/// url', () => {
+    // What RewriteFrames actually hands `beforeSend` off-Expo: directory gone,
+    // the personal half kept. A scheme is not evidence that a location is code.
+    const out = scrubFrameLocation('app:///WhatsApp Chat with Jane Smith.txt');
+    expect(out).toBe('app:///[file]');
+    assertClean(out);
+  });
+
+  it('drops the filename of a shared file uri, keeping the directory shape', () => {
+    const out = scrubFrameLocation(
+      'file:///private/var/mobile/Containers/Shared/AppGroup/7A/Inbox/Jane Smith CV.pdf',
+    );
+    expect(out).toContain('[file]');
+    expect(out).toContain('/Inbox/');
+    assertClean(out);
+  });
+
+  it('drops the filename of the desktop mirror’s Mail attachment shape too', () => {
+    const out = scrubFrameLocation(
+      '/Users/jane.smith/Library/Mail/V10/INBOX.mbox/Attachments/Jane Smith CV.pdf',
+    );
+    expect(out).toBe('/Users/[user]/Library/Mail/V10/INBOX.mbox/Attachments/[file]');
+    assertClean(out);
+  });
+
+  it('applies the name vocabulary to a path, not just to prose', () => {
+    setRedactionVocabulary(['Okonkwo']);
+    // A DIRECTORY named after a contact: not the last segment, so the basename
+    // rule cannot help and only an exact-match rule can.
+    const out = scrubFrameLocation('/var/mobile/Containers/Data/Okonkwo/src/data/repository.ts');
+    expect(out).not.toContain('Okonkwo');
+    expect(out).toContain('repository.ts');
+  });
+
+  it('is inert for every frame the engine actually produces', () => {
+    // A release frame, a Metro dev frame, a symbolicated dev frame, the app's own
+    // database, and the frames that are not paths at all. None may lose anything.
+    expect(scrubFrameLocation('app:///main.jsbundle')).toBe('app:///main.jsbundle');
+    // `index.android.bundle` is 20 characters, so the generic "long path segment
+    // is an id" rule claims it — a fidelity loss that predates this change and
+    // costs nothing (every Android frame names the same bundle). It must not
+    // become `[file]`, which would mean the basename rule had misjudged a script.
+    expect(scrubFrameLocation('app:///index.android.bundle')).toBe('app:///[id]');
+    expect(scrubFrameLocation('/var/containers/Bundle/Application/2B1C/Dunbar.app/main.jsbundle')).toBe(
+      '/var/containers/Bundle/Application/2B1C/Dunbar.app/main.jsbundle',
+    );
+    expect(scrubFrameLocation('http://192.168.1.20:8081/index.bundle?platform=ios&dev=true')).toBe(
+      'http://192.168.1.20:8081/index.bundle?[redacted]',
+    );
+    expect(scrubFrameLocation('/Users/jane.smith/dunbar-app/src/data/repository.ts')).toBe(
+      '/Users/[user]/dunbar-app/src/data/repository.ts',
+    );
+    expect(scrubFrameLocation('/InternalBytecode.js')).toBe('/InternalBytecode.js');
+    expect(scrubFrameLocation('[native code]')).toBe('[native code]');
+    expect(scrubFrameLocation('<anonymous>')).toBe('<anonymous>');
+    expect(
+      scrubFrameLocation('/var/mobile/Containers/Data/Application/9F2C/SQLite/dunbar.db'),
+    ).toContain('dunbar.db');
+  });
+
+  it('keeps a frame position so symbolication still works', () => {
+    expect(
+      scrubFrameLocation('/var/mobile/Containers/Data/Application/9F2C/Documents/Jane Smith.vcf:12:3'),
+    ).toBe('/var/mobile/Containers/Data/Application/9F2C/Documents/[file]:12:3');
+  });
+});
+
 describe('setRedactionVocabulary — exact known names', () => {
   it('redacts a known name the heuristics would otherwise miss (lowercase, no preposition)', () => {
     const before = scrubText('sort key collision: jane and bob tied');

@@ -30,6 +30,32 @@
 // unit-testable without a device (see ./scrub.test.ts, which feeds it realistic
 // dirty payloads — names, emails, phone numbers, relay URLs carrying circle ids,
 // message snippets — and asserts every one comes out redacted).
+//
+// ── THE THREE MIRRORS ────────────────────────────────────────────────────────
+// The same rules are implemented three times, once per surface that can file a
+// report: this file, `dunbar-desktop/lib/errorReport/scrub.js` and
+// `dunbar-website/src/diagnostics-scrub.js`. They are deliberately duplicated
+// rather than shared — three separate deploy units, and a privacy net should not
+// be able to regress on one surface because a package bump landed on another —
+// so the RULES are what must stay in step, not the code.
+//
+// Current state of that agreement:
+//
+//   - Desktop 614ff71 added the FRAME-PATH rules below (name vocabulary applied
+//     to frame locations, plus {@link scrubFrameBasename}) after observing
+//     `~/Library/Mail/.../Jane Smith CV.pdf` reach Sentry with the contact's
+//     name intact. Its header calls that a divergence pending a port here.
+//     THIS FILE IS NOW PORTED, so the two agree on the rule; desktop's note is
+//     the stale one.
+//   - ONE IMPLEMENTATION DIFFERENCE, because the surfaces differ: mobile applies
+//     the basename rule to scheme URLs as well as to bare paths. On desktop a
+//     frame location is a bare path, so its URL branch has nothing to protect;
+//     on React Native the SDK's own `RewriteFrames` integration rewrites every
+//     JS frame to an `app:///…` URL, which is precisely where a user file lands.
+//     See {@link scrubFrameLocation}.
+//   - `dunbar-website` has NOT been ported. It is a static marketing site with no
+//     filesystem and no on-device paths, so the rule is inert there; port it if
+//     that ever stops being true.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** Hard cap on any single scrubbed string. Bounds both payload size and blast radius. */
@@ -409,21 +435,101 @@ export function scrubText(raw: unknown): string {
 }
 
 /**
+ * Extensions a frame location can LEGITIMATELY end in. A frame names a SCRIPT,
+ * so a location outside this set was not produced by the JS engine — it came
+ * from a string that merely looks like a frame, and on this app the likeliest
+ * such string is a path to a file the USER chose: a picked WhatsApp export, a
+ * shared `.vcf` contact card, a contact photo. Those are named after people.
+ *
+ * `bundle`/`jsbundle`/`hbc` are the React Native entries: a release frame reads
+ * `app:///main.jsbundle` or `app:///index.android.bundle`, and a Metro dev frame
+ * reads `…/index.bundle`. Keeping them here is what makes the rule inert for
+ * every frame the engine actually produces.
+ */
+const CODE_LOCATION_RE = /\.(?:[cm]?[jt]sx?|bundle|jsbundle|hbc|json|wasm|html|css|map)$/i;
+
+/**
+ * Data files whose names are PRODUCT CONSTANTS rather than user data, so they
+ * stay readable — "which database was locked" is often the whole finding, and
+ * none of these names varies by person. The desktop mirror lists the macOS
+ * sources it reads (`chat.db`, `Envelope Index`); this surface has only its own
+ * database, so listing theirs here would be dead weight.
+ */
+const KNOWN_DATA_FILENAMES = new Set<string>(['dunbar.db', 'dunbar.db-wal', 'dunbar.db-shm']);
+
+/**
+ * The tail of a location that must ride along untouched when the filename is
+ * dropped: {@link scrubUrl}'s `?[redacted]` marker and a `:line:col` position.
+ */
+const LOCATION_SUFFIX_RE = /(?:\?[^\s/]*)?(?::\d+:\d+)?$/;
+
+/**
+ * Drop the FILENAME of a frame location that is not a script, keeping the
+ * directory shape.
+ *
+ * WHY, with a delivered event as the evidence — on the desktop, which shares
+ * these rules: a report whose stack contained
+ * `/Users/<me>/Library/Mail/V10/INBOX.mbox/Attachments/Jane Smith CV.pdf`
+ * reached Sentry with "Jane Smith" intact. The home-directory rule had done its
+ * job and the capitalization rules do not run on locations — deliberately,
+ * because `ConversationSection.tsx` is a filename rather than a person. The gap
+ * is that a path in this product can name a person: the phone's equivalents are
+ * the document picker (`WhatsApp Chat with Jane Smith.zip`), a shared contact
+ * card (`Jane Smith.vcf`) and a photo uri, all of which this app opens by path.
+ *
+ * The rule is shaped to be INERT in normal operation and protective in the
+ * dangerous case: a real frame points at a script or a bundle and is kept whole.
+ * Only a location that is not one — which the engine does not produce, so it
+ * arrived from a line of a `stack` string that merely parsed like a frame —
+ * loses its last segment. The DIRECTORY is kept, because "it died reading
+ * something under `Documents/`" is the diagnostic value and carries no name.
+ */
+function scrubFrameBasename(location: string): string {
+  const suffix = LOCATION_SUFFIX_RE.exec(location)?.[0] ?? '';
+  const head = suffix === '' ? location : location.slice(0, -suffix.length);
+  const cut = Math.max(head.lastIndexOf('/'), head.lastIndexOf('\\'));
+  // No separator at all: an anonymous frame (`<anonymous>`, `[native code]`),
+  // not a path. Leave it alone.
+  if (cut === -1) return location;
+  const base = head.slice(cut + 1);
+  if (base === '' || KNOWN_DATA_FILENAMES.has(base) || CODE_LOCATION_RE.test(base)) return location;
+  return `${head.slice(0, cut + 1)}[file]${suffix}`;
+}
+
+/**
  * Scrub a stack-frame location (a file path or bundle URL).
  *
- * Frames are the most valuable thing in a report and the least likely to carry
- * user data — they name OUR files. The two real risks are the developer's home
- * directory on a desktop build (`/Users/jane/…`) and an OTA bundle URL carrying
+ * Frames are the most valuable thing in a report and usually the least likely to
+ * carry user data — they name OUR files. The obvious risks are the developer's
+ * home directory on a dev build (`/Users/jane/…`) and an OTA bundle URL carrying
  * a signed query string; both are handled by {@link scrubUrl} / the home-dir
- * rules. Unlike {@link scrubText}, no capitalization or quoting rules run here:
- * `ConversationSection.tsx` is a filename, not a person.
+ * rules. The capitalization and quoting rules still do NOT run here, because
+ * `ConversationSection.tsx` is a filename and not a person — but the two rules
+ * that do not GUESS do: the name vocabulary (exact names from this database,
+ * however they were interpolated) and {@link scrubFrameBasename}.
+ *
+ * Both branches get the basename rule, which is this file's one implementation
+ * difference from the desktop mirror. `@sentry/react-native`'s `RewriteFrames`
+ * integration rewrites a frame's `filename` before `beforeSend` sees it, and
+ * outside Expo it does so by DROPPING THE DIRECTORY and keeping the last
+ * segment: `/private/var/mobile/…/tmp/Jane Smith CV.pdf` arrives here as
+ * `app:///Jane Smith CV.pdf`. A scheme is therefore not evidence that a location
+ * is a script on this surface.
+ *
+ * Every path the reporter puts on the wire passes through this function (see
+ * `sanitizeFrame` in ./sanitize.ts), so this is the chokepoint.
  */
 export function scrubFrameLocation(raw: unknown): string {
   if (raw == null) return '';
   const text = typeof raw === 'string' ? raw : String(raw);
   if (text === '') return '';
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return scrubUrl(text);
-  return truncate(scrubPathish(text).replace(EMAIL_RE, '[email]'), MAX_URL_LENGTH);
+  // The basename rule runs BEFORE `scrubUrl` on this branch, so it judges the
+  // real filename rather than whatever the id rules have already rewritten it to.
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    return applyVocabulary(scrubUrl(scrubFrameBasename(text)));
+  }
+  const cleaned = applyVocabulary(scrubPathish(text).replace(EMAIL_RE, '[email]'));
+  return truncate(scrubFrameBasename(cleaned), MAX_URL_LENGTH);
 }
 
 /**
@@ -466,7 +572,13 @@ export function scrubStack(raw: unknown, maxFrames = 24): string {
       // A frame is `at fn (location:line:col)` — scrub the location, keep the
       // function name (it is code, and PascalCase component names must survive).
       const withLocations = line.replace(URL_RE, (url) => scrubUrl(url));
-      return truncate(scrubPathish(withLocations).replace(EMAIL_RE, '[email]'), 240);
+      // The vocabulary runs here too, as it does in the desktop mirror. The rule
+      // that drops a non-script filename does NOT: it works on a location, and a
+      // line is `at fn (location:line:col)`. Nothing puts a whole stack STRING on
+      // the wire — the SDK hands us structured frames, each of which goes through
+      // {@link scrubFrameLocation} — so the chokepoint is covered either way.
+      const cleaned = applyVocabulary(scrubPathish(withLocations).replace(EMAIL_RE, '[email]'));
+      return truncate(cleaned, 240);
     })
     .join('\n');
 }

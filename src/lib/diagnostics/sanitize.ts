@@ -113,10 +113,14 @@ function scrubContextValue(value: unknown, depth = 0): unknown {
 /**
  * Scrub one stack frame.
  *
- * Frames are the most valuable thing in a report and the least likely to carry
- * user data — they name OUR files — so the location goes through
- * {@link scrubFrameLocation} (home directories, bundle URLs) rather than the
- * message rules, which would rewrite `ConversationSection.tsx` as a person.
+ * Frames are the most valuable thing in a report and usually the least likely to
+ * carry user data — they name OUR files — so the location goes through
+ * {@link scrubFrameLocation} (home directories, bundle URLs, the name
+ * vocabulary, non-script filenames) rather than the message rules, which would
+ * rewrite `ConversationSection.tsx` as a person. "Usually" is doing real work
+ * there: Sentry parses every line of a `stack` string, so a line that is not
+ * really a frame but parses like one can put an on-device file path in this
+ * field. That is why `scrubFrameLocation` drops a non-script filename.
  *
  * `vars` is deleted because local variables at the throw site are, on this app,
  * frequently a person record. The source-context trio is deleted because Sentry

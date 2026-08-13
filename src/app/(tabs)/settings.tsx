@@ -48,6 +48,7 @@ import { advanceTourToClosing, resetTourPhase, useTourPhase } from '@/hooks/use-
 import { captureEvent } from '@/lib/analytics';
 import { getDisplayVersion } from '@/lib/app-version';
 import { CIRCLES_TOUR_FLAG_KEY, type SettingsTourStep } from '@/lib/circles-tour';
+import { isDesktopShell } from '@/lib/desktop-shell';
 import {
   DIAGNOSTICS_OPT_OUT_SETTING,
   isDiagnosticsOn,
@@ -913,7 +914,12 @@ export default function Settings() {
           <Eyebrow style={styles.sectionLabel}>Privacy</Eyebrow>
           <SettingsGroup
             rows={[
-              { title: 'On-device data', sub: 'Everything stays on your iPhone' },
+              {
+                title: 'On-device data',
+                // This bundle also ships as the Expo Web export the Mac shell
+                // embeds, where "iPhone" is simply the wrong device to name.
+                sub: `Everything stays on your ${isDesktopShell() ? 'Mac' : 'iPhone'}`,
+              },
               {
                 title: 'Backup & sync',
                 sub: 'Sign in with Apple to enable',

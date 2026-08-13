@@ -185,6 +185,48 @@ describe('sanitizeEvent — what it must never carry', () => {
     );
     expect(out.message).toContain('[name]');
   });
+
+  // REGRESSION PIN for the leak dunbar-desktop observed in a DELIVERED event
+  // (614ff71): a frame whose location was a mail attachment reached Sentry with
+  // the contact's name intact. Sentry parses every line of a `stack` string, so a
+  // line that merely looks like a frame becomes one — and this app opens files
+  // the user picked (a WhatsApp export, a shared `.vcf`, a photo), which are
+  // named after people. Asserted on the WIRE shape, not on the scrubber, because
+  // `sanitizeFrame` is the last thing that runs before transmission.
+  it('never transmits a frame location naming a contact, however it got there', () => {
+    const out = sanitizeEvent(
+      {
+        exception: {
+          values: [
+            {
+              type: 'Error',
+              value: 'import failed',
+              stacktrace: {
+                frames: [
+                  { filename: 'app:///main.jsbundle', function: 'importChat', lineno: 1, colno: 42 },
+                  {
+                    filename:
+                      '/var/mobile/Containers/Data/Application/9F2C/Documents/Jane Smith.vcf',
+                    function: '?',
+                  },
+                  { filename: 'app:///WhatsApp Chat with Jane Smith.txt', function: '?' },
+                ],
+              },
+            },
+          ],
+        },
+      },
+      'dev_abc',
+    );
+    const frames = out.exception?.values?.[0]?.stacktrace?.frames ?? [];
+    assertNoSecrets(out);
+    // The directory shape survives — "it died on something under Documents/" is
+    // the diagnostic value, and it names nobody.
+    expect(frames[1].filename).toBe('/var/mobile/Containers/Data/Application/9F2C/Documents/[file]');
+    expect(frames[2].filename).toBe('app:///[file]');
+    // …and the real frame is untouched, so the report is still symbolicable.
+    expect(frames[0]).toMatchObject({ filename: 'app:///main.jsbundle', lineno: 1, colno: 42 });
+  });
 });
 
 describe('sanitizeEvent — what it keeps', () => {

@@ -460,6 +460,40 @@ describe('Settings ▸ Your data ▸ Connect sources row (desktop consolidation)
   });
 });
 
+// The same bundle runs on the phone and, as the Expo Web export, inside the Mac
+// desktop shell — so a hardcoded device name in the privacy copy is wrong on one
+// of the two surfaces.
+describe('Settings ▸ Privacy ▸ On-device data', () => {
+  const originalOS = Platform.OS;
+  const shellWindow = window as unknown as { __DUNBAR_SQLJS_CLIENT__?: unknown };
+
+  afterEach(() => {
+    (Platform as { OS: string }).OS = originalOS;
+    delete shellWindow.__DUNBAR_SQLJS_CLIENT__;
+  });
+
+  const hasCopy = (tree: TestRenderer.ReactTestRenderer, text: string): boolean =>
+    tree.root.findAll((n) => n.props.children === text).length > 0;
+
+  it('should promise the data stays on the iPhone on native', () => {
+    (Platform as { OS: string }).OS = 'ios';
+
+    const tree = render();
+
+    expect(hasCopy(tree, 'Everything stays on your iPhone')).toBe(true);
+  });
+
+  it('should promise the data stays on the Mac inside the desktop shell', () => {
+    (Platform as { OS: string }).OS = 'web';
+    shellWindow.__DUNBAR_SQLJS_CLIENT__ = {};
+
+    const tree = render();
+
+    expect(hasCopy(tree, 'Everything stays on your Mac')).toBe(true);
+    expect(hasCopy(tree, 'Everything stays on your iPhone')).toBe(false);
+  });
+});
+
 describe('Settings ▸ Your data ▸ Pair devices row', () => {
   const originalOS = Platform.OS;
 
