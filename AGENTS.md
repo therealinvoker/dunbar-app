@@ -3,6 +3,8 @@
 Orientation for engineers and agents working in **dunbar-app**. Read this first, then the
 cross-linked docs in [`docs/`](docs/). Be evidence-based: check the code before changing it.
 
+Ideas, references, and inspiration (not committed work) live in [`IDEAS.md`](IDEAS.md).
+
 ## What this is
 
 Dunbar is a **local-first** mobile app for tending friendships. It sorts the people you know into
