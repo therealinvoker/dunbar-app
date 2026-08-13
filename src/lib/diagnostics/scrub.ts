@@ -53,9 +53,18 @@
 //     on React Native the SDK's own `RewriteFrames` integration rewrites every
 //     JS frame to an `app:///…` URL, which is precisely where a user file lands.
 //     See {@link scrubFrameLocation}.
-//   - `dunbar-website` has NOT been ported. It is a static marketing site with no
-//     filesystem and no on-device paths, so the rule is inert there; port it if
-//     that ever stops being true.
+//   - `dunbar-website` HAS been ported, in that repo's `945b465`. The reason first
+//     recorded here — that it is a static marketing site — was wrong: it is the
+//     friend-update and shared-circle relay, and it handles a friend's submitted
+//     name, email, phone and address. It was exposed by a third mechanism needing
+//     no filesystem at all: its own frame detector accepted any line ending in a
+//     `:line:col`, so a message ending in a clock time (`…at 10:30:45`) reported
+//     itself, name and all, as a frame location. That surface owns its parser, so
+//     it can additionally DROP non-frames outright — a strictness the clients
+//     can't match, since they hand their stacks to Sentry's parser. It also has no
+//     contact database, so it has no name vocabulary to consult and leans on the
+//     capitalization rule instead. Those two differences are expected; any other
+//     drift between the three is a bug.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** Hard cap on any single scrubbed string. Bounds both payload size and blast radius. */
