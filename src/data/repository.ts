@@ -454,6 +454,7 @@ function rowToTouchpoint(row: TouchpointRow, now: number = Date.now()): Touchpoi
     daysAgo: daysSince(row.occurredAt, now),
     whenLabel: formatRelative(row.occurredAt, now),
     source: row.source,
+    channel: row.channel ?? undefined,
     location: row.location ?? undefined,
     title: row.title ?? undefined,
     description: row.description ?? undefined,
@@ -3472,37 +3473,6 @@ export async function getTags(personId: string): Promise<PersonTag[]> {
     .where(eq(schema.personTags.personId, personId))
     .orderBy(schema.personTags.createdAt)
     .all();
-}
-
-/** Summary of a person's LinkedIn message touchpoints — backs the Conversations LinkedIn row. */
-export type LinkedinSummary = { messageCount: number; lastAt: number | null };
-
-/**
- * Count a person's LinkedIn message touchpoints and find the most-recent one. A LinkedIn touchpoint is
- * the deterministic row the desktop importer writes (`channel:'linkedin'`, `source:'linkedin-import'`);
- * we match either marker so a build/type drift on one column still resolves. Tombstoned (demoted) rows
- * are excluded. Returns `{ messageCount: 0, lastAt: null }` on a null DB / no LinkedIn touchpoints.
- */
-export async function getLinkedinSummary(personId: string): Promise<LinkedinSummary> {
-  if (!db) return { messageCount: 0, lastAt: null };
-  const rows = db
-    .select({
-      occurredAt: schema.touchpoints.occurredAt,
-      channel: schema.touchpoints.channel,
-      source: schema.touchpoints.source,
-    })
-    .from(schema.touchpoints)
-    .where(and(eq(schema.touchpoints.personId, personId), isNull(schema.touchpoints.demotedAt)))
-    .all();
-  let messageCount = 0;
-  let lastAt: number | null = null;
-  for (const r of rows) {
-    const isLinkedin = String(r.channel) === 'linkedin' || String(r.source) === 'linkedin-import';
-    if (!isLinkedin) continue;
-    messageCount += 1;
-    if (r.occurredAt != null && (lastAt === null || r.occurredAt > lastAt)) lastAt = r.occurredAt;
-  }
-  return { messageCount, lastAt };
 }
 
 /**

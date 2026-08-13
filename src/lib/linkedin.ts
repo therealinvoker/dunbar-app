@@ -1,4 +1,4 @@
-// Shared, pure LinkedIn helpers for the app side (storage + matching + the Conversations LinkedIn row).
+// Shared, pure LinkedIn helpers for the app side (storage + matching + the profile link / timeline badge).
 //
 // `normalizeLinkedinUrl` MUST stay byte-identical to the desktop importer's copy
 // (dunbar-desktop/lib/linkedinImport.js): the desktop matches connection/message profile URLs against
@@ -124,20 +124,24 @@ export function linkedinNameKey(raw: string | null | undefined): string {
   return `${first}\u0000${last}`;
 }
 
+/** The `touchpoints.channel` marker the desktop LinkedIn importer writes. */
+export const LINKEDIN_TOUCHPOINT_CHANNEL = 'linkedin';
+/** The `touchpoints.source` marker the desktop LinkedIn importer writes. */
+export const LINKEDIN_TOUCHPOINT_SOURCE = 'linkedin-import';
+/** The badge text a LinkedIn touchpoint carries in the timeline (mirrors the Calendar tag). */
+export const LINKEDIN_TOUCHPOINT_TAG = 'LinkedIn';
+
 /**
- * A one-line summary for the Conversations LinkedIn row, e.g. "LinkedIn · 4 messages · last on Jan 2,
- * 2020" or just "LinkedIn" when there are no message touchpoints. `count` is the number of LinkedIn
- * message touchpoints; `lastAt` is the epoch-ms of the most recent one (or null/undefined).
+ * Is this touchpoint one of the desktop LinkedIn importer's message rows? Matches EITHER marker
+ * (`channel:'linkedin'` / `source:'linkedin-import'`) so a build or type drift on one column still
+ * resolves — the importer always writes both, but the two travel through separate sync paths.
  */
-export function linkedinRowSummary(count: number, lastAt: number | null | undefined): string {
-  const parts = ['LinkedIn'];
-  if (count > 0) {
-    parts.push(`${count} ${count === 1 ? 'message' : 'messages'}`);
-    if (lastAt != null && Number.isFinite(lastAt)) {
-      const d = new Date(lastAt);
-      const label = d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-      parts.push(`last on ${label}`);
-    }
-  }
-  return parts.join(' · ');
+export function isLinkedinTouchpoint(t: {
+  channel?: string | null;
+  source?: string | null;
+}): boolean {
+  return (
+    String(t.channel ?? '') === LINKEDIN_TOUCHPOINT_CHANNEL ||
+    String(t.source ?? '') === LINKEDIN_TOUCHPOINT_SOURCE
+  );
 }

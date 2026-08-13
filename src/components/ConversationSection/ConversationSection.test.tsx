@@ -922,54 +922,14 @@ describe('ConversationSection', () => {
     expect(heading).toBeDefined();
   });
 
-  it('should render a pressable LinkedIn row that opens the profile and summarizes the touchpoints', async () => {
-    const fetchThread = jest.fn(async () => makeResult({ items: [] }));
-
-    const tree = await renderAsync(
-      <ConversationSection
-        personId="p1"
-        personName="Ada"
-        fetchThread={fetchThread}
-        linkedin={{ url: 'linkedin.com/in/ada', messageCount: 3, lastAt: Date.parse('2020-01-02T10:00:00Z') }}
-      />,
-    );
-
-    const link = linkRows(tree).find((n) => /LinkedIn/.test(String(n.props.accessibilityLabel)));
-
-    expect(link).toBeDefined();
-    expect(hasText(tree, '3 messages')).toBe(true);
-    act(() => link!.props.onPress());
-    expect(Linking.openURL).toHaveBeenCalledWith('https://www.linkedin.com/in/ada');
-  });
-
-  it('should render the LinkedIn summary as static text (no link) when there is no stored URL', async () => {
-    const fetchThread = jest.fn(async () => makeResult({ items: [] }));
-
-    const tree = await renderAsync(
-      <ConversationSection
-        personId="p1"
-        personName="Ada"
-        fetchThread={fetchThread}
-        linkedin={{ url: null, messageCount: 2, lastAt: null }}
-      />,
-    );
-
-    const linkedinLink = linkRows(tree).find((n) => /LinkedIn/.test(String(n.props.accessibilityLabel)));
-
-    expect(linkedinLink).toBeUndefined();
-    expect(hasText(tree, '2 messages')).toBe(true);
-  });
-
-  it('should NOT render a LinkedIn row when there is no URL and no LinkedIn touchpoints', async () => {
+  // LinkedIn is NOT a conversation surface: its messages are ordinary touchpoints in the person
+  // card's timeline, and the profile link lives on that card's LinkedIn contact row. This section
+  // must stay silent about it.
+  it('should never render a LinkedIn surface of its own', async () => {
     const fetchThread = jest.fn(async () => makeResult({ items: [item({ text: 'hi' })] }));
 
     const tree = await renderAsync(
-      <ConversationSection
-        personId="p1"
-        personName="Ada"
-        fetchThread={fetchThread}
-        linkedin={{ url: null, messageCount: 0, lastAt: null }}
-      />,
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
     );
 
     expect(hasText(tree, 'LinkedIn')).toBe(false);

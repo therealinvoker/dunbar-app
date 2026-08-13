@@ -70,6 +70,8 @@ export type Channel = 'text' | 'call' | 'email' | 'plan' | 'voice';
  * iMessage/WhatsApp interaction touchpoints (NB: `'imessage'`/`'whatsapp'` are the
  * deterministic-id HASH namespaces, not stored source values — see the desktop's
  * `touchpointId.js`), and `'callhistory-import'` is a mined phone-call touchpoint.
+ * `'linkedin-import'` is the desktop LinkedIn archive importer's stored source — one
+ * row per attributed 1:1 LinkedIn message (see `linkedinImport.js`).
  */
 export type TouchpointSource =
   | 'seed'
@@ -78,7 +80,8 @@ export type TouchpointSource =
   | 'skip'
   | 'import'
   | 'self-update'
-  | 'callhistory-import';
+  | 'callhistory-import'
+  | 'linkedin-import';
 
 export type Touchpoint = {
   id: string;
@@ -90,15 +93,30 @@ export type Touchpoint = {
    * import resolved (so the timeline explains why the card reads "Last
    * connected") but bumps no rep counter and is excluded from the engagement
    * stats (see the `import` source). All other kinds are real reach-outs /
-   * meet-ups.
+   * meet-ups. `Messaged` is written by the desktop LinkedIn importer for an
+   * off-platform (LinkedIn) message — the app itself never logs it.
    */
-  kind: 'Texted' | 'Phone call' | 'Met up' | 'Voice note' | 'Email' | 'Skipped' | 'Imported';
+  kind:
+    | 'Texted'
+    | 'Phone call'
+    | 'Met up'
+    | 'Voice note'
+    | 'Email'
+    | 'Skipped'
+    | 'Imported'
+    | 'Messaged';
   detail: string;
   /** Days ago since last contact, for display + sorting */
   daysAgo: number;
   whenLabel: string;
   /** where this touchpoint came from; drives source-aware labelling (e.g. Calendar meet-ups) */
   source?: TouchpointSource;
+  /**
+   * Raw stored `touchpoints.channel`. Widened past {@link Channel} because importers write
+   * off-platform markers the app can't log itself (the LinkedIn importer writes `'linkedin'`),
+   * and the timeline reads it to badge those rows. Absent when the row carries no channel.
+   */
+  channel?: string;
   /** free-text place for a calendar meet-up (event `location`), when known */
   location?: string;
   /** event title for a calendar meet-up (event `summary`), when known */

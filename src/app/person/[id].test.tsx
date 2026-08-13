@@ -1,5 +1,12 @@
 /// <reference types="jest" />
-import { AccessibilityInfo, InteractionManager, Modal, Platform, StyleSheet } from 'react-native';
+import {
+  AccessibilityInfo,
+  InteractionManager,
+  Linking,
+  Modal,
+  Platform,
+  StyleSheet,
+} from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
@@ -251,7 +258,6 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
   useRelationships: () => mockRelationships,
   usePeople: () => mockPeople,
   useTags: () => mockTags,
-  useLinkedinSummary: () => ({ messageCount: 0, lastAt: null }),
 }));
 
 const makeRelationship = (overrides: Record<string, unknown> = {}) => ({
@@ -1002,6 +1008,65 @@ describe('PersonDetail touchpoints', () => {
     expect(hasText(tree, 'Met up')).toBe(true);
   });
 
+  it('should tag a LinkedIn-imported message as LinkedIn and date it in the list', () => {
+    mockPerson.touchpoints = [
+      {
+        id: 'tl',
+        kind: 'Messaged',
+        detail: '',
+        daysAgo: 4780,
+        whenLabel: '13y ago',
+        source: 'linkedin-import',
+        channel: 'linkedin',
+      },
+    ];
+
+    const tree = render();
+
+    expect(hasText(tree, 'Messaged')).toBe(true);
+    expect(hasText(tree, 'LinkedIn')).toBe(true);
+    expect(hasText(tree, '13y ago')).toBe(true);
+    expect(hasText(tree, 'No touchpoints yet')).toBe(false);
+  });
+
+  // The importer writes both markers, but they travel through separate sync paths — either one alone
+  // must still badge the row rather than leaving it with an empty "· " detail.
+  it('should tag a LinkedIn touchpoint that carries only the source marker', () => {
+    mockPerson.touchpoints = [
+      { id: 'tl', kind: 'Messaged', detail: '', daysAgo: 20, whenLabel: '3w ago', source: 'linkedin-import' },
+    ];
+
+    const tree = render();
+
+    expect(hasText(tree, 'LinkedIn')).toBe(true);
+  });
+
+  // Old LinkedIn history must not jump the queue: the list is newest-first and capped, so a 2013
+  // message sits behind the "show more" toggle rather than displacing recent contact.
+  it('should keep a years-old LinkedIn touchpoint below newer ones in the preview', () => {
+    mockPerson.touchpoints = [
+      { id: 't1', kind: 'Texted', detail: 'quick text', daysAgo: 1, whenLabel: '1d ago', source: 'manual' },
+      { id: 't2', kind: 'Texted', detail: 'quick text', daysAgo: 2, whenLabel: '2d ago', source: 'manual' },
+      { id: 't3', kind: 'Texted', detail: 'quick text', daysAgo: 3, whenLabel: '3d ago', source: 'manual' },
+      { id: 't4', kind: 'Texted', detail: 'quick text', daysAgo: 4, whenLabel: '4d ago', source: 'manual' },
+      { id: 't5', kind: 'Texted', detail: 'quick text', daysAgo: 5, whenLabel: '5d ago', source: 'manual' },
+      {
+        id: 'tl',
+        kind: 'Messaged',
+        detail: '',
+        daysAgo: 4780,
+        whenLabel: '13y ago',
+        source: 'linkedin-import',
+        channel: 'linkedin',
+      },
+    ];
+
+    const tree = render();
+
+    expect(hasText(tree, 'LinkedIn')).toBe(false);
+    expect(hasText(tree, 'Show 1 more touchpoint')).toBe(true);
+  });
+
   it('should render a persisted imported last-contact date as a dated "Imported" entry', () => {
     mockPerson.touchpoints = [
       { id: 'ti', kind: 'Imported', detail: 'from your history', daysAgo: 90, whenLabel: '3mo ago', source: 'import' },
@@ -1037,6 +1102,47 @@ describe('PersonDetail touchpoints', () => {
     const tree = render();
 
     expect(hasText(tree, 'No touchpoints yet')).toBe(true);
+  });
+});
+
+// The LinkedIn profile link lives with the other contact handles, NOT in a LinkedIn section of its
+// own — the friend's LinkedIn messages are ordinary rows in the touchpoint timeline.
+describe('PersonDetail LinkedIn profile row', () => {
+  beforeEach(() => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+    jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockPersonValue = mockPerson;
+  });
+
+  const linkedinRow = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance | undefined =>
+    tree.root.findAll(
+      (n) =>
+        n.props.accessibilityLabel === 'Open LinkedIn profile' &&
+        typeof n.props.onPress === 'function',
+    )[0];
+
+  it('should open the stored profile when the row is pressed', () => {
+    mockPersonValue = { ...mockPerson, linkedinUrl: 'linkedin.com/in/jane-doe' };
+
+    const tree = render();
+    const row = linkedinRow(tree);
+    act(() => row!.props.onPress());
+
+    expect(row).toBeDefined();
+    expect(hasText(tree, 'linkedin.com/in/jane-doe')).toBe(true);
+    expect(Linking.openURL).toHaveBeenCalledWith('https://www.linkedin.com/in/jane-doe');
+  });
+
+  it('should hide the row entirely when no profile URL is known', () => {
+    mockPersonValue = { ...mockPerson, linkedinUrl: undefined };
+
+    const tree = render();
+
+    expect(linkedinRow(tree)).toBeUndefined();
   });
 });
 

@@ -1,7 +1,7 @@
 import {
+  isLinkedinTouchpoint,
   linkedinNameKey,
   linkedinProfileHref,
-  linkedinRowSummary,
   normalizeLinkedinUrl,
 } from './linkedin';
 
@@ -70,25 +70,24 @@ describe('linkedinNameKey', () => {
   });
 });
 
-describe('linkedinRowSummary', () => {
-  it('should include the message count and last date when there are touchpoints', () => {
-    const summary = linkedinRowSummary(4, Date.parse('2020-01-02T10:00:00Z'));
+describe('isLinkedinTouchpoint', () => {
+  it('should match on either marker the importer writes', () => {
+    const both = isLinkedinTouchpoint({ channel: 'linkedin', source: 'linkedin-import' });
+    const channelOnly = isLinkedinTouchpoint({ channel: 'linkedin', source: 'manual' });
+    const sourceOnly = isLinkedinTouchpoint({ channel: null, source: 'linkedin-import' });
 
-    expect(summary).toContain('LinkedIn');
-    expect(summary).toContain('4 messages');
-    expect(summary).toContain('last on');
+    expect(both).toBe(true);
+    expect(channelOnly).toBe(true);
+    expect(sourceOnly).toBe(true);
   });
 
-  it('should render just "LinkedIn" when there are no messages', () => {
-    const summary = linkedinRowSummary(0, null);
+  it('should not match a touchpoint from any other source', () => {
+    const calendar = isLinkedinTouchpoint({ channel: null, source: 'calendar' });
+    const text = isLinkedinTouchpoint({ channel: 'text', source: 'manual' });
+    const bare = isLinkedinTouchpoint({});
 
-    expect(summary).toBe('LinkedIn');
-  });
-
-  it('should use the singular for exactly one message', () => {
-    const summary = linkedinRowSummary(1, null);
-
-    expect(summary).toContain('1 message');
-    expect(summary).not.toContain('messages');
+    expect(calendar).toBe(false);
+    expect(text).toBe(false);
+    expect(bare).toBe(false);
   });
 });

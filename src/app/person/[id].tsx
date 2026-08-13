@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from 'react';
 import {
   Image,
   InteractionManager,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -63,7 +64,6 @@ import { useAssistant } from '@/hooks/use-assistant';
 import {
   useContactPoints,
   useInfoRequestsForPerson,
-  useLinkedinSummary,
   usePeople,
   usePersonStatus,
   useRelationships,
@@ -93,6 +93,12 @@ import {
 import { isDesktopShell } from '@/lib/desktop-shell';
 import { FIELD_CHIP_LABELS, hasInfoField, INFO_FIELD_ORDER } from '@/lib/info-request';
 import { formatPhonePretty, normalizeEmail, relativeDayLabel } from '@/lib/format';
+import {
+  isLinkedinTouchpoint,
+  LINKEDIN_TOUCHPOINT_TAG,
+  linkedinProfileHref,
+  normalizeLinkedinUrl,
+} from '@/lib/linkedin';
 import { personDetailHref } from '@/lib/person-route';
 // TEMPORARY (picker-latency diagnostic): stamps the launcher press so the picker
 // can report its open/ready milestones as a delta. Remove with the diagnostic.
@@ -327,9 +333,6 @@ export default function PersonDetail() {
   // Free-form tags (skills/experience/job title/company/interests) — added manually here or
   // populated by the LinkedIn desktop import. Rendered as removable chips + an add affordance.
   const tags = useTags(id);
-  // LinkedIn surface: profile URL (from the person row) + a message-touchpoint summary, feeding the
-  // Conversations LinkedIn row. Reactive to LinkedIn-import writes/syncs.
-  const linkedinSummary = useLinkedinSummary(id);
   // The full people list backs the "link an existing person" search in the add flow.
   const people = usePeople();
   const { reachOut, reachOutCompose, dialog, textChannel, changeTextChannel } = useReachOut(
@@ -833,6 +836,11 @@ export default function PersonDetail() {
   const displayedEmail = fieldOverrides.email ?? person.email;
   const displayedMailing = fieldOverrides.mailing ?? person.mailingAddress;
 
+  // The friend's LinkedIn profile: an openable https link plus the bare `linkedin.com/in/<slug>`
+  // key to show as the row's value. Both empty when no URL is known, which hides the row.
+  const linkedinHref = linkedinProfileHref(person.linkedinUrl);
+  const linkedinLabel = normalizeLinkedinUrl(person.linkedinUrl) || linkedinHref;
+
   // "Change photo" reuses the app's existing photo flow: the same
   // `ImagePicker.launchImageLibraryAsync` pick used by the message composers,
   // localized through `persistContactPhoto` (the helper the contact-import and
@@ -1151,6 +1159,25 @@ export default function PersonDetail() {
               <Body style={styles.familyAddText}>＋ Email</Body>
             </Pressable>
           )
+        ) : null}
+        {/* LinkedIn identity row: the friend's stored profile, opened out-of-app. It sits with the
+            other reachable handles (Phone / Email) because that's what it is — an address for this
+            person, not an activity feed. Their LinkedIn MESSAGES are ordinary touchpoints in the
+            timeline below. Read-only: the URL is filled by the desktop LinkedIn import, so the row
+            renders only when one is known. */}
+        {linkedinHref ? (
+          <Pressable
+            style={[styles.contactRow, styles.contactDivider]}
+            onPress={() => {
+              void Linking.openURL(linkedinHref).catch(() => {});
+            }}
+            accessibilityRole="link"
+            accessibilityLabel="Open LinkedIn profile">
+            <Muted style={styles.contactLabel}>LinkedIn</Muted>
+            <Body style={styles.contactValue} numberOfLines={1}>
+              {linkedinLabel} ↗
+            </Body>
+          </Pressable>
         ) : null}
         <Pressable
           style={[styles.contactRow, styles.contactDivider]}
@@ -1471,11 +1498,6 @@ export default function PersonDetail() {
         phone={person.phone ?? undefined}
         preferredTextChannel={person.preferredTextChannel}
         focus={conversationFocus}
-        linkedin={{
-          url: person.linkedinUrl,
-          messageCount: linkedinSummary.messageCount,
-          lastAt: linkedinSummary.lastAt,
-        }}
       />
 
       <Eyebrow style={styles.sectionLabel}>Recent touchpoints</Eyebrow>
@@ -1507,6 +1529,9 @@ export default function PersonDetail() {
               : person.touchpoints.slice(0, TOUCHPOINTS_PREVIEW)
             ).map((t, i) => {
               const isSkip = t.kind === 'Skipped';
+              // A LinkedIn-imported message has no body and no detail text, so it earns the same
+              // source TAG treatment as a calendar meet-up rather than an empty "· " detail.
+              const isLinkedin = isLinkedinTouchpoint(t);
               return (
                 <View key={t.id} style={[styles.tpRow, i > 0 && styles.divider]}>
                   <View
@@ -1514,7 +1539,11 @@ export default function PersonDetail() {
                   />
                   <Body style={[styles.tpKind, isSkip && styles.tpKindMuted]}>{t.kind}</Body>
                   <View style={styles.tpMiddle}>
-                    {t.source === 'calendar' ? (
+                    {isLinkedin ? (
+                      <View style={styles.tpTag}>
+                        <Body style={styles.tpTagText}>{LINKEDIN_TOUCHPOINT_TAG}</Body>
+                      </View>
+                    ) : t.source === 'calendar' ? (
                       <View style={styles.tpTag}>
                         <Body style={styles.tpTagText}>Calendar</Body>
                       </View>

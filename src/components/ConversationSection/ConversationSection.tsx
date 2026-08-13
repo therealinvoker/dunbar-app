@@ -26,7 +26,6 @@ import {
 } from '@/lib/desktop-text';
 import { calendarDaysBetween } from '@/lib/format';
 import { buildImessageUrl } from '@/lib/imessage';
-import { linkedinProfileHref, linkedinRowSummary } from '@/lib/linkedin';
 import {
   getThread as defaultGetThread,
   isMessagesThreadAvailable,
@@ -46,20 +45,6 @@ import {
 // Brand accent colors for the tiny per-row source badges. WhatsApp green + a Messages blue; the mark
 // itself is tinted white via BrandLogo so both read crisply in light and dark.
 const SOURCE_COLOR = { messages: '#0A84FF', whatsapp: '#25D366' } as const;
-
-/** LinkedIn brand blue for the LinkedIn row's badge (the mark is tinted white via BrandLogo). */
-const LINKEDIN_COLOR = '#0A66C2';
-
-/**
- * LinkedIn surface data for the Conversations LinkedIn row. `url` is the person's stored (normalized)
- * profile URL; `messageCount` + `lastAt` summarize their LinkedIn message touchpoints. The row is
- * shown only when there's a URL and/or at least one LinkedIn touchpoint.
- */
-export type ConversationLinkedin = {
-  url?: string | null;
-  messageCount: number;
-  lastAt: number | null;
-};
 
 /** DOM id set on the conversation ScrollView (web) so the themed-scrollbar CSS can target it. */
 export const CONVERSATION_SCROLL_ID = 'dunbar-conversation-scroll';
@@ -122,8 +107,6 @@ type ConversationSectionProps = {
   handle?: string;
   /** Deep-link context from a clicked search hit; absent for a normal card open. */
   focus?: ConversationFocus;
-  /** LinkedIn surface data (profile URL + touchpoint summary); the LinkedIn row shows when present. */
-  linkedin?: ConversationLinkedin;
   /** Injectable fetcher (defaults to the real desktop bridge). Tests pass a fake. */
   fetchThread?: (params: MessagesThreadParams) => Promise<MessagesThreadResult>;
   /**
@@ -461,7 +444,6 @@ export function ConversationSection({
   personName,
   handle,
   focus,
-  linkedin,
   fetchThread = defaultGetThread,
   phone,
   preferredTextChannel,
@@ -712,7 +694,6 @@ export function ConversationSection({
 
   const rows = buildConversationRows(state.items);
   const segments = buildConversationSegments(rows);
-  const showLinkedin = !!linkedin && (!!linkedinProfileHref(linkedin.url) || linkedin.messageCount > 0);
 
   // Render one flat row (day separator or message bubble). Shared by loose segments and the expanded
   // body of a group accordion so a grouped message renders identically to an ungrouped one.
@@ -739,8 +720,6 @@ export function ConversationSection({
   return (
     <View style={styles.section} accessibilityLabel={`Conversations with ${personName}`}>
       <Eyebrow style={styles.sectionLabel}>Conversations</Eyebrow>
-
-      {showLinkedin && linkedin ? <LinkedinRow linkedin={linkedin} styles={styles} /> : null}
 
       {loading && !state.loaded ? (
         <View style={styles.statusRow} accessibilityRole="text" accessibilityLabel="Loading conversation">
@@ -926,57 +905,6 @@ function GroupAccordion({
       </Pressable>
       {expanded ? <View style={styles.groupBody}>{segment.rows.map(renderRow)}</View> : null}
     </View>
-  );
-}
-
-/**
- * The Conversations LinkedIn ROW (desktop web). LinkedIn message BODIES aren't stored, so instead of a
- * bubble timeline this is a single row that opens the person's LinkedIn profile/messaging out-of-app
- * (via the stored, normalized `url` → `https://www.linkedin.com/in/<slug>`) and summarizes the LinkedIn
- * touchpoints ("LinkedIn · N messages · last on <date>"). When there's no stored URL (a name-attributed
- * connection) it renders the same summary as static text (no link). Mirrors how a group MessageRow
- * "opens the app" rather than rendering an in-app thread.
- */
-function LinkedinRow({
-  linkedin,
-  styles,
-}: {
-  linkedin: ConversationLinkedin;
-  styles: ReturnType<typeof makeStyles>;
-}) {
-  const href = linkedinProfileHref(linkedin.url);
-  const summary = linkedinRowSummary(linkedin.messageCount, linkedin.lastAt);
-
-  const inner = (
-    <>
-      <View style={[styles.sourceBadge, styles.linkedinBadge]}>
-        <BrandLogo name="linkedin" size={11} color="#fff" accessibilityLabel="LinkedIn" />
-      </View>
-      <View style={styles.linkedinTextWrap}>
-        <Body style={styles.linkedinTitle}>{summary}</Body>
-        {href ? <Muted style={styles.linkedinHint}>Open profile ↗</Muted> : null}
-      </View>
-    </>
-  );
-
-  if (!href) {
-    return (
-      <View style={styles.linkedinRow} accessibilityRole="text" accessibilityLabel={summary}>
-        {inner}
-      </View>
-    );
-  }
-
-  return (
-    <Pressable
-      onPress={() => {
-        void Linking.openURL(href).catch(() => {});
-      }}
-      accessibilityRole="link"
-      accessibilityLabel={`${summary}. Open LinkedIn profile`}
-      style={({ pressed }) => [styles.linkedinRow, pressed && styles.rowPressed]}>
-      {inner}
-    </Pressable>
   );
 }
 
@@ -1223,36 +1151,6 @@ const makeStyles = (c: Palette) =>
       paddingHorizontal: 10,
       paddingBottom: 10,
       gap: 8,
-    },
-    // The LinkedIn row (opens the profile out-of-app): a full-width bordered pill above the message
-    // timeline, so it reads as a "surface" link rather than a chat bubble.
-    linkedinRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
-      marginBottom: 10,
-      borderWidth: 1,
-      borderColor: c.border,
-      borderRadius: Radius.md,
-      backgroundColor: c.surface,
-    },
-    linkedinBadge: {
-      backgroundColor: LINKEDIN_COLOR,
-      marginBottom: 0,
-    },
-    linkedinTextWrap: {
-      flexShrink: 1,
-    },
-    linkedinTitle: {
-      fontSize: 13.5,
-      color: c.ink,
-    },
-    linkedinHint: {
-      fontSize: 11.5,
-      color: c.faint,
-      marginTop: 1,
     },
     bubble: {
       flexShrink: 1,
