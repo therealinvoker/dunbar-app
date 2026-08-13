@@ -224,3 +224,70 @@ describe('useDesktopOverlayPresentation dismiss signal (web)', () => {
     expect(dismissing).toBeUndefined();
   });
 });
+
+describe('useDesktopOverlayPresentation stacked-overlay depth signal (web)', () => {
+  const originalOS = Platform.OS;
+  const g = globalThis as {
+    __dunbarOverlayDepth?: number;
+    __dunbarOverlayDismissing?: boolean;
+  };
+
+  beforeEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+    for (const key of Object.keys(mockNavListeners)) delete mockNavListeners[key];
+    mockAddListener.mockClear();
+  });
+
+  afterEach(() => {
+    Object.defineProperty(Platform, 'OS', { value: originalOS, configurable: true });
+    delete g.__dunbarOverlayDismissing;
+  });
+
+  // The depth counter is MODULE-scoped (it spans multiple overlay screens), so other tests in this file
+  // can leave it non-zero. Assert RELATIVE to a baseline captured at the top of each test rather than an
+  // absolute value.
+  it('increments the published depth on mount and decrements it on unmount', () => {
+    const base = g.__dunbarOverlayDepth ?? 0;
+
+    const parent = mount();
+    expect(g.__dunbarOverlayDepth).toBe(base + 1);
+
+    const child = mount();
+    expect(g.__dunbarOverlayDepth).toBe(base + 2);
+
+    act(() => child.unmount());
+    expect(g.__dunbarOverlayDepth).toBe(base + 1);
+
+    act(() => parent.unmount());
+    expect(g.__dunbarOverlayDepth).toBe(base);
+  });
+
+  it('clears the dismissing flag when a stacked child pops back to a parent overlay', () => {
+    const parent = mount();
+    const child = mount();
+    const depthWithChild = g.__dunbarOverlayDepth ?? 0;
+
+    // The child begins to dismiss (scrim tap / ✕ / router.back) → the shared dismiss signal flips true.
+    act(() => {
+      mockNavListeners.beforeRemove?.();
+    });
+    expect(g.__dunbarOverlayDismissing).toBe(true);
+
+    // Child unmounts but the PARENT overlay is still mounted beneath → this was a pop, not a teardown:
+    // the flag is cleared so the shell keeps the re-exposed parent drawer fronted.
+    act(() => child.unmount());
+    expect(g.__dunbarOverlayDismissing).toBe(false);
+    expect(g.__dunbarOverlayDepth).toBe(depthWithChild - 1);
+
+    act(() => parent.unmount());
+  });
+
+  it('never publishes the depth off web (native)', () => {
+    Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+    const before = g.__dunbarOverlayDepth;
+
+    mount();
+
+    expect(g.__dunbarOverlayDepth).toBe(before);
+  });
+});

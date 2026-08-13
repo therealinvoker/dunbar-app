@@ -19,6 +19,7 @@ export function useDesktopOverlayPresentation(): void {
   useTransparentPageBackground();
   useOverlayReadySignal();
   useOverlayDismissSignal();
+  useOverlayStackDepthSignal();
 }
 
 /**
@@ -131,4 +132,49 @@ function useOverlayDismissSignal(): void {
       g.__dunbarOverlayReady = false;
     };
   }, [navigation]);
+}
+
+/**
+ * Publish how many desktop overlay screens are currently stacked on `globalThis.__dunbarOverlayDepth`,
+ * the source of truth the Electron shell's fronting watcher reads to distinguish a STACKED CHILD POP from
+ * a real teardown.
+ *
+ * The friend drawer can PUSH a second `/person-overlay/<child>` on top of a parent `/person-overlay/
+ * <parent>` (tapping a linked family member). Dismissing the CHILD fires `beforeRemove` for that child
+ * exactly like any dismiss — which sets `__dunbarOverlayDismissing` and nudges the host — but it pops
+ * back to the still-transparent PARENT overlay, which must stay fronted. The shell keeps the front armed
+ * when this depth is ≥ 2 at the dismiss and only lowers when the LAST overlay (depth ≤ 1) leaves.
+ *
+ * The count lives at MODULE scope because it spans multiple mounted overlay screens (both this route and
+ * `/request-info-overlay` use this hook), not any single component. On unmount, if a parent overlay is
+ * still mounted beneath (depth ≥ 1 after decrementing), we also CLEAR the dismissing flag the departing
+ * child set: that child's dismiss was a pop back to the parent, not a teardown, so the shell's polled
+ * fallback must not keep seeing the re-exposed parent as "dismissing". Web-only — overlay routes are
+ * never mounted on native, so the depth is simply never published there.
+ */
+let overlayStackDepth = 0;
+
+function useOverlayStackDepthSignal(): void {
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof globalThis === 'undefined') return;
+
+    const g = globalThis as {
+      __dunbarOverlayDepth?: number;
+      __dunbarOverlayDismissing?: boolean;
+    };
+
+    overlayStackDepth += 1;
+    g.__dunbarOverlayDepth = overlayStackDepth;
+
+    return () => {
+      overlayStackDepth = Math.max(0, overlayStackDepth - 1);
+      g.__dunbarOverlayDepth = overlayStackDepth;
+      // A parent overlay is still mounted beneath this one → this was a stacked child pop, not a real
+      // teardown. The child's `beforeRemove` set `__dunbarOverlayDismissing = true`; clear it so the
+      // shell's polled fallback doesn't mistake the re-exposed parent drawer for one that's leaving.
+      if (overlayStackDepth >= 1) {
+        g.__dunbarOverlayDismissing = false;
+      }
+    };
+  }, []);
 }
