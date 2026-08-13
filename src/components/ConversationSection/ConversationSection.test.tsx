@@ -20,6 +20,7 @@ import {
   foldReactions,
   formatMessageTime,
   formatReactionText,
+  linkifyParts,
   reactionMatchesTarget,
   sourceAppUrl,
 } from './ConversationSection';
@@ -1158,5 +1159,166 @@ describe('ConversationSection compose bar', () => {
 
     expect(Linking.openURL).toHaveBeenCalledWith('whatsapp://send?phone=15551234567&text=Hello');
     expect(sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+// A URL rendered INSIDE a message bubble (distinct from the bubble row itself, which is also a "link"
+// but opens the conversation in Messages/WhatsApp). Identified by its "Open link …" label.
+const messageLinks = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+  tree.root.findAll(
+    (n) =>
+      // Host elements only: a nested Text matches as both its composite and its host node.
+      typeof n.type === 'string' &&
+      n.props.accessibilityRole === 'link' &&
+      typeof n.props.onPress === 'function' &&
+      /^Open link /.test(String(n.props.accessibilityLabel)),
+  );
+
+describe('linkifyParts', () => {
+  it('should return a single plain run for a message with no URL', () => {
+    expect(linkifyParts('just words, no link')).toEqual([{ text: 'just words, no link' }]);
+    expect(linkifyParts('')).toEqual([]);
+  });
+
+  it('should split a URL out of the surrounding prose', () => {
+    expect(linkifyParts('look at https://example.com/piece today')).toEqual([
+      { text: 'look at ' },
+      { text: 'https://example.com/piece', url: 'https://example.com/piece' },
+      { text: ' today' },
+    ]);
+  });
+
+  it('should linkify a bare www host, opening it over https', () => {
+    expect(linkifyParts('www.example.com')).toEqual([
+      { text: 'www.example.com', url: 'https://www.example.com' },
+    ]);
+  });
+
+  it('should leave sentence punctuation out of the link', () => {
+    // The trailing full stop ends the sentence, not the URL.
+    expect(linkifyParts('read https://example.com/a.')).toEqual([
+      { text: 'read ' },
+      { text: 'https://example.com/a', url: 'https://example.com/a' },
+      { text: '.' },
+    ]);
+    // A closing paren the sender wrote around the link is prose too.
+    expect(linkifyParts('(https://example.com/b)')).toEqual([
+      { text: '(' },
+      { text: 'https://example.com/b', url: 'https://example.com/b' },
+      { text: ')' },
+    ]);
+    // ...but a paren the URL itself opened belongs to the URL.
+    const wiki = 'https://en.wikipedia.org/wiki/Bass_(fish)';
+    expect(linkifyParts(wiki)).toEqual([{ text: wiki, url: wiki }]);
+  });
+
+  it('should handle several URLs in one message', () => {
+    const parts = linkifyParts('https://a.com and https://b.com');
+    expect(parts.filter((p) => p.url).map((p) => p.url)).toEqual(['https://a.com', 'https://b.com']);
+    // A fresh matcher per call: a second call must behave identically (no leaked regex lastIndex).
+    expect(linkifyParts('https://a.com and https://b.com')).toEqual(parts);
+  });
+
+  it('should not treat a bare domain or an email address as a link', () => {
+    expect(linkifyParts('example.com is nice')).toEqual([{ text: 'example.com is nice' }]);
+    expect(linkifyParts('mail me at a@b.com')).toEqual([{ text: 'mail me at a@b.com' }]);
+  });
+});
+
+describe('ConversationSection message links', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
+  });
+
+  it('should render a URL in a message as a clickable link that opens externally', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({ items: [item({ id: 'messages:200', text: 'this one https://example.com/piece' })] }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const links = messageLinks(tree);
+    expect(links).toHaveLength(1);
+
+    act(() => links[0].props.onPress({ stopPropagation: () => {} }));
+
+    expect(Linking.openURL).toHaveBeenCalledWith('https://example.com/piece');
+  });
+
+  it('should NOT also trigger the row press (open Messages) when a link is tapped', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({ items: [item({ id: 'messages:201', text: 'see https://example.com' })] }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} />,
+    );
+
+    const stopPropagation = jest.fn();
+    act(() => messageLinks(tree)[0].props.onPress({ stopPropagation }));
+
+    // The link stops the event so the surrounding row's "open the conversation" press never fires.
+    expect(stopPropagation).toHaveBeenCalled();
+    expect(Linking.openURL).toHaveBeenCalledTimes(1);
+    expect(Linking.openURL).toHaveBeenCalledWith('https://example.com');
+    expect(Linking.openURL).not.toHaveBeenCalledWith('imessage:+15551234567');
+  });
+
+  it('should still open the conversation when the bubble row itself is pressed', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({ items: [item({ id: 'messages:202', text: 'see https://example.com' })] }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} />,
+    );
+
+    // The row is the OUTER link (the nested URL link is excluded by its "Open link …" label).
+    const row = linkRows(tree).find((n) => /^Open conversation in /.test(String(n.props.accessibilityLabel)));
+    act(() => row?.props.onPress());
+
+    expect(Linking.openURL).toHaveBeenCalledWith('imessage:+15551234567');
+  });
+
+  it('should render no in-bubble link for a message without a URL', async () => {
+    const fetchThread = jest.fn(async () =>
+      makeResult({ items: [item({ id: 'messages:203', text: 'no links here at all' })] }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    expect(messageLinks(tree)).toHaveLength(0);
+    expect(hasText(tree, 'no links here at all')).toBe(true);
+  });
+
+  it('should size an attachment to its intrinsic aspect ratio when the bridge reports dimensions', async () => {
+    // A wide ~1200x630 link-preview image must NOT fall back to the fixed-height thumbnail frame.
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({
+            id: 'messages:204',
+            text: 'https://example.com/piece',
+            attachments: [{ url: 'data:image/jpeg;base64,AAAA', width: 1200, height: 630 }],
+          }),
+        ],
+      }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const img = attachmentImages(tree)[0];
+    const flat = [img.props.style].flat(Infinity).filter(Boolean) as Record<string, unknown>[];
+    const merged = Object.assign({}, ...flat) as { aspectRatio?: number; height?: number };
+
+    expect(merged.aspectRatio).toBeCloseTo(1200 / 630);
+    expect(merged.height).toBeUndefined();
   });
 });

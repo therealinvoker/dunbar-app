@@ -9,6 +9,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Text,
   TextInput,
   type TextInputKeyPressEventData,
   View,
@@ -158,6 +159,68 @@ export function formatMessageTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
+/** One run of a message body: plain prose, or a URL to render as a clickable link. */
+export type MessageTextPart = {
+  /** The text to DISPLAY for this run (for a link, the URL as the sender wrote it). */
+  text: string;
+  /** Present only on a link run: the absolute URL to open externally. */
+  url?: string;
+};
+
+// A URL inside message prose: an explicit http(s) scheme, or a bare `www.` host (which Messages
+// linkifies too). The character class stops at whitespace and at the few characters that would mean we
+// mis-read the surrounding markup. Trailing sentence punctuation is trimmed AFTER the match, not here,
+// because `.` and `)` are perfectly legal mid-URL.
+const MESSAGE_URL_RE = /(?:https?:\/\/|www\.)[^\s<>"'`]+/gi;
+
+// Punctuation at the very end of a match that almost certainly closes the SENTENCE, not the URL.
+const TRAILING_PUNCT_RE = /[.,;:!?…"'’”]+$/u;
+
+/**
+ * PURE: drop the sentence punctuation a URL match greedily swallowed, so "see https://x.com/a." links
+ * `https://x.com/a` and leaves the full stop as prose. A closing `)` is kept only when the URL itself
+ * opened one (e.g. a Wikipedia `..._(disambiguation)` link); otherwise it closes a parenthetical the
+ * sender wrote around the link.
+ */
+function trimUrlTail(raw: string): string {
+  let url = raw.replace(TRAILING_PUNCT_RE, '');
+  while (url.endsWith(')') && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length) {
+    url = url.slice(0, -1);
+  }
+  return url.replace(TRAILING_PUNCT_RE, '');
+}
+
+/**
+ * PURE: split a message body into alternating prose and URL runs, so the bubble can render its links
+ * as real clickable links instead of inert text. A body with no URL yields exactly ONE plain run, so
+ * the overwhelmingly common case renders precisely as it did before.
+ *
+ * A bare `www.` host is displayed as typed but opened over `https://`. Returns `[]` for empty input.
+ */
+export function linkifyParts(text: string): MessageTextPart[] {
+  if (typeof text !== 'string' || !text) return [];
+  const parts: MessageTextPart[] = [];
+  // A fresh regex per call: sharing the /g literal would carry `lastIndex` across messages.
+  const re = new RegExp(MESSAGE_URL_RE.source, 'gi');
+  let last = 0;
+  let match: RegExpExecArray | null = re.exec(text);
+  while (match !== null) {
+    const display = trimUrlTail(match[0]);
+    if (display) {
+      if (match.index > last) parts.push({ text: text.slice(last, match.index) });
+      parts.push({
+        text: display,
+        url: /^www\./i.test(display) ? `https://${display}` : display,
+      });
+      last = match.index + display.length;
+      re.lastIndex = last; // re-scan any punctuation we trimmed back off as prose
+    }
+    match = re.exec(text);
+  }
+  if (last < text.length) parts.push({ text: text.slice(last) });
+  return parts.length > 0 ? parts : [{ text }];
 }
 
 /** The parsed form of a tapback/reaction message: the emoji plus the text it reacted to. */
@@ -908,6 +971,51 @@ function GroupAccordion({
   );
 }
 
+/**
+ * A message body with its URLs rendered as real, clickable links (Messages shows link text as a link;
+ * we used to render it as inert prose). Plain-text bodies — the vast majority — render as the bare
+ * string, so their element tree is unchanged.
+ *
+ * Pressing a link opens it in the user's BROWSER and must not also trigger the surrounding row press
+ * (which opens the conversation in Messages/WhatsApp), so the press event's propagation is stopped
+ * before the row's handler can see it.
+ */
+function BubbleText({
+  id,
+  text,
+  styles,
+}: {
+  id: string;
+  text: string;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const parts = linkifyParts(text);
+  if (parts.length === 1 && !parts[0].url) return <>{parts[0].text}</>;
+  return (
+    <>
+      {parts.map((part, i) =>
+        part.url ? (
+          <Text
+            key={`${id}:link:${i}`}
+            style={styles.bubbleLink}
+            accessibilityRole="link"
+            accessibilityLabel={`Open link ${part.url}`}
+            suppressHighlighting
+            onPress={(e) => {
+              // Keep the row's "open in Messages" press from firing for a link tap.
+              e.stopPropagation();
+              void Linking.openURL(part.url as string).catch(() => {});
+            }}>
+            {part.text}
+          </Text>
+        ) : (
+          <Text key={`${id}:text:${i}`}>{part.text}</Text>
+        ),
+      )}
+    </>
+  );
+}
+
 function MessageRow({
   item,
   handle,
@@ -1003,7 +1111,9 @@ function MessageRow({
               );
             })}
             {item.text ? (
-              <Body style={[styles.bubbleText, isMe && styles.bubbleTextMe]}>{item.text}</Body>
+              <Body style={[styles.bubbleText, isMe && styles.bubbleTextMe]}>
+                <BubbleText id={item.id} text={item.text} styles={styles} />
+              </Body>
             ) : null}
           </>
         )}
@@ -1204,6 +1314,12 @@ const makeStyles = (c: Palette) =>
     },
     bubbleTextMe: {
       color: c.ink,
+    },
+    // A URL inside a message body: underlined + accent-tinted so it reads as tappable in both bubble
+    // fills, and opens in the browser rather than the row's Messages deep link.
+    bubbleLink: {
+      color: c.accent,
+      textDecorationLine: 'underline',
     },
     // An unmatched reaction rendered emoji-only (its own minimal row): the emoji reads large.
     reactionEmoji: {
