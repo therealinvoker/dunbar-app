@@ -4,10 +4,22 @@ import { Platform } from 'react-native';
 import {
   applyInfoAnswerToPerson,
   applyInfoRequestAnswerByToken,
+  createInfoRequest,
   getPerson,
   listInfoRequests,
+  markInfoRequestSent,
 } from '@/data/repository';
 import type { InfoAnswers, InfoField, InfoRequest } from '@/data/types';
+import { getOrCreateAnonId } from '@/lib/analytics';
+import {
+  createAutoInfoRequest,
+  type CreateAutoInfoRequestInput,
+  type CreateAutoInfoRequestResult,
+} from '@/lib/desktop-auto-info-request';
+import { sendDesktopMessage } from '@/lib/desktop-text';
+import { generateFriendUpdateToken } from '@/lib/info-request';
+import { mintInfoRequest, verifyInfoRequestRegistered } from '@/lib/info-request-sync';
+import { getUserDisplayName } from '@/hooks/use-user-display-name';
 
 /**
  * Desktop (Electron web) TEXT-BACK apply bridge — the guest→host counterpart of
@@ -76,6 +88,9 @@ export function DesktopInfoAnswerBridge() {
         input: ApplyInfoAnswerToPersonInput,
       ) => Promise<ApplyInfoAnswerResult>;
       __dunbarListPendingInfoRequests?: () => Promise<ListPendingResult>;
+      __dunbarCreateInfoRequest?: (
+        input: CreateAutoInfoRequestInput,
+      ) => Promise<CreateAutoInfoRequestResult>;
     };
 
     w.__dunbarApplyInfoAnswer = async (input) => {
@@ -117,10 +132,31 @@ export function DesktopInfoAnswerBridge() {
       }
     };
 
+    // AUTOMATIC info request (desktop-initiated). The shell selects WHO to ask and
+    // forwards `{ personId, fields, source:'auto' }`; the app performs the mint +
+    // repository write + send through its own tested path (see
+    // `@/lib/desktop-auto-info-request`). Always resolves a structured result and
+    // FAILS CLOSED — the shell releases its send claim on any `ok:false`.
+    w.__dunbarCreateInfoRequest = (input) =>
+      createAutoInfoRequest(input ?? {}, {
+        getPerson,
+        listInfoRequests,
+        createInfoRequest,
+        markInfoRequestSent,
+        mintInfoRequest,
+        verifyInfoRequestRegistered,
+        sendDesktopMessage,
+        getUserDisplayName,
+        getOrCreateAnonId,
+        generateToken: generateFriendUpdateToken,
+        now: () => Date.now(),
+      });
+
     return () => {
       delete w.__dunbarApplyInfoAnswer;
       delete w.__dunbarApplyInfoAnswerToPerson;
       delete w.__dunbarListPendingInfoRequests;
+      delete w.__dunbarCreateInfoRequest;
     };
   }, []);
 
