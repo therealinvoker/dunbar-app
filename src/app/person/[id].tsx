@@ -1,5 +1,5 @@
 import * as ImagePicker from 'expo-image-picker';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, usePathname, useRouter } from 'expo-router';
 import { useMemo, useRef, useState } from 'react';
 import {
   Image,
@@ -93,6 +93,7 @@ import {
 import { isDesktopShell } from '@/lib/desktop-shell';
 import { FIELD_CHIP_LABELS, hasInfoField, INFO_FIELD_ORDER } from '@/lib/info-request';
 import { formatPhonePretty, normalizeEmail, relativeDayLabel } from '@/lib/format';
+import { personDetailHref } from '@/lib/person-route';
 // TEMPORARY (picker-latency diagnostic): stamps the launcher press so the picker
 // can report its open/ready milestones as a delta. Remove with the diagnostic.
 import { UNDO_DEBUG, notePerf, notePickerPress } from '@/lib/undo-debug';
@@ -272,6 +273,10 @@ export default function PersonDetail() {
     threadMacSeconds?: string;
   }>();
   const router = useRouter();
+  // The route this card is presented at. On desktop the friend drawer runs as a transparent
+  // `/person-overlay/<id>` route fronted over the Assistant; links tapped from within it must stay on
+  // the overlay route (see personDetailHref) so the shell keeps the webview lifted.
+  const pathname = usePathname();
   const toFiniteNumber = (v: string | undefined): number | undefined => {
     if (v == null) return undefined;
     const n = Number(v);
@@ -1245,7 +1250,7 @@ export default function PersonDetail() {
               <View style={styles.familyText}>
                 {rel.relatedPersonId ? (
                   <Pressable
-                    onPress={() => router.push(`/person/${rel.relatedPersonId}`)}
+                    onPress={() => router.push(personDetailHref(rel.relatedPersonId!, pathname))}
                     hitSlop={4}
                     accessibilityRole="link"
                     accessibilityLabel={`Open ${memberName}'s card`}>

@@ -96,9 +96,13 @@ jest.mock('@/lib/avatar-storage', () => ({
 
 const mockRouterBack = jest.fn();
 const mockRouterPush = jest.fn();
+// The route the card is presented at (drives personDetailHref: overlay vs normal). Default to the
+// normal in-app person route; overlay-specific tests can reassign this before rendering.
+let mockPathname = '/person/p1';
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => ({ id: 'p1' }),
   useRouter: () => ({ back: mockRouterBack, push: mockRouterPush }),
+  usePathname: () => mockPathname,
 }));
 
 // Stub the repository entry points the screen and shared hooks call. `mock`-
@@ -1774,6 +1778,28 @@ describe('PersonDetail family section', () => {
     });
 
     expect(mockRouterPush.mock.calls).toEqual([['/person/p2']]);
+  });
+
+  it('should stay on the transparent overlay route when a linked member is tapped inside an overlay', () => {
+    // Desktop regression: presented as `/person-overlay/<id>`, tapping a linked family member must push
+    // the OVERLAY route (not the opaque `/person/<id>`), or the desktop shell lowers the drawer and
+    // "nothing happens". See personDetailHref + dunbar-desktop's fronting watcher.
+    mockPathname = '/person-overlay/p1';
+    mockRelationships = [
+      makeRelationship({ id: 'rel_link', name: 'Jamie', relationship: 'Parent', relatedPersonId: 'p2' }),
+    ];
+    mockPeople = [{ ...mockPerson, id: 'p2', name: 'Jamie Kin' }];
+
+    try {
+      const tree = render();
+      act(() => {
+        pressLabel(tree, "Open Jamie Kin's card")!.props.onPress();
+      });
+
+      expect(mockRouterPush.mock.calls).toEqual([['/person-overlay/p2']]);
+    } finally {
+      mockPathname = '/person/p1';
+    }
   });
 });
 
