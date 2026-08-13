@@ -179,11 +179,12 @@ unrelated features while `main` moves is how you end up reconciling a scary dive
 
 ## Release process
 
-**Version source of truth: `app.json` `expo.version`** (currently `1.3.1`). Both mobile and desktop
+**Version source of truth: `app.json` `expo.version`** (currently `1.4.17`). Both mobile and desktop
 ride one unified, monotonic version line — the desktop derives its version from this file. See
 [`docs/architecture.md`](docs/architecture.md) and
-[`../dunbar-desktop/docs/versioning.md`](../dunbar-desktop/docs/versioning.md). `runtimeVersion`
-uses the `appVersion` policy, so the OTA runtime tracks `expo.version`.
+[`../dunbar-desktop/docs/versioning.md`](../dunbar-desktop/docs/versioning.md). `runtimeVersion` is a
+PINNED LITERAL (currently `1.3.1`), deliberately decoupled from `expo.version` — it moves only when a
+native build ships.
 
 ### Version sync (app ↔ desktop)
 
@@ -191,14 +192,15 @@ uses the `appVersion` policy, so the OTA runtime tracks `expo.version`.
 `../dunbar-desktop/scripts/sync-version.mjs`). Two update paths read it differently and conflict
 *between* native builds:
 
-- **Mobile OTA (EAS Update) matches on RUNTIME version** = `expo.version` at the **last native build**.
-  Bumping `app.json` changes the runtime and **strands current-build devices** (they stop getting OTAs
-  until a new native build ships at the bumped version).
-- **Desktop `electron-updater` needs a STRICTLY INCREASING version** to auto-notify existing users.
-- **Policy:** don't bump `app.json` just to cut a desktop update mid-cycle — **batch bumps to MAJOR
-  native builds**, when a new mobile native build ALSO ships at the bumped version and everything
-  re-aligns. Between native builds: ship JS-only to mobile via OTA at the current runtime, and (if
-  needed) desktop via a fresh DMG at the **same** version — a temporary app/desktop mismatch is OK.
+- **Mobile OTA (EAS Update) matches on RUNTIME version**, which is the pinned `runtimeVersion` literal
+  — NOT `expo.version`. Because the two are decoupled, bumping `expo.version` does **not** change the
+  runtime and does **not** strand devices; installed builds keep receiving OTAs. Moving
+  `runtimeVersion` is what strands them, so change it only alongside a native build.
+- **Desktop `electron-updater` needs a STRICTLY INCREASING version** to auto-notify existing users,
+  and it reads the derived `expo.version` — so a desktop release requires bumping `expo.version`.
+- **Policy:** bump `expo.version` freely to cut a desktop release; that is the intended use of the
+  decoupling. Ship JS-only mobile changes via OTA at the current pinned runtime. Keep `runtimeVersion`
+  untouched until a native build ships, then move both together.
 
 Full policy + current snapshot:
 [`../dunbar-desktop/docs/versioning.md`](../dunbar-desktop/docs/versioning.md) ▸ "OTA runtime vs
