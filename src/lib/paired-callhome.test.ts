@@ -152,6 +152,9 @@ function makeDeps(overrides: Partial<Parameters<typeof runPairedCallHome>[0]> = 
     scheduleServerStop: jest.fn(),
     // Inject the responsiveness seams so the unit tests stay synchronous and can
     // assert the indicator is raised/cleared around the run without a real timer.
+    // Default the pill ON here so the existing chip-mechanism tests exercise the enabled (QR-pairing)
+    // path; the production background hook leaves `showSyncPill` false, verified by its own test below.
+    showSyncPill: true,
     onSyncStart: jest.fn(),
     onSyncEnd: jest.fn(),
     // Inject the honest-status notifier so tests assert it fires WITHOUT touching the shared toast store.
@@ -965,6 +968,30 @@ describe('runPairedCallHome', () => {
 
     expect(deps.onSyncStart).toHaveBeenCalledTimes(1);
     expect(deps.onSyncEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('should run SILENTLY (no "Syncing…" pill) by default — a routine background pass raises nothing', async () => {
+    // The production background hook leaves `showSyncPill` unset, so even a full reachable auto-apply
+    // pass must never raise the pill: the phone calls home on every foreground and a pill on each is
+    // pure noise. Only an explicit QR-pairing caller opts in (makeDeps defaults it true above).
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const merged = { ...emptySnapshot(), people: [person('p1'), person('p2')] };
+    const deps = makeDeps({
+      showSyncPill: false,
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged, conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(deps.onSyncStart).not.toHaveBeenCalled();
+    expect(deps.onSyncEnd).not.toHaveBeenCalled();
   });
 
   it('should still clear the indicator on a `noop` decision (nothing to apply, nothing to converge)', async () => {

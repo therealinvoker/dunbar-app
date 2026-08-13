@@ -441,7 +441,15 @@ export type CallHomeDeps = {
   now?: () => number;
   /** deferred teardown scheduler, injectable so tests don't leak real timers. */
   scheduleServerStop?: (stop: () => void, delayMs: number) => void;
-  /** Mark the non-blocking "Syncing…" indicator visible; defaults to the shared store. */
+  /**
+   * Whether this pass may raise the non-blocking "Syncing…" pill. Defaults to FALSE: a routine
+   * background / foreground-return reconcile runs SILENTLY — the phone calls home on every open, so a
+   * pill on each one is pure noise. Only an explicit QR-PAIRING entry point sets it true (the pill is
+   * that flow's affordance). Failures are unaffected — an unreachable Mac still surfaces its honest
+   * notice via {@link onUnreachable} regardless of this flag.
+   */
+  showSyncPill?: boolean;
+  /** Mark the non-blocking "Syncing…" indicator visible; defaults to the shared store. Only used when {@link showSyncPill}. */
   onSyncStart?: () => void;
   /** Hide the "Syncing…" indicator; defaults to the shared store. Always balanced with `onSyncStart`. */
   onSyncEnd?: () => void;
@@ -589,16 +597,19 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
   const startServer = deps.startServer ?? startFullDbServer;
   const requestConverge = deps.requestConverge ?? requestPeerConverge;
   const now = deps.now ?? Date.now;
+  const showSyncPill = deps.showSyncPill ?? false;
   const onSyncStart = deps.onSyncStart ?? beginSyncStatus;
   const onSyncEnd = deps.onSyncEnd ?? endSyncStatus;
   const onUnreachable = deps.onUnreachable ?? (() => notifyUnreachableDefault(now()));
   const yieldThread = deps.yield ?? yieldToEventLoop;
 
-  // Only clear the "Syncing…" chip in the `finally` if this pass actually raised it. An absent-desktop
-  // pass (short-circuited by the backoff, or by a null reachability probe) never shows the chip at all,
-  // so `onSyncStart`/`onSyncEnd` stay balanced and an idle open flashes nothing.
+  // Only clear the "Syncing…" chip in the `finally` if this pass actually raised it. It stays down for
+  // an absent-desktop pass (short-circuited by the backoff, or by a null reachability probe) AND for
+  // every routine background pass (`showSyncPill` is false unless a QR-pairing caller opts in), so
+  // `onSyncStart`/`onSyncEnd` stay balanced and a normal foreground-return sync flashes nothing.
   let chipShown = false;
   const beginChip = () => {
+    if (!showSyncPill) return;
     onSyncStart();
     chipShown = true;
   };
