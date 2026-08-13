@@ -1,11 +1,16 @@
 /// <reference types="jest" />
 import {
+  APPROACHING_THRESHOLD,
+  displayProgress,
   driftingCount,
   isCadenceSatisfied,
   isDrifting,
   isOverdue,
   isPersonOverdue,
   isSignalBlendCandidate,
+  NUDGE_THRESHOLD,
+  rhythmProgress,
+  rhythmProgressBase,
   selectDailyNudgeTargets,
   selectDrifting,
   selectNudges,
@@ -618,5 +623,127 @@ describe('selectDailyNudgeTargets', () => {
 
     expect(due).toEqual([]);
     expect(fallback).toBeNull();
+  });
+});
+
+// Regression: the deterministic id-hash nudge-stagger `phase` must affect only
+// ORDERING, never ELIGIBILITY. Before the fix, `selectNudges`/`isDrifting`/the
+// reconnect tier split all read the phase-INCLUDED `rhythmProgress`, so a
+// recently-added Friend (5 days into a 90-day cadence, base 0.056) whose id
+// hashed to a high phase (~0.8+) crossed the 0.85 nudge line and surfaced in
+// Today — while the card's own note (phase-free) still read "In rhythm". Every
+// eligibility gate now reads the phase-FREE `rhythmProgressBase`; phase survives
+// only in the sort comparators.
+describe('phase-free eligibility (recently-added placeholder regression)', () => {
+  // The exact "Tyler" case: a Friend added 5 days ago on the 90-day Quarterly
+  // cadence, never contacted, whose id-hash phase is large enough that the old
+  // phase-included progress (0.056 + 0.95 ≈ 1.0) would have read as overdue.
+  const freshFriendHighPhase = {
+    id: 'fresh-friend',
+    circle: 'friends' as const,
+    cadence: 'Quarterly' as const,
+    lastContactDays: 5,
+    intervalDays: 90,
+    phase: 0.95,
+    hasRealContact: false,
+  };
+
+  it('exposes the leak: phase-included progress crosses the nudge line, phase-free does not', () => {
+    // Sanity anchor for the two fixtures below — documents WHY the bug existed.
+    expect(rhythmProgress(freshFriendHighPhase)).toBeGreaterThanOrEqual(NUDGE_THRESHOLD);
+    expect(rhythmProgressBase(freshFriendHighPhase)).toBeLessThan(NUDGE_THRESHOLD);
+  });
+
+  it('(a) does NOT select a 5/90 Friend with a high phase as a daily nudge', () => {
+    expect(selectNudges([freshFriendHighPhase], 3)).toEqual([]);
+    expect(selectDailyNudgeTargets([freshFriendHighPhase]).due).toEqual([]);
+    expect(isDrifting(freshFriendHighPhase)).toBe(false);
+  });
+
+  it('(a) a recently-CONTACTED 5/90 Friend with a high phase stays cadence-satisfied (not tier-0 needs-attention)', () => {
+    // A never-contacted placeholder is tier-0 by design (awaits a first hello),
+    // so the TIER-split regression is shown with a REAL-contact person: the phase
+    // must not flip their "comfortably in rhythm" status into needs-attention.
+    const recentRealHighPhase = { ...freshFriendHighPhase, id: 'recent-real', hasRealContact: true, score: 0 };
+
+    expect(isCadenceSatisfied(recentRealHighPhase)).toBe(true);
+    // In the feed they sink to the back (tier 2), behind anyone needing attention.
+    const feed = selectReconnectFeed([recentRealHighPhase, overdueReal]);
+    expect(feed.map((p) => p.id)).toEqual(['overdue-real', 'recent-real']);
+  });
+
+  it('(b) STILL selects a genuinely-due Friend (added longer ago than the cadence)', () => {
+    // 120 days into a 90-day cadence → base 1.33 ≥ 0.85, due regardless of phase.
+    const overdueFriend = {
+      id: 'overdue-friend',
+      circle: 'friends' as const,
+      cadence: 'Quarterly' as const,
+      lastContactDays: 120,
+      intervalDays: 90,
+      phase: 0.02,
+      hasRealContact: false,
+    };
+
+    expect(selectNudges([overdueFriend], 3).map((p) => p.id)).toEqual(['overdue-friend']);
+    expect(isDrifting(overdueFriend)).toBe(true);
+    // And it leads the needs-attention tier in the feed.
+    expect(selectReconnectFeed([overdueFriend, freshFriendHighPhase]).map((p) => p.id)).toEqual([
+      'overdue-friend', // genuinely due (base ≥ 1) → front
+      'fresh-friend', // never contacted but base 0.056 → orders behind, still tier 0
+    ]);
+  });
+
+  it('(b) a low-phase due Friend and a high-phase in-rhythm Friend do not swap eligibility', () => {
+    const dueLowPhase = {
+      id: 'due-low-phase',
+      circle: 'friends' as const,
+      cadence: 'Quarterly' as const,
+      lastContactDays: 100,
+      intervalDays: 90,
+      phase: 0.01,
+      hasRealContact: false,
+    };
+
+    // Only the genuinely-due person is a nudge; the fresh high-phase one is not.
+    expect(selectNudges([dueLowPhase, freshFriendHighPhase], 3).map((p) => p.id)).toEqual([
+      'due-low-phase',
+    ]);
+  });
+
+  it('(c) phase STILL breaks ordering ties among same-day due placeholders', () => {
+    // Two placeholders imported the same day (identical elapsed data → identical
+    // base 100/90 ≈ 1.11, both genuinely due), fanned out by phase: the larger
+    // phase sorts first via the phase-aware ordering comparator.
+    const sameDayLowPhase = {
+      id: 'same-day-low',
+      circle: 'friends' as const,
+      cadence: 'Quarterly' as const,
+      lastContactDays: 100,
+      intervalDays: 90,
+      phase: 0.1,
+      hasRealContact: false,
+    };
+    const sameDayHighPhase = { ...sameDayLowPhase, id: 'same-day-high', phase: 0.9 };
+
+    // Both are genuinely due on the phase-free basis…
+    expect(rhythmProgressBase(sameDayLowPhase)).toBeGreaterThanOrEqual(NUDGE_THRESHOLD);
+    expect(rhythmProgressBase(sameDayHighPhase)).toBeGreaterThanOrEqual(NUDGE_THRESHOLD);
+    // …and the higher-phase one leads within the (same) needs-attention tier.
+    expect(selectReconnectFeed([sameDayLowPhase, sameDayHighPhase]).map((p) => p.id)).toEqual([
+      'same-day-high',
+      'same-day-low',
+    ]);
+    // The same stagger drives which one wins a single nudge slot (Δprogress ≥ ε).
+    expect(selectNudges([sameDayLowPhase, sameDayHighPhase], 1).map((p) => p.id)).toEqual([
+      'same-day-high',
+    ]);
+  });
+
+  it('renders the RhythmBar progress phase-free so it agrees with the "In rhythm" note', () => {
+    // `displayProgress` backs `person.rhythmProgress` (the bar). It must ignore
+    // phase so a person the card labels "In rhythm" never shows a near-full bar.
+    const bar = displayProgress(freshFriendHighPhase);
+    expect(bar).toBeCloseTo(5 / 90, 5);
+    expect(bar).toBeLessThan(APPROACHING_THRESHOLD);
   });
 });

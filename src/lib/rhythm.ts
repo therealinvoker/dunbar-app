@@ -68,19 +68,48 @@ export function daysSince(timestampMs: number, now: number = Date.now()): number
 }
 
 /**
+ * Cadence-normalized progress toward the next reach-out WITHOUT the deterministic
+ * nudge-stagger `phase`: raw `lastContactDays / interval`, clamped at 0, with
+ * "Never" (interval <= 0) pinned to 0. This is the phase-FREE basis for every
+ * ELIGIBILITY / tier decision — "is this person due? overdue? cadence-satisfied?"
+ * — mirroring the phase-free intent of `isOverdue`/`daysOverdue`.
+ *
+ * `phase` exists ONLY to fan out a same-day import batch's nudge ORDERING; it
+ * must never decide WHETHER someone is due. Letting it leak into a due/overdue
+ * threshold is what pushed a recently-added placeholder (e.g. 5 days into a
+ * 90-day cadence, base 0.06) over the 0.85 nudge line purely by its id hash,
+ * surfacing an "In rhythm" contact as a Today nudge. `rhythmProgress`
+ * (phase-included) stays reserved for the SORT comparators, where the stagger
+ * still rotates near-ties among genuinely-due people.
+ */
+export function rhythmProgressBase(input: RhythmInput): number {
+  const interval = rhythmIntervalDays(input);
+  if (interval <= 0) return 0; // Never ⇒ never due
+  return Math.max(0, input.lastContactDays / interval);
+}
+
+/**
  * Raw progress toward the next reach-out. 0 = just connected, 1 = exactly due,
- * >1 = overdue. Not clamped, so it can be used for sorting urgency.
+ * >1 = overdue. Not clamped, so it can be used for sorting urgency. Adds the
+ * deterministic `phase` stagger on top of the phase-free {@link rhythmProgressBase}
+ * — use this ONLY for ordering/tiebreaks, never for eligibility (see
+ * `rhythmProgressBase`).
  */
 export function rhythmProgress(input: RhythmInput): number {
   const interval = rhythmIntervalDays(input);
   if (interval <= 0) return 0; // Never ⇒ never due
   const phase = input.phase && input.phase > 0 ? input.phase : 0;
-  return Math.max(0, input.lastContactDays / interval + phase);
+  return rhythmProgressBase(input) + phase;
 }
 
-/** Progress clamped to 0..1 for bar rendering. */
+/**
+ * Progress clamped to 0..1 for bar rendering. Phase-FREE (built on
+ * `rhythmProgressBase`) so the bar agrees with the phase-free status note
+ * (`deriveNote`/`rhythmStatus`): a person shown "In rhythm" never renders a
+ * near-full bar just because their id-hash stagger happened to be large.
+ */
 export function displayProgress(input: RhythmInput): number {
-  return Math.min(1, rhythmProgress(input));
+  return Math.min(1, rhythmProgressBase(input));
 }
 
 /**
@@ -135,7 +164,11 @@ export function daysOverdue(input: RhythmInput): number {
 export type RhythmStatus = 'in-rhythm' | 'approaching' | 'due' | 'overdue';
 
 export function rhythmStatus(input: RhythmInput): RhythmStatus {
-  const p = rhythmProgress(input);
+  // Status is an ELIGIBILITY decision (drives the card note + tone), so read the
+  // phase-free base — never the id-hash stagger. This keeps "In rhythm / Coming
+  // due / It's been a while" honest to the elapsed cadence, matching every other
+  // eligibility gate below.
+  const p = rhythmProgressBase(input);
   if (p >= 1) return 'overdue';
   if (p >= NUDGE_THRESHOLD) return 'due';
   if (p >= APPROACHING_THRESHOLD) return 'approaching';
@@ -177,7 +210,11 @@ const NEAR_TIE_EPSILON = 0.1;
  */
 export function isCadenceSatisfied(input: ContactAware): boolean {
   if (!input.hasRealContact) return false;
-  return rhythmProgress(input) < APPROACHING_THRESHOLD;
+  // Phase-free: the needs-attention vs cadence-satisfied tier split is an
+  // eligibility decision, so the id-hash stagger must not flip a recently-added
+  // person's tier. `rhythmProgress` (phase-included) stays only in the
+  // within-tier ORDER comparator (see `selectReconnectFeed`).
+  return rhythmProgressBase(input) < APPROACHING_THRESHOLD;
 }
 
 /**
@@ -304,7 +341,14 @@ export function selectNudges<T extends Sortable>(
     options?.dayKey ?? (options?.now ?? new Date()).toDateString();
   const order = options?.circleOrder ?? BUILTIN_CIRCLE_ORDER;
   const rank = circleRank(order);
-  const due = people.filter((p) => rhythmProgress(p) >= NUDGE_THRESHOLD);
+  // Eligibility is phase-FREE: a person is "due" only once the elapsed cadence
+  // itself crosses the threshold, so the deterministic id-hash `phase` (a nudge-
+  // ordering stagger) can no longer push a recently-added placeholder — e.g. 5
+  // days into a 90-day Friends cadence (base 0.06) — over the 0.85 line and into
+  // Today. The phase-aware `rhythmProgress` is used only in the ordering
+  // comparators below, so same-day due placeholders still fan out in a stable
+  // staggered order.
+  const due = people.filter((p) => rhythmProgressBase(p) >= NUDGE_THRESHOLD);
   const picked: T[] = [];
   const pickedIds = new Set<string>();
 
@@ -364,7 +408,8 @@ export function selectAlsoThisWeek<T extends Sortable>(
   const exclude = new Set(excludeIds);
   return people
     .filter((p) => {
-      const prog = rhythmProgress(p);
+      // Phase-free band membership (eligibility); phase stays only in the sort.
+      const prog = rhythmProgressBase(p);
       return prog >= APPROACHING_THRESHOLD && prog < NUDGE_THRESHOLD && !exclude.has(p.id);
     })
     .sort((a, b) => rhythmProgress(b) - rhythmProgress(a))
@@ -536,7 +581,11 @@ export function selectFeedEligibleIds<T extends FeedEligible>(
  * daily notification name-drop (`listDrifting`) — until their cadence elapses.
  */
 export function isDrifting(input: RhythmInput): boolean {
-  return rhythmProgress(input) >= NUDGE_THRESHOLD;
+  // Phase-free "due or overdue" (eligibility), so the drifting list, its count,
+  // and the daily notification name-drop can't include a recently-added
+  // placeholder floated over the line by its id-hash stagger. Matches the
+  // nudge `due` gate and `isOverdue`; phase stays only in the ORDER comparators.
+  return rhythmProgressBase(input) >= NUDGE_THRESHOLD;
 }
 
 /**
