@@ -49,6 +49,11 @@ import { captureEvent } from '@/lib/analytics';
 import { getDisplayVersion } from '@/lib/app-version';
 import { CIRCLES_TOUR_FLAG_KEY, type SettingsTourStep } from '@/lib/circles-tour';
 import {
+  DIAGNOSTICS_OPT_OUT_SETTING,
+  isDiagnosticsOn,
+  setDiagnosticsConsent,
+} from '@/lib/diagnostics/consent';
+import {
   EMAIL_CLIENT_SETTING_KEY,
   emailClientById,
   type EmailClientId,
@@ -398,6 +403,44 @@ function SettingsGroup({ rows }: { rows: Row[] }) {
           <Body style={styles.chevron}>›</Body>
         </Pressable>
       ))}
+    </Card>
+  );
+}
+
+/**
+ * The Diagnostics opt-out, ON by default.
+ *
+ * The toggle reads and writes the SAME synced `settings` row the runtime gate
+ * consults (`lib/diagnostics/consent.ts`), so it is not a display of the state —
+ * it IS the state. `setDiagnosticsConsent` closes the in-memory gate before its
+ * write resolves, which is what makes switching this off stop transmission
+ * immediately rather than on the next launch. Because the row syncs, turning it
+ * off here also turns it off on the paired Mac.
+ *
+ * The copy is deliberately specific about both halves — what is sent AND what
+ * never is — because a vague "help improve Dunbar" next to this product's
+ * on-device promise would read as a contradiction.
+ */
+function DiagnosticsCard() {
+  const styles = useThemedStyles(makeStyles);
+  const isDark = useIsDark();
+  const on = isDiagnosticsOn(useSetting(DIAGNOSTICS_OPT_OUT_SETTING));
+  return (
+    <Card padded={false} style={[styles.group, !isDark && styles.cardLight]}>
+      <View style={styles.row}>
+        <View style={styles.rowText}>
+          <Title style={styles.rowTitle}>Diagnostics</Title>
+          <Muted style={styles.rowSub}>
+            Sends anonymous crash reports so problems get found and fixed — the kind of error and
+            where it happened in Dunbar&apos;s code. Never your messages, contacts, notes or names.
+          </Muted>
+        </View>
+        <Toggle
+          value={on}
+          onValueChange={(next) => void setDiagnosticsConsent(next)}
+          accessibilityLabel="Diagnostics"
+        />
+      </View>
     </Card>
   );
 }
@@ -879,6 +922,7 @@ export default function Settings() {
               { title: 'Export my data', value: 'Share', onPress: exportData },
             ]}
           />
+          <DiagnosticsCard />
         </TourAnchor>
 
         <TourAnchor id="support" active={tourRunning && activeAnchor === 'support'} onMeasure={measureAnchor}>

@@ -27,7 +27,7 @@ import { SuccessToast } from '@/components/SuccessToast';
 import { SyncStatusIndicatorHost } from '@/components/SyncStatusIndicatorHost';
 import { SyncUnreachableNotice } from '@/components/SyncUnreachableNotice';
 import { UndoToast } from '@/components/UndoToast';
-import { ageOutNewPeople, ensureCirclesSorted } from '@/data/repository';
+import { ageOutNewPeople, ensureCirclesSorted, listPeople } from '@/data/repository';
 import { initDatabaseSync } from '@/data/init';
 import { runCoalescedAsync, whenChangeEventsSettle } from '@/data/store';
 import { useIncomingContact } from '@/hooks/use-incoming-contact';
@@ -41,6 +41,7 @@ import { runBirthdayBackfill } from '@/lib/birthday-backfill';
 import { primeBirthdayNotifications } from '@/lib/birthday-notifications';
 import { triggerGoogleCalendarSync } from '@/lib/calendar-google-sync';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
+import { initDiagnostics, primeRedactionVocabulary } from '@/lib/diagnostics';
 import { syncNewContacts } from '@/lib/contact-snapshot';
 import {
   drainPendingImessageCircleOps,
@@ -136,6 +137,26 @@ export default function RootLayout() {
 
   useEffect(() => {
     if (ready) SplashScreen.hideAsync();
+  }, [ready]);
+
+  // Crash/error diagnostics. Installed on launch, once, and ONLY after the
+  // database is open — the consent gate (Settings ▸ Privacy ▸ Diagnostics, on by
+  // default) is a `settings` row, and an opted-out user must install no handlers
+  // at all. Fully inert until a `SENTRY_DSN` is configured, so this is a no-op on
+  // every build shipped before that happens (see lib/diagnostics/config.ts).
+  //
+  // The vocabulary prime is separate and deliberately second: it hands the
+  // scrubber the person names in THIS database so it can delete them from
+  // outgoing strings by exact match rather than by heuristic. Those names are
+  // only ever used to recognize themselves — see lib/diagnostics/scrub.ts.
+  useEffect(() => {
+    if (!ready) return;
+    void initDiagnostics().then((active) => {
+      if (!active) return;
+      void primeRedactionVocabulary(async () =>
+        (await listPeople()).map((p) => p.name).filter((n): n is string => typeof n === 'string'),
+      );
+    });
   }, [ready]);
 
   // Resume an interrupted calendar import on launch (e.g. the app was closed

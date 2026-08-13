@@ -7,6 +7,7 @@
     "@expo-google-fonts/newsreader": "^0.4.1",
     "@expo/ui": "~56.0.18",
     "@react-native-async-storage/async-storage": "2.2.0",
+    "@sentry/react-native": "~7.11.0",
     "drizzle-orm": "^0.45.2",
     "expo": "~56.0.12",
     "expo-auth-session": "~56.0.14",

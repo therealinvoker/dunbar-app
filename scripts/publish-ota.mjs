@@ -488,6 +488,15 @@ async function main() {
           what: `expo export --platform ${platform}`,
         });
         verifyBundle(outputDir, platform, wipSymbols);
+        // SOURCE MAPS (not automated — see docs/diagnostics.md ▸ "Source maps").
+        // This export writes `.map` files next to the bundles, so THIS is the only
+        // point in the flow where source maps for HEAD exist on disk — i.e. the
+        // hook point for a Sentry upload. It is not as simple as adding a command
+        // here: these are not the published artifacts (we re-bundle through
+        // `eas update` for the secret injection described below), so their `dist`
+        // does not match the published update's `updateId`, which is what
+        // symbolication matches on. Until that is resolved, a released crash
+        // report arrives minified. The doc spells out the two options.
         // Removed so `eas update` re-bundles with the production environment
         // applied; see the note below on why we do not reuse these artifacts.
         rmSync(outputDir, { recursive: true, force: true });

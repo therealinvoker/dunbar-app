@@ -269,5 +269,8 @@ flags platform-specific items.
   desktop embedding, versioning.
 - [`docs/imessage-extension-tech-spec.md`](docs/imessage-extension-tech-spec.md) — iMessage target
   (v1 shipped + the retained friend-update design).
+- [`docs/diagnostics.md`](docs/diagnostics.md) — opt-out-able crash/error reporting
+  (`@sentry/react-native`): the four gates, the scrubbing rules, what must be configured to arm it
+  (native build BEFORE the DSN), and the OTA source-map upload that is documented but not automated.
 - [`docs/implementation_plan_dark_mode.md`](docs/implementation_plan_dark_mode.md) — historical dark
   mode plan (shipped).
