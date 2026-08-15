@@ -58,15 +58,27 @@ import { applyMergedSnapshot } from './sync-devices';
 const initSqlJs = require('sql.js/dist/sql-asm.js') as (config?: unknown) => Promise<SqlJsStatic>;
 
 jest.mock('@/data/native-sqlite', () => {
-  const holder: { fire: ((event: { tableName: string }) => void) | null } = { fire: null };
+  // Production's `addDatabaseChangeListener` (expo-sqlite) FANS OUT to every registered listener, and
+  // the store is no longer the only consumer — `data/repository.ts` registers its own people-fold change
+  // listener at module load. Modelling only the LAST registration (a single `fire` slot) let that second
+  // listener DISPLACE the store's user-data-version listener the moment `repository` was imported, so the
+  // harness's row events never reached the store and `getUserDataVersion()` sat at 0. Keep the SET of
+  // listeners and fan out to all of them (through a stable `fire` the suite still calls) so every consumer
+  // is notified exactly as on device.
+  const listeners: Set<(event: { tableName: string }) => void> = new Set();
+  const holder: { fire: (event: { tableName: string }) => void } = {
+    fire: (event) => {
+      for (const listener of listeners) listener(event);
+    },
+  };
   return {
     __holder: holder,
     openDatabaseSync: () => ({}),
     addDatabaseChangeListener: (listener: (event: { tableName: string }) => void) => {
-      holder.fire = listener;
+      listeners.add(listener);
       return {
         remove: () => {
-          holder.fire = null;
+          listeners.delete(listener);
         },
       };
     },
