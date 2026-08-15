@@ -9,6 +9,7 @@ import {
   getPerson,
   linkRelationship,
   linkedRelationshipExists,
+  markInfoFieldsUpdated,
   setBirthday,
   setContactDetail,
   setLinkedinUrl,
@@ -65,6 +66,10 @@ const repo: WriteRepo = {
   // The repository returns the tags it newly added (skipped duplicates omitted); the bridge only
   // needs the count so it can report an applied/skipped outcome.
   addTags: async (id, tags, source) => (await addTags(id, tags, source)).length,
+  // Surfacing + "Updated" pill stamps for a change that isn't a people-row field — currently a
+  // discovered family relationship. The bridge decides WHEN (only after a row was really written); the
+  // repository owns the placement policy, exactly as it does for an applied info answer.
+  markInfoFieldsUpdated,
 };
 
 type CreateBridge = (input: CreateFriendInput) => Promise<CreateFriendResult | WriteError>;

@@ -2217,6 +2217,48 @@ export function infoAnswerPlacementPatch(
   return infoAnswerUpdatedPatch(now);
 }
 
+/**
+ * Record that something OTHER than the user just changed this person's information — surfacing them in
+ * "New and Updated" and lighting the Circles "Updated" pill — WITHOUT writing a field itself.
+ *
+ * Exists because not every informational change lives in the `people` row. A discovered family
+ * relationship is a row in `relationships`, so the paths that write one have no people-row patch to
+ * hang these stamps on; this is that patch, on its own. Same pair of stamps
+ * ({@link infoAnswerPlacementPatch} + {@link infoFieldsChangedPatch}) and therefore the same placement
+ * rules as an applied info answer: an intake contact resurfaces, an already-sorted contact keeps their
+ * ring.
+ *
+ * The CALLER owns truthfulness. This says "their information changed" unconditionally, so it must only
+ * be called once a write has actually happened — never speculatively, and never for a no-op. It is also
+ * only for AUTOMATED discovery: a manual in-app add must not call it, because the user does not need a
+ * badge announcing a change they just made themselves.
+ *
+ * No-ops on a null DB or an unknown person, so a stale id can never create a phantom row.
+ */
+export async function markInfoFieldsUpdated(id: string, now: number = Date.now()): Promise<boolean> {
+  const database = db;
+  if (!database) return false;
+  const trimmed = typeof id === 'string' ? id.trim() : '';
+  if (!trimmed) return false;
+
+  const person = database
+    .select({ circle: schema.people.circle })
+    .from(schema.people)
+    .where(eq(schema.people.id, trimmed))
+    .get();
+  if (!person) return false;
+
+  runBatched(() => {
+    database
+      .update(schema.people)
+      .set({ ...infoAnswerPlacementPatch(person.circle, now), ...infoFieldsChangedPatch(now) })
+      .where(eq(schema.people.id, trimmed))
+      .run();
+    bumpVersion();
+  });
+  return true;
+}
+
 /** Decode a stored info-request row into the app-facing {@link InfoRequest}. */
 function rowToInfoRequest(row: schema.InfoRequestRow): InfoRequest {
   let fields: InfoField[] = [];

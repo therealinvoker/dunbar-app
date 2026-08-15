@@ -28,11 +28,13 @@ import {
   linkedRelationshipExists,
   linkedRelationshipId,
   linkRelationship,
+  markInfoFieldsUpdated,
   normalizeRelationshipName,
   relationshipId,
   setRelationshipBirthday,
   updateRelationshipType,
 } from './repository';
+import { isRecentlyUpdated, isRecentlyUpdatedForBadge } from '@/lib/new-and-updated';
 
 // Live bindings so the mocked module hands out whichever database the current test built.
 let mockClient: SqlJsClient | null = null;
@@ -397,5 +399,109 @@ describe('setRelationshipBirthday', () => {
     const [row] = await rowsFor('p1');
 
     expect(row).toMatchObject({ birthdayMonth: 9, birthdayDay: 1, birthdayYear: null });
+  });
+});
+
+/**
+ * The "Updated" pill signal around relationships.
+ *
+ * The pill means "something other than you changed this person's information", and a discovered family
+ * member qualifies. But `addRelationship` is shared: the SAME function backs the Assistant's discovered
+ * relationships and the user typing one in on a friend's card. So the stamp cannot live inside it — it
+ * lives at the desktop bridge, the only caller that is automated by construction (see
+ * `desktop-write-bridge.ts`). These tests hold both halves of that split in place from the repository
+ * side: the primitive stays silent, and the explicit marker does the announcing.
+ */
+describe('markInfoFieldsUpdated (the discovered-relationship stamp)', () => {
+  const stampsFor = (id: string) =>
+    mockDrizzle!
+      .select({
+        infoFieldsUpdatedAt: schema.people.infoFieldsUpdatedAt,
+        infoUpdatedAt: schema.people.infoUpdatedAt,
+        circle: schema.people.circle,
+        enteredNewAt: schema.people.enteredNewAt,
+      })
+      .from(schema.people)
+      .where(eq(schema.people.id, id))
+      .get();
+
+  it('should leave a MANUAL relationship add completely unstamped', async () => {
+    // What `person/[id].tsx` and `profile.tsx` do: the user adds a family member themselves. They do
+    // not need a badge telling them about a change they just made.
+    const added = await addRelationship('p1', { name: 'Jamie', relationship: 'wife' });
+
+    const stamps = stampsFor('p1');
+    expect(added).not.toBeNull(); // the row really was written
+    expect(stamps?.infoFieldsUpdatedAt).toBeNull(); // …and it is not announced
+    expect(stamps?.infoUpdatedAt).toBeNull();
+    expect(isRecentlyUpdatedForBadge(stamps?.infoFieldsUpdatedAt, Date.now())).toBe(false);
+  });
+
+  it('should leave a manual LINK unstamped too', async () => {
+    seedPerson('p2', 'Jamie');
+
+    await linkRelationship('p1', 'p2', 'Parent');
+
+    expect(stampsFor('p1')?.infoFieldsUpdatedAt).toBeNull();
+    expect(stampsFor('p2')?.infoFieldsUpdatedAt).toBeNull();
+  });
+
+  it('should light the pill AND surface the friend when called for a discovered write', async () => {
+    await addRelationship('p1', { name: 'Jamie', relationship: 'wife' });
+    const floor = Date.now();
+
+    const marked = await markInfoFieldsUpdated('p1');
+
+    const stamps = stampsFor('p1');
+    expect(marked).toBe(true);
+    expect(stamps?.infoFieldsUpdatedAt).toBeGreaterThanOrEqual(floor);
+    expect(isRecentlyUpdatedForBadge(stamps?.infoFieldsUpdatedAt, Date.now())).toBe(true);
+    // The user asked for BOTH: the pill and a New-and-Updated appearance.
+    expect(stamps?.infoUpdatedAt).toBeGreaterThanOrEqual(floor);
+    expect(isRecentlyUpdated(stamps?.infoUpdatedAt, Date.now())).toBe(true);
+  });
+
+  it('should keep an already-sorted contact in their home circle', async () => {
+    await markInfoFieldsUpdated('p1');
+
+    // Surfacing must never cost someone their placement.
+    expect(stampsFor('p1')?.circle).toBe('friends');
+  });
+
+  it('should resurface an intake contact so the 7-day age-out keeps working', async () => {
+    mockDrizzle!
+      .update(schema.people)
+      .set({ circle: 'new' as never, enteredNewAt: null })
+      .where(eq(schema.people.id, 'p1'))
+      .run();
+    const floor = Date.now();
+
+    await markInfoFieldsUpdated('p1');
+
+    const stamps = stampsFor('p1');
+    expect(stamps?.circle).toBe('new');
+    expect(stamps?.enteredNewAt).toBeGreaterThanOrEqual(floor);
+  });
+
+  it('should no-op on an unknown person rather than inventing a row', async () => {
+    const marked = await markInfoFieldsUpdated('ghost');
+
+    expect(marked).toBe(false);
+    expect(mockDrizzle!.select().from(schema.people).all()).toHaveLength(1);
+  });
+
+  it('should no-op on a blank id', async () => {
+    expect(await markInfoFieldsUpdated('   ')).toBe(false);
+    expect(stampsFor('p1')?.infoFieldsUpdatedAt).toBeNull();
+  });
+
+  it('should re-stamp on a later discovery, so a NEW find lights the pill again', async () => {
+    await markInfoFieldsUpdated('p1', 1_000);
+    const first = stampsFor('p1')?.infoFieldsUpdatedAt;
+
+    await markInfoFieldsUpdated('p1', 2_000);
+
+    expect(first).toBe(1_000);
+    expect(stampsFor('p1')?.infoFieldsUpdatedAt).toBe(2_000);
   });
 });

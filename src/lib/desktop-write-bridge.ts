@@ -137,6 +137,16 @@ export type WriteRepo = {
    * owns the normalization + dedupe, so the bridge never re-implements it.
    */
   addTags: (id: string, tags: string[], source?: string | null) => Promise<number>;
+  /**
+   * Record that this person's information was changed by something other than the user — surfacing them
+   * in "New and Updated" and lighting the Circles "Updated" pill.
+   *
+   * Needed because a relationship is a row in its own table, not a column on the person, so
+   * {@link addRelationships} has no field write to carry the stamps. Everything reaching this bridge is
+   * by definition automated (the desktop Assistant calling in), which is exactly the case the pill is
+   * for; a manual in-app add goes straight to the repository and never comes through here.
+   */
+  markInfoFieldsUpdated: (id: string) => Promise<boolean>;
 };
 
 /** Fields the bridge can write, in a stable order used for summaries. */
@@ -490,6 +500,19 @@ export async function addRelationships(
         ? { name, relationship, status: 'applied' }
         : { name, relationship, status: 'skipped', reason: 'already present' },
     );
+  }
+
+  // Learning who someone's partner or children are IS learning their information, so a discovered
+  // relationship surfaces them in "New and Updated" and lights the "Updated" pill — the same treatment
+  // an answered address gets. Gated on at least one row having ACTUALLY been written: a batch that was
+  // entirely already-present, invalid, or refused changed nothing, and the pill must never claim
+  // otherwise (the truthfulness rule the acknowledgement follows).
+  //
+  // No burst guard, deliberately. Unlike an outbound message this is cosmetic — a ~1h pill and a
+  // New-and-Updated appearance — so a discovery pass lighting up several friends at once is the feature
+  // working, not a stampede.
+  if (relationships.some((r) => r.status === 'applied')) {
+    await repo.markInfoFieldsUpdated(id);
   }
 
   return { ok: true, id, relationships };

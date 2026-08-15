@@ -78,6 +78,10 @@ function makeRepo(
       }
       return added;
     },
+    markInfoFieldsUpdated: async (id) => {
+      calls.push({ fn: 'markInfoFieldsUpdated', args: [id] });
+      return true;
+    },
   };
   return { repo, calls };
 }
@@ -603,6 +607,133 @@ describe('addRelationships', () => {
       ]);
       expect(calls.filter((c) => c.fn === 'linkRelationship')).toHaveLength(1);
       expect(calls.filter((c) => c.fn === 'addRelationship')).toHaveLength(1);
+    });
+  });
+
+  /**
+   * Learning who someone's partner or children are is learning their information, so a DISCOVERED
+   * relationship earns the "Updated" pill and a New-and-Updated appearance. Everything arriving here is
+   * the desktop Assistant calling in; a manual in-app add goes straight to the repository and never
+   * passes through this bridge, which is what keeps it unbadged.
+   *
+   * The one rule is truthfulness: the stamp follows a real write, never an intention to write.
+   */
+  describe('the "Updated" pill for discovered relationships', () => {
+    const stamps = (calls: Call[]): Call[] => calls.filter((c) => c.fn === 'markInfoFieldsUpdated');
+
+    it('should stamp when a free-text relationship was actually written', async () => {
+      const { repo, calls } = makeRepo({});
+
+      await addRelationships({ id: 'p1', relationships: [{ name: 'Jamie', relationship: 'wife' }] }, repo);
+
+      expect(stamps(calls)).toHaveLength(1);
+      expect(stamps(calls)[0].args).toEqual(['p1']);
+    });
+
+    it('should stamp when a LINKED relationship was written', async () => {
+      const { repo, calls } = makeRepo({});
+
+      await addRelationships(
+        { id: 'p1', relationships: [{ name: 'Jamie', relationship: 'wife', relatedPersonId: 'p2' }] },
+        repo,
+      );
+
+      expect(stamps(calls)).toHaveLength(1);
+    });
+
+    it('should NOT stamp when every relationship was already present', async () => {
+      // The Assistant re-running a discovery pass finds the same family again. Nothing changed, so
+      // nothing should be announced — otherwise the pill re-lights on every pass forever.
+      const { repo } = makeRepo({});
+      await addRelationships({ id: 'p1', relationships: [{ name: 'Sam', relationship: 'son' }] }, repo);
+
+      const { repo: repo2, calls } = makeRepo({});
+      await addRelationships({ id: 'p1', relationships: [{ name: 'Sam', relationship: 'son' }] }, repo2);
+      calls.length = 0; // ignore the seeding pass on this repo
+      await addRelationships({ id: 'p1', relationships: [{ name: 'Sam', relationship: 'son' }] }, repo2);
+
+      expect(stamps(calls)).toHaveLength(0);
+    });
+
+    it('should NOT stamp when every item was invalid', async () => {
+      const { repo, calls } = makeRepo({});
+
+      await addRelationships({ id: 'p1', relationships: [{ name: '  ', relationship: '  ' }] }, repo);
+
+      expect(stamps(calls)).toHaveLength(0);
+    });
+
+    it('should NOT stamp when a link was refused', async () => {
+      // A self-link is refused by the repository, so nothing was written.
+      const { repo, calls } = makeRepo({});
+
+      await addRelationships(
+        { id: 'p1', relationships: [{ name: 'Themself', relationship: 'wife', relatedPersonId: 'p1' }] },
+        repo,
+      );
+
+      expect(stamps(calls)).toHaveLength(0);
+    });
+
+    it('should NOT stamp for an empty payload, or an unknown person', async () => {
+      const { repo, calls } = makeRepo({});
+      await addRelationships({ id: 'p1', relationships: [] }, repo);
+
+      const { repo: missingRepo, calls: missingCalls } = makeRepo();
+      await addRelationships({ id: 'ghost', relationships: [{ name: 'A', relationship: 'son' }] }, missingRepo);
+
+      expect(stamps(calls)).toHaveLength(0);
+      expect(stamps(missingCalls)).toHaveLength(0);
+    });
+
+    it('should stamp ONCE for a batch, not once per relationship', async () => {
+      // A discovery pass finding a whole family is one change to that person's information.
+      const { repo, calls } = makeRepo({});
+
+      await addRelationships(
+        {
+          id: 'p1',
+          relationships: [
+            { name: 'Jamie', relationship: 'wife' },
+            { name: 'Rufus', relationship: 'son' },
+            { name: 'Ellie', relationship: 'daughter' },
+          ],
+        },
+        repo,
+      );
+
+      expect(stamps(calls)).toHaveLength(1);
+    });
+
+    it('should stamp when SOME items applied and others were skipped', async () => {
+      // Partial progress is still progress — one new family member is a real change.
+      const { repo, calls } = makeRepo({});
+      await addRelationships({ id: 'p1', relationships: [{ name: 'Sam', relationship: 'son' }] }, repo);
+      calls.length = 0;
+
+      await addRelationships(
+        {
+          id: 'p1',
+          relationships: [
+            { name: 'Sam', relationship: 'son' }, // already present
+            { name: 'Ada', relationship: 'daughter' }, // new
+          ],
+        },
+        repo,
+      );
+
+      expect(stamps(calls)).toHaveLength(1);
+    });
+
+    it('should stamp AFTER the relationship rows are written, never before', async () => {
+      // Ordering is the mechanical half of truthfulness: if the stamp landed first, a write that then
+      // threw would leave a pill claiming a change that never happened.
+      const { repo, calls } = makeRepo({});
+
+      await addRelationships({ id: 'p1', relationships: [{ name: 'Jamie', relationship: 'wife' }] }, repo);
+
+      const names = calls.map((c) => c.fn);
+      expect(names.indexOf('markInfoFieldsUpdated')).toBeGreaterThan(names.indexOf('addRelationship'));
     });
   });
 });
