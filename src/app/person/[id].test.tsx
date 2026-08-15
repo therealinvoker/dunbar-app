@@ -987,7 +987,8 @@ describe('PersonDetail touchpoints', () => {
     const tree = render();
 
     const showsSkipped = hasText(tree, 'Skipped');
-    const showsWhen = hasText(tree, '3d ago');
+    // The relative day now reads as a group HEADER ("3 days ago") rather than a per-row "3d ago".
+    const showsWhen = hasText(tree, '3 days ago');
     const showsEmptyState = hasText(tree, 'No touchpoints yet');
 
     expect(showsSkipped).toBe(true);
@@ -1025,7 +1026,8 @@ describe('PersonDetail touchpoints', () => {
 
     expect(hasText(tree, 'Messaged')).toBe(true);
     expect(hasText(tree, 'LinkedIn')).toBe(true);
-    expect(hasText(tree, '13y ago')).toBe(true);
+    // The compact "13y ago" is expanded into the day header ("13 years ago").
+    expect(hasText(tree, '13 years ago')).toBe(true);
     expect(hasText(tree, 'No touchpoints yet')).toBe(false);
   });
 
@@ -1064,7 +1066,9 @@ describe('PersonDetail touchpoints', () => {
     const tree = render();
 
     expect(hasText(tree, 'LinkedIn')).toBe(false);
-    expect(hasText(tree, 'Show 1 more touchpoint')).toBe(true);
+    // Six distinct days (five recent Texted days + the 2013 LinkedIn day) exceed the 5-day preview,
+    // so the oldest day sits behind the toggle, now counted in DAYS.
+    expect(hasText(tree, 'Show 1 more day')).toBe(true);
   });
 
   it('should render a persisted imported last-contact date as a dated "Imported" entry', () => {
@@ -1075,7 +1079,8 @@ describe('PersonDetail touchpoints', () => {
     const tree = render();
 
     const showsImported = hasText(tree, 'Imported');
-    const showsWhen = hasText(tree, '3mo ago');
+    // "3mo ago" is expanded into the day header ("3 months ago").
+    const showsWhen = hasText(tree, '3 months ago');
     const showsEmptyState = hasText(tree, 'No touchpoints yet');
 
     expect(showsImported).toBe(true);
@@ -1102,6 +1107,132 @@ describe('PersonDetail touchpoints', () => {
     const tree = render();
 
     expect(hasText(tree, 'No touchpoints yet')).toBe(true);
+  });
+});
+
+// Grouping by day + collapsing a same-kind run into one deep-linkable row is the fix for the flat
+// "Texted · today" wall (see groupTouchpointsByDay + touchpointDeepLink).
+describe('PersonDetail touchpoints — day grouping + deep links', () => {
+  // The conversation-opening rows carry a link role whose label ends in the "Open …" action phrase.
+  const openRow = (
+    tree: TestRenderer.ReactTestRenderer,
+    needle: string,
+  ): ReactTestInstance | undefined =>
+    tree.root.findAll(
+      (n) =>
+        n.props.accessibilityRole === 'link' &&
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.includes(needle) &&
+        typeof n.props.onPress === 'function',
+    )[0];
+
+  beforeEach(() => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+    jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockPerson.touchpoints = [];
+    mockPerson.hasRealContact = true;
+    mockPerson.phone = '5551234567';
+    mockPerson.email = undefined;
+  });
+
+  it('should collapse many same-day, same-kind touchpoints into one counted row under a day header', () => {
+    mockPerson.touchpoints = Array.from({ length: 11 }, (_, i) => ({
+      id: `t${i}`,
+      kind: 'Texted' as const,
+      detail: '',
+      daysAgo: 0,
+      whenLabel: 'today',
+      source: 'self-update' as const,
+    }));
+
+    const tree = render();
+
+    // One "Today" header, one collapsed "· 11 messages" row — not eleven identical rows.
+    expect(hasText(tree, 'Today')).toBe(true);
+    expect(hasText(tree, '11 messages')).toBe(true);
+    const textedRows = tree.root.findAll(
+      (n) => n.children.some((child) => child === 'Texted'),
+    );
+    expect(textedRows).toHaveLength(1);
+  });
+
+  it('should bucket touchpoints across today / yesterday / older under distinct day headers', () => {
+    mockPerson.touchpoints = [
+      { id: 'a', kind: 'Texted', detail: 'hi', daysAgo: 0, whenLabel: 'today', source: 'manual' },
+      { id: 'b', kind: 'Texted', detail: 'yo', daysAgo: 1, whenLabel: 'yesterday', source: 'manual' },
+      { id: 'c', kind: 'Texted', detail: 'sup', daysAgo: 2, whenLabel: '2d ago', source: 'manual' },
+    ];
+
+    const tree = render();
+
+    expect(hasText(tree, 'Today')).toBe(true);
+    expect(hasText(tree, 'Yesterday')).toBe(true);
+    expect(hasText(tree, '2 days ago')).toBe(true);
+  });
+
+  it('should deep-link a texted group to the mobile Messages conversation on press', () => {
+    mockPerson.phone = '5551234567';
+    mockPerson.touchpoints = [
+      { id: 't1', kind: 'Texted', detail: '', daysAgo: 0, whenLabel: 'today', source: 'self-update' },
+      { id: 't2', kind: 'Texted', detail: '', daysAgo: 0, whenLabel: 'today', source: 'self-update' },
+    ];
+
+    const tree = render();
+    const row = openRow(tree, 'Open conversation in Messages');
+
+    act(() => {
+      row!.props.onPress();
+    });
+
+    expect(Linking.openURL).toHaveBeenCalledWith('sms:5551234567');
+  });
+
+  it('should deep-link an emailed touchpoint to Mail (compose), degrading gracefully', () => {
+    mockPerson.phone = undefined;
+    mockPerson.email = 'jane@example.com';
+    mockPerson.touchpoints = [
+      { id: 'te', kind: 'Email', detail: '', daysAgo: 1, whenLabel: 'yesterday', source: 'self-update', channel: 'email' },
+    ];
+
+    const tree = render();
+    const row = openRow(tree, 'Open in Mail');
+
+    act(() => {
+      row!.props.onPress();
+    });
+
+    expect(Linking.openURL).toHaveBeenCalledWith('mailto:jane@example.com');
+  });
+
+  it('should expose a link role + accessible action phrase on a deep-linkable row (a11y)', () => {
+    mockPerson.phone = '5551234567';
+    mockPerson.touchpoints = [
+      { id: 't1', kind: 'Texted', detail: 'hey', daysAgo: 0, whenLabel: 'today', source: 'manual' },
+    ];
+
+    const tree = render();
+    const row = openRow(tree, 'Open conversation in Messages');
+
+    expect(row).toBeDefined();
+    expect(row!.props.accessibilityRole).toBe('link');
+    expect(row!.props.accessibilityLabel).toContain('Texted');
+    expect(row!.props.accessibilityLabel).toContain('Today');
+  });
+
+  it('should NOT make a neutral Imported anchor row tappable', () => {
+    mockPerson.touchpoints = [
+      { id: 'ti', kind: 'Imported', detail: 'from your history', daysAgo: 90, whenLabel: '3mo ago', source: 'import' },
+    ];
+
+    const tree = render();
+
+    // The Imported row renders, but carries no conversation link to open.
+    expect(hasText(tree, 'Imported')).toBe(true);
+    expect(openRow(tree, 'Open')).toBeUndefined();
   });
 });
 
@@ -2061,11 +2192,12 @@ describe('PersonDetail recent-touchpoints limit', () => {
     const tree = render();
 
     const toggle = moreToggle(tree);
-    // The first five rows render; the sixth and seventh are withheld behind the toggle.
+    // Each fixture lands on its own day, so the first five DAYS render; the sixth and seventh are
+    // withheld behind the toggle (now counted in days).
     expect(hasText(tree, 'detail-4')).toBe(true);
     expect(hasText(tree, 'detail-5')).toBe(false);
     expect(hasText(tree, 'detail-6')).toBe(false);
-    expect(toggle?.props.accessibilityLabel).toBe('Show 2 more touchpoints');
+    expect(toggle?.props.accessibilityLabel).toBe('Show 2 more days');
     expect(toggle?.props.accessibilityState).toEqual({ expanded: false });
   });
 

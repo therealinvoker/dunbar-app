@@ -100,6 +100,11 @@ import {
   normalizeLinkedinUrl,
 } from '@/lib/linkedin';
 import { personDetailHref } from '@/lib/person-route';
+import {
+  groupTouchpointsByDay,
+  touchpointCountLabel,
+  touchpointDeepLink,
+} from '@/lib/touchpoint-group';
 // TEMPORARY (picker-latency diagnostic): stamps the launcher press so the picker
 // can report its open/ready milestones as a delta. Remove with the diagnostic.
 import { UNDO_DEBUG, notePerf, notePickerPress } from '@/lib/undo-debug';
@@ -119,9 +124,11 @@ const NO_LINKED_PEOPLE: ReadonlyMap<string, Person> = new Map();
 /** Only breadcrumb a render that actually cost something (see the `PERF person render` probe). */
 const SLOW_RENDER_MS = 8;
 
-/** How many of the most-recent touchpoints the "Recent touchpoints" list shows before the "more"
- *  toggle. A DISPLAY cap only — the full history stays in the record and is one tap away. */
-const TOUCHPOINTS_PREVIEW = 5;
+/** How many of the most-recent DAY GROUPS the "Recent touchpoints" list shows before the "more"
+ *  toggle. A DISPLAY cap only — the full history stays in the record and is one tap away. The list is
+ *  grouped by day (see `groupTouchpointsByDay`), so this caps how many distinct days are shown rather
+ *  than raw rows — one busy day of 11 texts is a single "Texted · 11 messages" row, not 11 rows. */
+const TOUCHPOINT_DAY_PREVIEW = 5;
 
 /** The inline-editable text fields that get an optimistic display override on save (see
  *  `fieldOverrides` below). `mailing` keys the `mailingAddress` value. */
@@ -129,12 +136,13 @@ type OptimisticField = 'name' | 'phone' | 'email' | 'mailing';
 
 /**
  * PURE: label for the "Recent touchpoints" show-more toggle (doubles as its accessibility label).
- * Collapsed names how many more will appear so the tap is informed ("Show 3 more"); expanded reads as
- * a straight toggle back ("Show fewer"). Mirrors the import-history expander convention.
+ * The list is grouped by day, so the toggle counts hidden DAYS: collapsed names how many more days
+ * will appear so the tap is informed ("Show 3 more days"); expanded reads as a straight toggle back
+ * ("Show fewer"). Mirrors the import-history expander convention.
  */
 export function touchpointToggleLabel(hidden: number, expanded: boolean): string {
   if (expanded) return 'Show fewer';
-  const noun = hidden === 1 ? 'touchpoint' : 'touchpoints';
+  const noun = hidden === 1 ? 'day' : 'days';
   return `Show ${hidden} more ${noun}`;
 }
 
@@ -891,6 +899,18 @@ export default function PersonDetail() {
     </>
   );
 
+  // "Recent touchpoints", grouped by day and collapsed per kind so a busy day reads as
+  // "Texted · 11 messages" instead of eleven identical rows (see `groupTouchpointsByDay`). Each row
+  // deep-links to that conversation in the right app (Messages/Mail/LinkedIn) as close as the OS
+  // allows — computed once here so the render stays a thin map. `desktopShell` selects the desktop
+  // (`imessage:`) vs mobile (`sms:`) Messages scheme.
+  const desktopShell = isDesktopShell();
+  const touchpointDayGroups = groupTouchpointsByDay(person.touchpoints);
+  const visibleTouchpointDays = showAllTouchpoints
+    ? touchpointDayGroups
+    : touchpointDayGroups.slice(0, TOUCHPOINT_DAY_PREVIEW);
+  const hiddenTouchpointDays = touchpointDayGroups.length - TOUCHPOINT_DAY_PREVIEW;
+
   const content = (
     <Screen contentStyle={styles.content}>
       {/* Swipe-down hint: the sheet is dismissed by dragging down, so show the
@@ -1524,57 +1544,92 @@ export default function PersonDetail() {
           )
         ) : (
           <>
-            {(showAllTouchpoints
-              ? person.touchpoints
-              : person.touchpoints.slice(0, TOUCHPOINTS_PREVIEW)
-            ).map((t, i) => {
-              const isSkip = t.kind === 'Skipped';
-              // A LinkedIn-imported message has no body and no detail text, so it earns the same
-              // source TAG treatment as a calendar meet-up rather than an empty "· " detail.
-              const isLinkedin = isLinkedinTouchpoint(t);
-              return (
-                <View key={t.id} style={[styles.tpRow, i > 0 && styles.divider]}>
-                  <View
-                    style={[styles.tpDot, { backgroundColor: isSkip ? c.faint : circle.color }]}
-                  />
-                  <Body style={[styles.tpKind, isSkip && styles.tpKindMuted]}>{t.kind}</Body>
-                  <View style={styles.tpMiddle}>
-                    {isLinkedin ? (
-                      <View style={styles.tpTag}>
-                        <Body style={styles.tpTagText}>{LINKEDIN_TOUCHPOINT_TAG}</Body>
-                      </View>
-                    ) : t.source === 'calendar' ? (
-                      <View style={styles.tpTag}>
-                        <Body style={styles.tpTagText}>Calendar</Body>
-                      </View>
-                    ) : isSkip ? (
-                      <Muted numberOfLines={1}>· rhythm reset</Muted>
-                    ) : (
-                      <Muted numberOfLines={1}>· {t.detail}</Muted>
-                    )}
-                  </View>
-                  <Muted style={styles.tpWhen}>{t.whenLabel}</Muted>
+            {visibleTouchpointDays.map((day, di) => (
+              <View key={day.key}>
+                {/* Day header: one relative-day heading (Today / Yesterday / N days ago) above that
+                    day's collapsed rows, so a burst of same-day contact reads as one dated block. */}
+                <View style={[styles.tpDayHeaderRow, di > 0 && styles.divider]}>
+                  <Muted style={styles.tpDayHeader}>{day.label}</Muted>
                 </View>
-              );
-            })}
-            {/* Cap the list at the most recent few; the rest are one tap away. This is a DISPLAY
-                limit only — every touchpoint stays in the record. Mirrors the import-history "Show N
-                more" convention (see Settings ▸ ImportHistoryCard). */}
-            {person.touchpoints.length > TOUCHPOINTS_PREVIEW ? (
+                {day.groups.map((g) => {
+                  const isSkip = g.kind === 'Skipped';
+                  // A LinkedIn-imported message has no body and no detail text, so it earns the same
+                  // source TAG treatment as a calendar meet-up rather than an empty "· " detail.
+                  const isLinkedin = isLinkedinTouchpoint(g.sample);
+                  const collapsed = g.count > 1;
+                  const link = touchpointDeepLink(
+                    g.sample,
+                    {
+                      phone: person.phone,
+                      email: person.email,
+                      linkedinUrl: person.linkedinUrl,
+                      fallbackEmail: reachOutEmail,
+                    },
+                    { isDesktop: desktopShell },
+                  );
+                  // The middle cell: a collapsed run shows its count ("· 11 messages"); a lone
+                  // touchpoint keeps the exact source-aware detail/tag treatment as before.
+                  const middle = collapsed ? (
+                    <Muted numberOfLines={1}>· {touchpointCountLabel(g.kind, g.count)}</Muted>
+                  ) : isLinkedin ? (
+                    <View style={styles.tpTag}>
+                      <Body style={styles.tpTagText}>{LINKEDIN_TOUCHPOINT_TAG}</Body>
+                    </View>
+                  ) : g.sample.source === 'calendar' ? (
+                    <View style={styles.tpTag}>
+                      <Body style={styles.tpTagText}>Calendar</Body>
+                    </View>
+                  ) : isSkip ? (
+                    <Muted numberOfLines={1}>· rhythm reset</Muted>
+                  ) : g.sample.detail ? (
+                    <Muted numberOfLines={1}>· {g.sample.detail}</Muted>
+                  ) : null;
+                  const rowInner = (
+                    <>
+                      <View
+                        style={[styles.tpDot, { backgroundColor: isSkip ? c.faint : circle.color }]}
+                      />
+                      <Body style={[styles.tpKind, isSkip && styles.tpKindMuted]}>{g.kind}</Body>
+                      <View style={styles.tpMiddle}>{middle}</View>
+                      {/* An "open ↗" affordance marks the rows that deep-link out to a conversation. */}
+                      {link ? <Body style={styles.tpOpen}>↗</Body> : null}
+                    </>
+                  );
+                  // Openable rows deep-link to the conversation (Messages / Mail / LinkedIn) as close
+                  // as the OS allows; a neutral/non-conversational row stays a plain View.
+                  return link ? (
+                    <Pressable
+                      key={g.key}
+                      onPress={() => {
+                        void Linking.openURL(link.url).catch(() => {});
+                      }}
+                      accessibilityRole="link"
+                      accessibilityLabel={`${g.kind}${
+                        collapsed ? ` · ${touchpointCountLabel(g.kind, g.count)}` : ''
+                      }, ${day.label}. ${link.label}`}
+                      style={styles.tpRow}>
+                      {rowInner}
+                    </Pressable>
+                  ) : (
+                    <View key={g.key} style={styles.tpRow}>
+                      {rowInner}
+                    </View>
+                  );
+                })}
+              </View>
+            ))}
+            {/* Cap the list at the most recent few DAYS; the rest are one tap away. A DISPLAY limit
+                only — every touchpoint stays in the record. Mirrors the import-history "Show N more"
+                convention (see Settings ▸ ImportHistoryCard). */}
+            {touchpointDayGroups.length > TOUCHPOINT_DAY_PREVIEW ? (
               <Pressable
                 onPress={() => setShowAllTouchpoints((prev) => !prev)}
                 accessibilityRole="button"
-                accessibilityLabel={touchpointToggleLabel(
-                  person.touchpoints.length - TOUCHPOINTS_PREVIEW,
-                  showAllTouchpoints,
-                )}
+                accessibilityLabel={touchpointToggleLabel(hiddenTouchpointDays, showAllTouchpoints)}
                 accessibilityState={{ expanded: showAllTouchpoints }}
                 style={[styles.tpRow, styles.divider]}>
                 <Body style={styles.tpMoreText}>
-                  {touchpointToggleLabel(
-                    person.touchpoints.length - TOUCHPOINTS_PREVIEW,
-                    showAllTouchpoints,
-                  )}
+                  {touchpointToggleLabel(hiddenTouchpointDays, showAllTouchpoints)}
                 </Body>
               </Pressable>
             ) : null}
@@ -2128,6 +2183,24 @@ const makeStyles = (c: Palette) =>
   },
   tpWhen: {
     color: c.faint,
+  },
+  // The relative-day heading above each group of that day's touchpoints (Today / Yesterday / …).
+  tpDayHeaderRow: {
+    paddingHorizontal: 15,
+    paddingTop: 12,
+    paddingBottom: 2,
+  },
+  tpDayHeader: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: c.faint,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  // The trailing "↗" that marks a touchpoint row as tappable (opens the conversation).
+  tpOpen: {
+    color: c.faint,
+    fontSize: 13,
   },
   actions: {
     flexDirection: 'row',
