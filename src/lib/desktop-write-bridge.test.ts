@@ -360,6 +360,152 @@ describe('updateFriend', () => {
   });
 });
 
+/**
+ * The "Updated" pill for information the Assistant (or the contact poll) discovers on its own.
+ *
+ * Same seam and same rule as discovered relationships: everything reaching this bridge is automated by
+ * construction, so the stamp can live here — while the friend card, which calls the repository setters
+ * directly, never passes through and stays unbadged.
+ *
+ * What differs is that `updateFriend` can write things that are NOT the friend's information, so the
+ * stamp is scoped to the four fields that are (see `BADGE_WORTHY_FIELDS`).
+ */
+describe('updateFriend — the "Updated" pill for discovered information', () => {
+  const stamps = (calls: Call[]): Call[] => calls.filter((c) => c.fn === 'markInfoFieldsUpdated');
+
+  it('should stamp a DISCOVERED BIRTHDAY — the gap this closes', async () => {
+    const { repo, calls } = makeRepo({});
+
+    await updateFriend({ id: 'p1', birthday: { month: 4, day: 12 } }, repo);
+
+    expect(stamps(calls)).toHaveLength(1);
+    expect(stamps(calls)[0].args).toEqual(['p1']);
+  });
+
+  it('should stamp a phone, email, or address the contact poll filled in', async () => {
+    for (const patch of [
+      { phone: '+15551234567' },
+      { email: 'ada@example.com' },
+      { mailingAddress: 'Vancouver, BC, Canada' },
+    ]) {
+      const { repo, calls } = makeRepo({});
+
+      await updateFriend({ id: 'p1', ...patch }, repo);
+
+      expect(stamps(calls)).toHaveLength(1);
+    }
+  });
+
+  it('should NOT stamp a NOTE — that is a record of activity, not of who they are', async () => {
+    const { repo, calls } = makeRepo({});
+
+    await updateFriend({ id: 'p1', note: 'Talked about their move to Whistler.' }, repo);
+
+    expect(calls.some((c) => c.fn === 'setNote')).toBe(true); // the note was written…
+    expect(stamps(calls)).toHaveLength(0); // …and correctly said nothing
+  });
+
+  it('should NOT stamp TAGS — those are the user’s own filing labels', async () => {
+    const { repo, calls } = makeRepo({});
+
+    await updateFriend({ id: 'p1', tags: ['climbing', 'whistler'] }, repo);
+
+    expect(calls.some((c) => c.fn === 'addTags')).toBe(true);
+    expect(stamps(calls)).toHaveLength(0);
+  });
+
+  it('should NOT stamp a LINKEDIN URL — a profile link is not a change in their details', async () => {
+    // Also the bulk path: enrichment touches hundreds of people, where "everyone is Updated" says nothing.
+    const { repo, calls } = makeRepo({});
+
+    await updateFriend({ id: 'p1', linkedinUrl: 'https://www.linkedin.com/in/ada' }, repo);
+
+    expect(calls.some((c) => c.fn === 'setLinkedinUrl')).toBe(true);
+    expect(stamps(calls)).toHaveLength(0);
+  });
+
+  it('should stamp when an informational field rides along with a note', async () => {
+    const { repo, calls } = makeRepo({});
+
+    await updateFriend({ id: 'p1', birthday: { month: 4, day: 12 }, note: 'From our chat.' }, repo);
+
+    expect(stamps(calls)).toHaveLength(1);
+  });
+
+  it('should NOT stamp a fill-empty pass that SKIPPED everything', async () => {
+    // The contact poll's normal run: every field already has a value, so nothing was written. This is the
+    // case that would otherwise re-light the pill on every pass, forever.
+    const { repo, calls } = makeRepo({
+      phone: '+15550000000',
+      email: 'held@example.com',
+      mailingAddress: 'Somewhere',
+      birthday: { month: 1, day: 1, year: null },
+    });
+
+    const result = await updateFriend(
+      {
+        id: 'p1',
+        phone: '+15551234567',
+        email: 'ada@example.com',
+        mailingAddress: 'Vancouver, BC',
+        birthday: { month: 4, day: 12 },
+      },
+      repo,
+    );
+
+    expect(result.ok ? result.fields.every((f) => f.status === 'skipped') : false).toBe(true);
+    expect(stamps(calls)).toHaveLength(0);
+  });
+
+  it('should NOT stamp an INVALID value, or an empty payload', async () => {
+    const { repo, calls } = makeRepo({});
+    await updateFriend({ id: 'p1', birthday: { month: 99, day: 99 } }, repo);
+
+    const { repo: emptyRepo, calls: emptyCalls } = makeRepo({});
+    await updateFriend({ id: 'p1' }, emptyRepo);
+
+    expect(stamps(calls)).toHaveLength(0);
+    expect(stamps(emptyCalls)).toHaveLength(0);
+  });
+
+  it('should NOT stamp an unknown person', async () => {
+    const { repo, calls } = makeRepo();
+
+    await updateFriend({ id: 'ghost', birthday: { month: 4, day: 12 } }, repo);
+
+    expect(stamps(calls)).toHaveLength(0);
+  });
+
+  it('should stamp ONCE for a multi-field update', async () => {
+    const { repo, calls } = makeRepo({});
+
+    await updateFriend(
+      { id: 'p1', phone: '+15551234567', email: 'ada@example.com', birthday: { month: 4, day: 12 } },
+      repo,
+    );
+
+    expect(stamps(calls)).toHaveLength(1);
+  });
+
+  it('should stamp AFTER the field is written, never before', async () => {
+    const { repo, calls } = makeRepo({});
+
+    await updateFriend({ id: 'p1', birthday: { month: 4, day: 12 } }, repo);
+
+    const names = calls.map((c) => c.fn);
+    expect(names.indexOf('markInfoFieldsUpdated')).toBeGreaterThan(names.indexOf('setBirthday'));
+  });
+
+  it('should NOT stamp on createFriend — a brand-new friend is New, not Updated', async () => {
+    const { repo, calls } = makeRepo({});
+
+    await createFriend({ name: 'Ada Lovelace', birthday: { month: 4, day: 12 } }, repo);
+
+    expect(calls.some((c) => c.fn === 'setBirthday')).toBe(true);
+    expect(stamps(calls)).toHaveLength(0);
+  });
+});
+
 describe('addRelationships', () => {
   it('should error when id is missing', async () => {
     const { repo, calls } = makeRepo();

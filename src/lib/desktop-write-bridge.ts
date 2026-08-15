@@ -159,6 +159,30 @@ export type WritableField =
   | 'note'
   | 'tags';
 
+/**
+ * The subset of {@link WritableField} that means "their contact information changed" — the strict sense
+ * the Circles "Updated" pill communicates. Writing one of these through this bridge lights the pill;
+ * writing anything else does not.
+ *
+ * The four are exactly the fields an answered info request already badges on, so the pill means the
+ * same thing however the detail arrived — from the friend themselves, from the Assistant reading a
+ * conversation, or from the contact poll noticing a new number.
+ *
+ * Deliberately EXCLUDED, because each would make the pill say something untrue:
+ *   * `note` — the Assistant's own summary of a conversation. That is a record of activity, not of who
+ *     they are, and badging it is the exact bug this pill was just narrowed to fix.
+ *   * `tags` — the user's filing labels. Their own organizing, not the friend's details.
+ *   * `linkedinUrl` — written in bulk by LinkedIn enrichment, and a profile link is not a change in how
+ *     you reach or remember someone. It is also the one path that touches hundreds of people at once,
+ *     where "everyone is Updated" would say nothing at all.
+ */
+const BADGE_WORTHY_FIELDS: ReadonlySet<WritableField> = new Set<WritableField>([
+  'phone',
+  'email',
+  'mailingAddress',
+  'birthday',
+]);
+
 export type FieldOutcome = {
   field: WritableField;
   /** applied = written; skipped = already had a value (fill-empty-only); invalid = bad value ignored. */
@@ -409,6 +433,14 @@ export async function updateFriend(
 
   // Tags are unioned regardless of `overwrite` (a union never clobbers); missing/empty is a no-op.
   await applyTags(id, input.tags, repo, fields);
+
+  // A birthday or a new number learned automatically is their information changing, so it earns the
+  // "Updated" pill on the same terms as a discovered relationship. Only writes count: `applied` means
+  // the field was really set, so a fill-empty pass that skipped everything — which is what the contact
+  // poll does on almost every run — stays silent instead of re-lighting the pill forever.
+  if (fields.some((f) => f.status === 'applied' && BADGE_WORTHY_FIELDS.has(f.field))) {
+    await repo.markInfoFieldsUpdated(id);
+  }
 
   return { ok: true, id, fields };
 }

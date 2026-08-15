@@ -22,7 +22,13 @@ import { isRecentlyUpdated, isRecentlyUpdatedForBadge } from '@/lib/new-and-upda
 import { DDL } from './ddl';
 import * as schema from './schema';
 import { createSqlJsClient, type SqlJsClient } from './sqljs-driver';
-import { applyContactPhotoUpdate, applyInfoAnswerToPerson } from './repository';
+import {
+  applyContactPhotoUpdate,
+  applyInfoAnswerToPerson,
+  setBirthday,
+  setContactDetail,
+  setMailingAddress,
+} from './repository';
 
 let mockClient: SqlJsClient | null = null;
 let mockDrizzle: ReturnType<typeof drizzle> | null = null;
@@ -109,6 +115,7 @@ function readPerson(id: string): {
   infoUpdatedAt: number | null;
   infoRequestAnsweredAt: number | null;
   infoFieldsUpdatedAt: number | null;
+  birthdayMonth: number | null;
 } {
   const row = mockDrizzle!
     .select({
@@ -117,6 +124,7 @@ function readPerson(id: string): {
       infoUpdatedAt: schema.people.infoUpdatedAt,
       infoRequestAnsweredAt: schema.people.infoRequestAnsweredAt,
       infoFieldsUpdatedAt: schema.people.infoFieldsUpdatedAt,
+      birthdayMonth: schema.people.birthdayMonth,
     })
     .from(schema.people)
     .where(eq(schema.people.id, id))
@@ -317,5 +325,48 @@ describe('the "Updated" pill means an INFORMATION change, not merely "surfaced"'
     const person = readPerson('p1');
     expect(person.photoUri).toBe(PHOTO_A);
     expect(badgeOn('p1')).toBe(true);
+  });
+
+  /**
+   * The pill announces what the user did NOT do. Editing your own friend's card is the clearest case of
+   * that: you were there, you typed it, and a badge telling you about it is noise.
+   *
+   * These setters are the primitives the friend card calls straight from `person/[id].tsx` and
+   * `BirthdayAssignPicker`. The automated callers reach the very same setters, but only ever through
+   * `desktop-write-bridge`, which is where the stamp lives — so these tests pin down that the primitives
+   * themselves stay silent, which is what keeps a manual edit unbadged.
+   */
+  describe('a MANUAL edit on the friend card stays unbadged', () => {
+    it('should not badge a birthday the user picked themselves', async () => {
+      seedPerson('p1');
+
+      await setBirthday('p1', { month: 4, day: 12, year: 1970 });
+
+      const person = readPerson('p1');
+      expect(person.birthdayMonth).toBe(4); // the edit really landed
+      expect(person.infoFieldsUpdatedAt).toBeNull(); // …and said nothing about it
+      expect(badgeOn('p1')).toBe(false);
+    });
+
+    it('should not badge a phone, email, or address the user typed in', async () => {
+      seedPerson('p1');
+
+      await setContactDetail('p1', 'phone', '+15551234567');
+      await setContactDetail('p1', 'email', 'ada@example.com');
+      await setMailingAddress('p1', 'Vancouver, BC, Canada');
+
+      expect(readPerson('p1').infoFieldsUpdatedAt).toBeNull();
+      expect(badgeOn('p1')).toBe(false);
+    });
+
+    it('should not badge a birthday the user CLEARED', async () => {
+      seedPerson('p1');
+      await setBirthday('p1', { month: 4, day: 12, year: 1970 });
+
+      await setBirthday('p1', null);
+
+      expect(readPerson('p1').infoFieldsUpdatedAt).toBeNull();
+      expect(badgeOn('p1')).toBe(false);
+    });
   });
 });
