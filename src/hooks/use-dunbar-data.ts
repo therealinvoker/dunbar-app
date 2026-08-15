@@ -6,6 +6,7 @@ import {
   DEFAULT_CADENCE_DAYS,
   findDuplicateCandidates,
   getAllRelationships,
+  getAllTags,
   getCadenceDays,
   getContactPoints,
   getInsights,
@@ -31,6 +32,7 @@ import {
   type DuplicateCluster,
   type InsightsData,
   type PersonTag,
+  type PersonTagAssociation,
   type RemovedPerson,
   type TodayData,
 } from '@/data/repository';
@@ -231,6 +233,17 @@ const NO_ALL_RELATIONSHIPS: RelationshipRow[] = [];
  */
 export function useAllRelationships(): RelationshipRow[] {
   return useDbValue(getAllRelationships, NO_ALL_RELATIONSHIPS);
+}
+
+const NO_ALL_TAGS: PersonTagAssociation[] = [];
+/**
+ * EVERY person tag across all people, reactive to manual adds/removes,
+ * LinkedIn-import writes, location grouping, and syncs. Powers folding a
+ * person's tags into friend-search — loaded ONCE here (not per keystroke, not
+ * per person), mirroring {@link useAllRelationships}.
+ */
+export function useAllTags(): PersonTagAssociation[] {
+  return useDbValue(getAllTags, NO_ALL_TAGS);
 }
 
 const EMPTY_TODAY: TodayData = { nudges: [], alsoThisWeek: [], drifting: 0 };

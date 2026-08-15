@@ -21,9 +21,11 @@ beforeAll(() => {
 });
 
 let mockPeople: Person[] = [];
+let mockAllTags: { personId: string; tag: string }[] = [];
 jest.mock('@/hooks/use-dunbar-data', () => ({
   usePeople: () => mockPeople,
   useAllRelationships: () => [],
+  useAllTags: () => mockAllTags,
 }));
 
 jest.mock('@/data/repository', () => ({
@@ -172,6 +174,7 @@ const byLabelPrefix = (
 describe('Search overlay — results + navigation', () => {
   afterEach(() => {
     mockPeople = [];
+    mockAllTags = [];
     mockPush.mockClear();
   });
 
@@ -225,6 +228,35 @@ describe('Search overlay — results + navigation', () => {
     const david = rowByOpen(tree, 'David Levine');
 
     expect(david).toBeUndefined();
+  });
+
+  it('should match a person by one of their tags', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace'), makePerson('p2', 'Grace Hopper')];
+    mockAllTags = [
+      { personId: 'p1', tag: 'Mathematician' },
+      { personId: 'p1', tag: 'climbing' },
+    ];
+
+    const tree = render();
+    typeQuery(tree, 'climbing');
+
+    const ada = rowByOpen(tree, 'Ada Lovelace');
+    const grace = rowByOpen(tree, 'Grace Hopper');
+
+    expect(ada).toBeDefined();
+    expect(grace).toBeUndefined();
+  });
+
+  it('should AND-match a tag token alongside a name token', () => {
+    mockPeople = [makePerson('p1', 'Ada Lovelace')];
+    mockAllTags = [{ personId: 'p1', tag: 'Product Manager' }];
+
+    const tree = render();
+    typeQuery(tree, 'ada "product manager"');
+
+    const ada = rowByOpen(tree, 'Ada Lovelace');
+
+    expect(ada).toBeDefined();
   });
 
   it('should open the person detail when a result is tapped', () => {

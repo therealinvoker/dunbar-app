@@ -20,7 +20,7 @@ import { Muted, Title } from '@/components/Text';
 import { type Palette, Radius } from '@/constants/theme';
 import { mergePeopleWithUndo } from '@/data/repository';
 import type { Person } from '@/data/types';
-import { usePeople } from '@/hooks/use-dunbar-data';
+import { useAllRelationships, useAllTags, usePeople } from '@/hooks/use-dunbar-data';
 import { useMessageSearch } from '@/hooks/use-message-search';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { showSuccessToast } from '@/hooks/use-success-toast';
@@ -148,6 +148,29 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
   // person (and shows their photo) via the handle the message came from.
   const peopleByHandle = useMemo(() => buildPeopleByIdentity(people), [people]);
 
+  // Extra searchable strings that don't ride on the `Person` row — a person's
+  // family (linked names + relationship labels) and their tags (skills, job
+  // titles, interests, location groups). Loaded ONCE (memoized) and grouped by
+  // person id, exactly like the native search overlay, so the desktop dropdown
+  // matches on the SAME fields — searching "sister", "Product Manager", or a tag
+  // surfaces the friend here too.
+  const allRelationships = useAllRelationships();
+  const allTags = useAllTags();
+  const extrasByPerson = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const row of allRelationships) {
+      const list = map.get(row.personId);
+      if (list) list.push(row.name, row.relationship);
+      else map.set(row.personId, [row.name, row.relationship]);
+    }
+    for (const row of allTags) {
+      const list = map.get(row.personId);
+      if (list) list.push(row.tag);
+      else map.set(row.personId, [row.tag]);
+    }
+    return map;
+  }, [allRelationships, allTags]);
+
   // Whitespace-split (quoted phrases kept whole) query terms, shared by BOTH the
   // friend filter below and the message-snippet emphasis. A person matches only
   // when EVERY term lands somewhere across the union of their searchable fields
@@ -160,13 +183,13 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
     if (terms.length === 0) return [];
     const matches: Person[] = [];
     for (const p of people) {
-      if (personMatchesAllTerms(p, terms)) {
+      if (personMatchesAllTerms(p, terms, extrasByPerson.get(p.id))) {
         matches.push(p);
         if (matches.length >= MAX_RESULTS) break;
       }
     }
     return matches;
-  }, [people, terms]);
+  }, [people, terms, extrasByPerson]);
 
   // Message-content hits (desktop-web only — the hook is inert off web / without the bridge).
   const messages = useMessageSearch(query);

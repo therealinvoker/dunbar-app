@@ -25,7 +25,7 @@ import { SidePanel } from '@/components/SidePanel';
 import { Body, Eyebrow, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import type { Person } from '@/data/types';
-import { useAllRelationships, usePeople } from '@/hooks/use-dunbar-data';
+import { useAllRelationships, useAllTags, usePeople } from '@/hooks/use-dunbar-data';
 import { useCircleSwipeMove } from '@/hooks/use-circle-swipe-move';
 import { useContactSelection, type PendingDelete } from '@/hooks/use-contact-selection';
 import { useDisplayName } from '@/hooks/use-name-order';
@@ -311,21 +311,29 @@ function SearchResults({
   onCancelDelete,
   onUndoMove,
 }: SearchResultsProps) {
-  // EVERY family/relationship row, grouped by person id into the exact strings
-  // the search haystack folds in — so searching a family member's name or a
-  // relationship label ("sister") surfaces the friend, matching the old in-board
-  // search's recall. Loaded ONCE here (not per keystroke), and only once this
-  // deferred results panel has mounted.
+  // EVERY family/relationship row AND every person tag, grouped by person id into
+  // the exact extra strings the search haystack folds in — so searching a family
+  // member's name or a relationship label ("sister"), OR a tag ("Product
+  // Manager", "climbing"), surfaces the friend. Both are loaded ONCE here (not
+  // per keystroke, not per person), and only once this deferred results panel has
+  // mounted. Combined into a single extras map so the per-result match allocates
+  // nothing per keystroke.
   const allRelationships = useAllRelationships();
-  const familyByPerson = useMemo(() => {
+  const allTags = useAllTags();
+  const extrasByPerson = useMemo(() => {
     const map = new Map<string, string[]>();
     for (const row of allRelationships) {
       const list = map.get(row.personId);
       if (list) list.push(row.name, row.relationship);
       else map.set(row.personId, [row.name, row.relationship]);
     }
+    for (const row of allTags) {
+      const list = map.get(row.personId);
+      if (list) list.push(row.tag);
+      else map.set(row.personId, [row.tag]);
+    }
     return map;
-  }, [allRelationships]);
+  }, [allRelationships, allTags]);
 
   // Whitespace-split (quoted phrases kept whole) query terms. A person matches
   // only when EVERY term lands somewhere across the union of their searchable
@@ -338,9 +346,9 @@ function SearchResults({
   const results = useMemo(() => {
     if (terms.length === 0) return [];
     return people.filter(
-      (p) => !removedIds.has(p.id) && personMatchesAllTerms(p, terms, familyByPerson.get(p.id)),
+      (p) => !removedIds.has(p.id) && personMatchesAllTerms(p, terms, extrasByPerson.get(p.id)),
     );
-  }, [people, terms, removedIds, familyByPerson]);
+  }, [people, terms, removedIds, extrasByPerson]);
 
   if (results.length === 0) {
     return <Muted style={styles.empty}>{`No matches for “${rawQuery.trim()}”.`}</Muted>;

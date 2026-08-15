@@ -45,14 +45,40 @@ describe('personMatchesQuery', () => {
     expect(byEmail).toBe(true);
   });
 
-  it('should match on the mailing address', () => {
-    const person = makePerson({ mailingAddress: '12 Baker Street, London, UK' });
+  it('should match on the mailing address by street, city, region, and postal code', () => {
+    const person = makePerson({
+      mailingAddress: '12 Baker Street, London, Ontario, N6A 3K7, Canada',
+    });
 
     const byStreet = personMatchesQuery(person, 'baker street');
     const byCity = personMatchesQuery(person, 'london');
+    const byRegion = personMatchesQuery(person, 'ontario');
+    const byPostal = personMatchesQuery(person, 'n6a 3k7');
+    const byCountry = personMatchesQuery(person, 'canada');
 
     expect(byStreet).toBe(true);
     expect(byCity).toBe(true);
+    expect(byRegion).toBe(true);
+    expect(byPostal).toBe(true);
+    expect(byCountry).toBe(true);
+  });
+
+  it('should NOT match an address component the person does not have', () => {
+    const person = makePerson({ mailingAddress: '12 Baker Street, London, UK' });
+
+    const matched = personMatchesQuery(person, 'toronto');
+
+    expect(matched).toBe(false);
+  });
+
+  it('should match on a tag supplied as an extra', () => {
+    const person = makePerson({ name: 'Ada Lovelace' });
+
+    const byRole = personMatchesQuery(person, 'product manager', ['Product Manager', 'climbing']);
+    const byInterest = personMatchesQuery(person, 'climbing', ['Product Manager', 'climbing']);
+
+    expect(byRole).toBe(true);
+    expect(byInterest).toBe(true);
   });
 
   it('should match on the freeform contact note', () => {
@@ -141,6 +167,16 @@ describe('personMatchesAllTerms', () => {
     const matched = personMatchesAllTerms(person, ['david', 'whistler']);
 
     expect(matched).toBe(true);
+  });
+
+  it('should AND-match a name token and a tag token supplied as an extra', () => {
+    const person = makePerson({ name: 'Ada Lovelace' });
+
+    const matched = personMatchesAllTerms(person, ['ada', 'climbing'], ['Product Manager', 'climbing']);
+    const missing = personMatchesAllTerms(person, ['ada', 'surfing'], ['Product Manager', 'climbing']);
+
+    expect(matched).toBe(true);
+    expect(missing).toBe(false);
   });
 
   it('should AND-match tokens across name + a tag-like freeform note', () => {

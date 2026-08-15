@@ -25,7 +25,12 @@ const mockPush = jest.fn();
 jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }) }));
 
 const mockPeopleList: Person[] = [];
-jest.mock('@/hooks/use-dunbar-data', () => ({ usePeople: () => mockPeopleList }));
+let mockAllTags: { personId: string; tag: string }[] = [];
+jest.mock('@/hooks/use-dunbar-data', () => ({
+  usePeople: () => mockPeopleList,
+  useAllRelationships: () => [],
+  useAllTags: () => mockAllTags,
+}));
 
 // Drag-to-merge reuses the SAME shared merge path as the Clean-up-contacts
 // screen (`mergePeopleWithUndo`). Capture the call so we can assert the dragged
@@ -131,6 +136,7 @@ const makeDataTransfer = () => {
 
 beforeEach(() => {
   mockPeopleList.length = 0;
+  mockAllTags = [];
   mockPush.mockClear();
   mockMessageState = makeMessageState();
   mockUseMessageSearch.mockClear();
@@ -213,6 +219,23 @@ describe('GlobalSearch (web)', () => {
     const davidRow = byLabel(tree, 'Open David Levine');
 
     expect(davidRow.length).toBeGreaterThan(0);
+  });
+
+  it('should surface a friend by one of their tags in the Friends group', () => {
+    mockPeopleList.push(person({ id: 't1', name: 'Ada Lovelace' }));
+    mockPeopleList.push(person({ id: 't2', name: 'Grace Hopper' }));
+    mockAllTags = [{ personId: 't1', tag: 'Product Manager' }];
+    const tree = render();
+
+    act(() => searchInput(tree).props.onChangeText('product manager'));
+
+    const friendsGroup = byLabel(tree, FRIENDS_GROUP_LABEL);
+    const adaRow = byLabel(tree, 'Open Ada Lovelace');
+    const graceRow = byLabel(tree, 'Open Grace Hopper');
+
+    expect(friendsGroup.length).toBeGreaterThan(0);
+    expect(adaRow.length).toBeGreaterThan(0);
+    expect(graceRow.length).toBe(0);
   });
 
   it('should navigate to the person detail when a friend result is selected', () => {

@@ -3151,6 +3151,26 @@ export async function getAllRelationships(): Promise<RelationshipRow[]> {
   return db.select().from(schema.relationships).orderBy(schema.relationships.createdAt).all();
 }
 
+/** One person's tag text keyed to its owner — the projection {@link getAllTags} returns. */
+export type PersonTagAssociation = { personId: string; tag: string };
+
+/**
+ * EVERY person tag across all people — `{ personId, tag }` display text only —
+ * read in a SINGLE query so the friend-search surfaces can fold a person's tags
+ * (skills, job titles, interests, location groups) into the searchable haystack
+ * from one memoized load (reactive to DB changes), rather than a per-person
+ * {@link getTags} call per keystroke. Mirrors {@link getAllRelationships}.
+ * Ordered oldest-first for a stable haystack. Returns [] on a null DB.
+ */
+export async function getAllTags(): Promise<PersonTagAssociation[]> {
+  if (!db) return [];
+  return db
+    .select({ personId: schema.personTags.personId, tag: schema.personTags.tag })
+    .from(schema.personTags)
+    .orderBy(schema.personTags.createdAt)
+    .all();
+}
+
 /**
  * Add one family/relationship row for a person, FILL-EMPTY-ONLY by default: a row whose
  * (normalizedName, relationship) is already present is NEVER duplicated. The deterministic
@@ -5223,7 +5243,7 @@ export async function bulkAddPeople(
         .all()
         .map((r) => r.id),
     );
-    for (const e of entries) {
+  for (const e of entries) {
       if (!e.contactsId) continue;
       const key = contactsIdKey(e.contactsId);
       if (!key) continue;
@@ -5412,14 +5432,14 @@ export async function bulkAddPeople(
             // onConflictDoNothing stays as a belt-and-braces guard for a repeated
             // id WITHIN this batch (the preload can't see uncommitted siblings).
             const result = database
-              .insert(schema.people)
-              .values({
-                id: e.id,
-                name: e.name,
-                initials: initialsFromName(e.name),
+      .insert(schema.people)
+      .values({
+        id: e.id,
+        name: e.name,
+        initials: initialsFromName(e.name),
                 circle,
                 cadence: cadenceWordFor(circle),
-                channelLabel: 'from Contacts',
+        channelLabel: 'from Contacts',
                 phone: e.phone ? toE164(e.phone) : null,
                 email,
                 photoUri: photoUri ?? null,
@@ -5429,16 +5449,16 @@ export async function bulkAddPeople(
                 birthdayYear: e.birthday?.year ?? null,
                 mailingAddress: e.mailingAddress?.trim() || null,
                 inContacts: 1,
-                lastContactAt: e.lastContactAt ?? now,
-                source: 'contacts',
-                createdAt: now,
+        lastContactAt: e.lastContactAt ?? now,
+        source: 'contacts',
+        createdAt: now,
                 // Track when a person entered the intake ("New") circle so the
                 // 7-day age-out measures time-in-'new'. Only relevant when this
                 // import routes into 'new'; other circles leave it null.
                 enteredNewAt: circle === INTAKE_CIRCLE_KEY ? now : null,
-              })
-              .onConflictDoNothing()
-              .run();
+      })
+      .onConflictDoNothing()
+      .run();
             if (result.changes > 0) {
               added += 1;
               existingById.set(e.id, {
@@ -6248,20 +6268,20 @@ export async function recordCalendarMeetings(
     const title = m.title?.trim() || null;
     const description = m.description?.trim() || null;
     const result = database
-      .insert(schema.touchpoints)
-      .values({
+    .insert(schema.touchpoints)
+    .values({
         id,
         personId: personIdFor.get(email) ?? `cal_${email}`,
-        kind: 'Met up',
+      kind: 'Met up',
         detail: 'met up',
         occurredAt: m.occurredAt,
-        source: 'calendar',
+      source: 'calendar',
         location,
         title,
         description,
-      })
-      .onConflictDoNothing()
-      .run();
+    })
+    .onConflictDoNothing()
+    .run();
     if (result.changes > 0) {
       newMeetings += 1;
       changed = true;
@@ -7705,7 +7725,7 @@ function mergeGroupsSync(groups: readonly string[][]): BatchMergeResult {
       if (result) {
         mergedGroups += 1;
         mergedRecords += ids.length - 1;
-      } else {
+  } else {
         failedGroups += 1;
       }
     } catch {
@@ -7893,8 +7913,8 @@ function unionContactPointsTx(
           createdAt: now,
         })
         .onConflictDoNothing()
-        .run();
-    }
+      .run();
+  }
 
     // Drop the absorbed contact's own points so they can't orphan onto the
     // now-deleted person row.
@@ -9224,9 +9244,9 @@ export async function setSetting(key: string, value: string): Promise<void> {
     const write = () =>
       db!
         .insert(schema.settings)
-        .values({ key, value })
-        .onConflictDoUpdate({ target: schema.settings.key, set: { value } })
-        .run();
+    .values({ key, value })
+    .onConflictDoUpdate({ target: schema.settings.key, set: { value } })
+    .run();
     if (isDeviceLocalSettingKey(key)) runWhileWritingDeviceLocalSetting(write);
     else write();
   }

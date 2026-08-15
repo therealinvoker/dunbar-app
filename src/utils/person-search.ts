@@ -4,10 +4,13 @@ import { normalizeEmail, phoneKey } from '@/lib/format';
 /**
  * Extra, caller-supplied strings folded into a person's search haystack — data
  * that does NOT ride on the `Person` row itself and so must be supplied by the
- * hosting screen. Today this carries the person's FAMILY: linked family-member
- * names, free-text family names, and relationship labels ("Sibling", "Parent",
- * …) read from the `relationships` table, so searching a kid's name or "sister"
- * surfaces the friend. The screen loads these ONCE (memoized) and passes the
+ * hosting screen. Carries two kinds of off-row data, both read from side tables:
+ *   • FAMILY — linked family-member names, free-text family names, and
+ *     relationship labels ("Sibling", "Parent", …) from the `relationships`
+ *     table, so searching a kid's name or "sister" surfaces the friend, and
+ *   • TAGS — free-form `person_tags` (skills, job titles, interests, location
+ *     groups), so searching "Product Manager" or a place tag surfaces them.
+ * The screen loads these ONCE (memoized), grouped by person id, and passes the
  * person's slice — never a per-keystroke query.
  */
 export type PersonSearchExtras = readonly string[];
