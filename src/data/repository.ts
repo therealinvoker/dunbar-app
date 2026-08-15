@@ -439,7 +439,12 @@ export function rowToPerson(
     // render never does an impure time read. Uses the SHORT ~1-hour badge window
     // (not the multi-day New & Updated intake window) so the badge means "just
     // updated" and clears within the hour.
-    recentlyUpdated: isRecentlyUpdatedForBadge(row.infoUpdatedAt, now),
+    //
+    // Reads `infoFieldsUpdatedAt`, NOT `infoUpdatedAt`. The latter also means "surface
+    // in New and Updated", which a photo-only avatar refresh sets deliberately — so
+    // deriving the badge from it made the pill say someone's details had changed when
+    // only their picture had.
+    recentlyUpdated: isRecentlyUpdatedForBadge(row.infoFieldsUpdatedAt, now),
   };
   // Attach the stagger phase for the nudge selectors without widening the public
   // Person type (display fields stay the real "days ago").
@@ -2178,6 +2183,21 @@ export function infoAnswerUpdatedPatch(now: number = Date.now()): { infoUpdatedA
 }
 
 /**
+ * PURE: the people-row patch recording that one of the contact's INFORMATION FIELDS actually changed
+ * — the strict signal behind the Circles "Updated" pill (see `schema.people.infoFieldsUpdatedAt`).
+ *
+ * Kept SEPARATE from {@link infoAnswerUpdatedPatch} because the two answer different questions.
+ * `infoUpdatedAt` asks "should this person surface in New and Updated?", which the desktop avatar poll
+ * legitimately wants for a refreshed photo. This one asks "did their details change?", which a photo
+ * refresh does not — so the pill reads from this and never from that. Apply it only alongside a write
+ * that really did set a field (address, birthday, name, email, phone); an answer where every field was
+ * protected or empty must leave it alone, or the badge is claiming a change that didn't happen.
+ */
+export function infoFieldsChangedPatch(now: number = Date.now()): { infoFieldsUpdatedAt: number } {
+  return { infoFieldsUpdatedAt: now };
+}
+
+/**
  * PURE: choose the people-row placement patch for an applied info answer from
  * the contact's CURRENT circle. Intake ('new') contacts keep the resurface
  * behavior (re-stamp 'new' + `enteredNewAt`, unlocked) so the 7-day age-out
@@ -2498,11 +2518,16 @@ export async function applyInfoRequestAnswer(
   // shared-vCard + desktop avatar-poll paths also set): ONLY the request paths
   // (this function + its token wrapper) set this, so the desktop "Recently
   // updated" section can source membership from it and exclude imports/shares.
+  // The "Updated" pill signal, stamped only when a real field was written. An answer whose every field
+  // was manually protected (or arrived empty) still closes the request and still surfaces the person in
+  // New and Updated, but nothing about them changed — so it must not claim otherwise on their card.
+  const infoFieldsApplied = Object.keys(updates).length > 0 || nameUpdate != null;
   const peopleUpdate = {
     ...updates,
     ...(nameUpdate ?? {}),
     ...addressProvenancePatch,
     ...infoAnswerPlacementPatch(person?.circle, now),
+    ...(infoFieldsApplied ? infoFieldsChangedPatch(now) : {}),
     infoRequestAnsweredAt: now,
   };
 
@@ -2621,12 +2646,17 @@ export async function applyInfoAnswerToPerson(
   const addressProvenancePatch = appliedProvenanceFields.length
     ? manualEditPatch(trimmed, appliedProvenanceFields)
     : {};
+  // As in applyInfoRequestAnswer, but note the photo is excluded: a shared card that only filled in an
+  // avatar still surfaces the friend in New and Updated, yet none of their details changed, so the pill
+  // stays off. Only the informational fields (address/birthday/email/phone/name) light it.
+  const infoFieldsApplied = Object.keys(updates).length > 0 || nameUpdate != null;
   const peopleUpdate = {
     ...updates,
     ...(nameUpdate ?? {}),
     ...addressProvenancePatch,
     ...photoPatch,
     ...infoAnswerPlacementPatch(person.circle, now),
+    ...(infoFieldsApplied ? infoFieldsChangedPatch(now) : {}),
   };
 
   // Nothing validated to apply (all fields protected/empty, no name, no fillable photo) → no-op, no

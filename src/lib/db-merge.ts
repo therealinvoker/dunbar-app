@@ -442,6 +442,10 @@ function mergeGroupFields(
     // section). Same keep-the-newest rule as info_updated_at so a dedup merge never drops the
     // request-answer stamp held only by the losing identity.
     out.infoRequestAnsweredAt = maxNullable(out.infoRequestAnsweredAt, row.infoRequestAnsweredAt);
+    // Independent INFORMATION-FIELD change stamp (backs the Circles "Updated" pill). Same
+    // keep-the-newest rule, for the same reason: a friend's answer landing on the losing identity of a
+    // dedup merge must still be reflected on the survivor.
+    out.infoFieldsUpdatedAt = maxNullable(out.infoFieldsUpdatedAt, row.infoFieldsUpdatedAt);
     // Upgrade a generic 'import' origin to a more specific one; never clobber a specific source.
     if (out.source === 'import' && row.source && row.source !== 'import') out.source = row.source;
   }

@@ -108,6 +108,7 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     enteredNewAt: null,
     infoUpdatedAt: null,
     infoRequestAnsweredAt: null,
+    infoFieldsUpdatedAt: null,
     addedLat: null,
     addedLng: null,
     demotedLastContactAt: null,

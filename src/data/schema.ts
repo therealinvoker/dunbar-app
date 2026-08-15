@@ -150,6 +150,30 @@ export const people = sqliteTable('people', {
    */
   infoRequestAnsweredAt: integer('info_request_answered_at'),
   /**
+   * Epoch ms one of the contact's INFORMATION FIELDS last changed on its own —
+   * mailing address, birthday, name, email/phone. Backs the Circles "Updated"
+   * pill, and nothing else.
+   *
+   * Narrower than `infoUpdatedAt` ON PURPOSE. `infoUpdatedAt` means "surface this
+   * person in New and Updated", which the desktop avatar poll legitimately wants
+   * for a refreshed photo — but a new photo is not a change to someone's details,
+   * and the pill was previously derived from `infoUpdatedAt`, so it announced
+   * "Updated" for photo refreshes (and, until the desktop touchpoint paths stopped
+   * stamping, for merely exchanging messages). The two concerns needed separate
+   * signals: this column is the strict one.
+   *
+   * Set only where a real informational field is written by something OTHER than
+   * the user: `applyInfoRequestAnswer` (+ its token wrapper) and the tokenless
+   * shared-vCard path when it applies at least one non-photo field. A MANUAL edit
+   * deliberately does NOT stamp it — the user does not need a badge telling them
+   * about a change they just made themselves.
+   *
+   * NULL = no such change on record (legacy rows, and every row before this column
+   * existed). Additive + nullable, so it rides the device-sync full-row snapshot
+   * and older peers upgrade cleanly.
+   */
+  infoFieldsUpdatedAt: integer('info_fields_updated_at'),
+  /**
    * Where the user physically was when they MANUALLY added this contact, captured
    * best-effort (device GPS) at add time — so "I added them while in Cannes" makes
    * them surface under a Cannes location search on the Where map. Raw coordinates

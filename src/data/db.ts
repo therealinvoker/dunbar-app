@@ -163,6 +163,13 @@ export function createSchema(): void {
   // Independent of `info_updated_at` (the shared-vCard + avatar-poll paths do NOT
   // stamp this); backs the desktop "Recently updated" section.
   ensureColumn('people', 'info_request_answered_at', 'INTEGER');
+  // INFORMATION-FIELD change stamp (nullable) — the strict signal behind the Circles
+  // "Updated" pill. Older installs get the column added here and stay NULL until a
+  // real field (address/birthday/name/email/phone) is next written by a friend's
+  // answer or a shared card. Narrower than `info_updated_at`, which also covers a
+  // photo-only avatar refresh: that surfaces in "New and Updated" but must not claim
+  // the person's details changed.
+  ensureColumn('people', 'info_fields_updated_at', 'INTEGER');
   // Add-location stamp (nullable). Older installs get the columns added here; rows
   // stay NULL until a NEW manual contact is added with location permission granted
   // (imported contacts are never stamped). Feeds the Where location search so a

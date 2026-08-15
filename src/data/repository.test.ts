@@ -730,6 +730,7 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
     enteredNewAt: null,
     infoUpdatedAt: null,
     infoRequestAnsweredAt: null,
+    infoFieldsUpdatedAt: null,
     addedLat: null,
     addedLng: null,
     demotedLastContactAt: null,
@@ -740,6 +741,43 @@ describe('rowToPerson (skip / anchor decoupling)', () => {
 
   describe('photo precedence', () => {
     const THUMB = 'data:image/jpeg;base64,AAAA';
+
+    // The "Updated" pill is derived here, and this is exactly where it went wrong: it read
+    // `infoUpdatedAt`, which means "surface in New and Updated" and is set by things that are not
+    // changes to a person's information (a refreshed avatar; until this was fixed, a plain message
+    // exchange too). These pin the pill to the strict signal.
+    it('should NOT badge someone who was merely surfaced — infoUpdatedAt alone is not an info change', () => {
+      const row = makeRow({ infoUpdatedAt: NOW, infoFieldsUpdatedAt: null });
+
+      const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+      expect(person.recentlyUpdated).toBe(false);
+    });
+
+    it('should badge someone whose information really did change', () => {
+      const row = makeRow({ infoUpdatedAt: NOW, infoFieldsUpdatedAt: NOW });
+
+      const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+      expect(person.recentlyUpdated).toBe(true);
+    });
+
+    it('should badge on the strict stamp even if the surfacing stamp is absent', () => {
+      // The two are independent columns; the pill answers only "did their details change?".
+      const row = makeRow({ infoUpdatedAt: null, infoFieldsUpdatedAt: NOW });
+
+      const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+      expect(person.recentlyUpdated).toBe(true);
+    });
+
+    it('should clear the badge once the short window lapses', () => {
+      const row = makeRow({ infoFieldsUpdatedAt: NOW - 2 * 60 * 60 * 1000 });
+
+      const person = rowToPerson(row, NOW, DEFAULT_CADENCE_DAYS);
+
+      expect(person.recentlyUpdated).toBe(false);
+    });
 
     it('should render the inline thumbnail in preference to the on-disk photo', () => {
       const row = makeRow({ photoUri: 'contact-avatars/p1.png', photoThumb: THUMB });

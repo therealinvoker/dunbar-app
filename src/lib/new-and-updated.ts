@@ -64,17 +64,24 @@ export const RECENTLY_UPDATED_BADGE_MS = 60 * 60 * 1000;
 
 /**
  * PURE: should the Circles "Updated" badge show for this contact? True only within
- * `windowMs` (default {@link RECENTLY_UPDATED_BADGE_MS}, ~1 hour) of the last info
- * update. Same guards as {@link isRecentlyUpdated}: a missing/non-finite stamp is
+ * `windowMs` (default {@link RECENTLY_UPDATED_BADGE_MS}, ~1 hour) of the last change.
+ * Same guards as {@link isRecentlyUpdated}: a missing/non-finite stamp is
  * "not updated"; a future stamp counts as recent (clock-skew tolerant).
+ *
+ * Takes `infoFieldsUpdatedAt` — the stamp set ONLY when a real information field
+ * changed — and NOT the broader `infoUpdatedAt` that also drives New & Updated
+ * membership. The badge asserts "their details changed" to the user, so it has to be
+ * fed by the strict signal: `infoUpdatedAt` is set by a photo-only avatar refresh too,
+ * which is a legitimate reason to surface someone but not to claim their information
+ * changed. See `schema.people.infoFieldsUpdatedAt`.
  */
 export function isRecentlyUpdatedForBadge(
-  infoUpdatedAt: number | null | undefined,
+  infoFieldsUpdatedAt: number | null | undefined,
   now: number,
   windowMs: number = RECENTLY_UPDATED_BADGE_MS,
 ): boolean {
-  if (infoUpdatedAt == null || !Number.isFinite(infoUpdatedAt)) return false;
-  return now - infoUpdatedAt <= windowMs;
+  if (infoFieldsUpdatedAt == null || !Number.isFinite(infoFieldsUpdatedAt)) return false;
+  return now - infoFieldsUpdatedAt <= windowMs;
 }
 
 /**

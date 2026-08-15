@@ -75,6 +75,7 @@ function person(over: Partial<PersonRow> = {}): PersonRow {
     enteredNewAt: null,
     infoUpdatedAt: null,
     infoRequestAnsweredAt: null,
+    infoFieldsUpdatedAt: null,
     addedLat: null,
     addedLng: null,
     demotedLastContactAt: null,
@@ -526,6 +527,48 @@ describe('mergeDatabases — field merge precedence', () => {
 
     expect(result.merged.people[0].contactNote).toBe('Only note');
     expect(result.stats.notesConcatenated).toBe(0);
+  });
+});
+
+describe('mergeDatabases — the "Updated" pill stamp survives a sync', () => {
+  it('should keep the NEWEST info-fields stamp when two devices disagree', () => {
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', infoFieldsUpdatedAt: NOW - 5 * DAY })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', infoFieldsUpdatedAt: NOW })],
+    });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.merged.people[0].infoFieldsUpdatedAt).toBe(NOW);
+  });
+
+  it('should adopt a stamp held by only ONE side', () => {
+    // A friend answering on the phone must still badge on the Mac after the next sync — without this
+    // the stamp would be dropped on whichever device did not receive the answer.
+    const local = snapshot({ people: [person({ id: 'a', email: 'a@x.com', infoFieldsUpdatedAt: null })] });
+    const remote = snapshot({ people: [person({ id: 'a', email: 'a@x.com', infoFieldsUpdatedAt: NOW })] });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.merged.people[0].infoFieldsUpdatedAt).toBe(NOW);
+  });
+
+  it('should stay independent of the broader surfacing stamp', () => {
+    // The two columns answer different questions, so a fresh `infoUpdatedAt` on one side must not
+    // manufacture a badge stamp that nobody wrote.
+    const local = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', infoUpdatedAt: NOW, infoFieldsUpdatedAt: null })],
+    });
+    const remote = snapshot({
+      people: [person({ id: 'a', email: 'a@x.com', infoUpdatedAt: NOW, infoFieldsUpdatedAt: null })],
+    });
+
+    const result = mergeDatabases(local, remote);
+
+    expect(result.merged.people[0].infoUpdatedAt).toBe(NOW);
+    expect(result.merged.people[0].infoFieldsUpdatedAt).toBeNull();
   });
 });
 

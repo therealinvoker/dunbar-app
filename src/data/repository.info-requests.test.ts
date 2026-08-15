@@ -37,7 +37,10 @@ import {
   markInfoRequestExpired,
   markInfoRequestSent,
   markInfoRequestsChecked,
+  setContactDetail,
 } from './repository';
+
+import { isRecentlyUpdatedForBadge } from '@/lib/new-and-updated';
 
 // Live bindings so the mocked module hands out whichever database the current test built.
 let mockClient: SqlJsClient | null = null;
@@ -156,11 +159,13 @@ async function seedSentRequestExpiring(
 function readPersonStamps(id: string): {
   infoUpdatedAt: number | null;
   infoRequestAnsweredAt: number | null;
+  infoFieldsUpdatedAt: number | null;
 } {
   const row = mockDrizzle!
     .select({
       infoUpdatedAt: schema.people.infoUpdatedAt,
       infoRequestAnsweredAt: schema.people.infoRequestAnsweredAt,
+      infoFieldsUpdatedAt: schema.people.infoFieldsUpdatedAt,
     })
     .from(schema.people)
     .where(eq(schema.people.id, id))
@@ -293,6 +298,46 @@ describe('friend-update REQUEST-completion stamp (desktop "Recently updated" sou
     // completion, so it must be excluded from the desktop "Recently updated" section.
     expect(stamps.infoUpdatedAt).toBeGreaterThanOrEqual(floor);
     expect(stamps.infoRequestAnsweredAt).toBeNull();
+  });
+});
+
+describe('the "Updated" pill signal on the friend-answer path', () => {
+  it('a friend filling in their address DOES badge them — this is what the pill is for', async () => {
+    await seedSentRequest('p1', 'tok-badge');
+    const floor = Date.now();
+
+    await applyInfoRequestAnswerByToken('tok-badge', {
+      mailing_address: '8999B Trudy’s Lndg, Whistler, BC, V8E 0G6',
+    });
+
+    const stamps = readPersonStamps('p1');
+    expect(stamps.infoFieldsUpdatedAt).toBeGreaterThanOrEqual(floor);
+    expect(isRecentlyUpdatedForBadge(stamps.infoFieldsUpdatedAt, Date.now())).toBe(true);
+  });
+
+  it('the same holds when the answer is applied by row id', async () => {
+    await seedSentRequest('p1', 'tok-badge-by-id');
+    const [before] = await listInfoRequests({ personId: 'p1' });
+    const floor = Date.now();
+
+    await applyInfoRequestAnswer(before.id, { birthday: { month: 4, day: 12 } });
+
+    expect(readPersonStamps('p1').infoFieldsUpdatedAt).toBeGreaterThanOrEqual(floor);
+  });
+
+  it('an answer where every field was PROTECTED closes the request without badging', async () => {
+    // Truthfulness, same rule as the acknowledgement: the request is answered and the person still
+    // surfaces in New and Updated, but if a manual edit meant nothing could actually be written then
+    // their information did not change and the pill must not say it did.
+    await setContactDetail('p1', 'phone', '+14155550001'); // manual edit → phone is protected
+    await seedSentRequest('p1', 'tok-protected');
+    const floor = Date.now();
+
+    await applyInfoRequestAnswerByToken('tok-protected', { phone: '+14155559999' });
+
+    const stamps = readPersonStamps('p1');
+    expect(stamps.infoRequestAnsweredAt).toBeGreaterThanOrEqual(floor); // request did complete
+    expect(stamps.infoFieldsUpdatedAt).toBeNull(); // but nothing changed → no pill
   });
 });
 

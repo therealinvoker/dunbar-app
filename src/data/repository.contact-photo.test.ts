@@ -17,7 +17,7 @@ import { eq, getTableColumns, getTableName, is } from 'drizzle-orm';
 import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { type SqlJsStatic } from 'sql.js';
 
-import { isRecentlyUpdated } from '@/lib/new-and-updated';
+import { isRecentlyUpdated, isRecentlyUpdatedForBadge } from '@/lib/new-and-updated';
 
 import { DDL } from './ddl';
 import * as schema from './schema';
@@ -108,6 +108,7 @@ function readPerson(id: string): {
   photoThumb: string | null;
   infoUpdatedAt: number | null;
   infoRequestAnsweredAt: number | null;
+  infoFieldsUpdatedAt: number | null;
 } {
   const row = mockDrizzle!
     .select({
@@ -115,6 +116,7 @@ function readPerson(id: string): {
       photoThumb: schema.people.photoThumb,
       infoUpdatedAt: schema.people.infoUpdatedAt,
       infoRequestAnsweredAt: schema.people.infoRequestAnsweredAt,
+      infoFieldsUpdatedAt: schema.people.infoFieldsUpdatedAt,
     })
     .from(schema.people)
     .where(eq(schema.people.id, id))
@@ -150,6 +152,9 @@ describe('applyContactPhotoUpdate (Capability A — photo change → friend upda
     // Avatar poll is NOT a request completion → must never populate the desktop
     // "Recently updated" source stamp.
     expect(person.infoRequestAnsweredAt).toBeNull();
+    // …and it is not an INFORMATION change either, so the "Updated" pill stays off.
+    expect(person.infoFieldsUpdatedAt).toBeNull();
+    expect(isRecentlyUpdatedForBadge(person.infoFieldsUpdatedAt, Date.now())).toBe(false);
   });
 
   it('should replace an existing photo when the contact poster changes', async () => {
@@ -221,5 +226,96 @@ describe('applyInfoAnswerToPerson photo (Capability B — shared vCard avatar, f
     expect(applied).toBe(false); // nothing else to apply, photo protected → no-op
     expect(person.photoUri).toBe(PHOTO_A); // existing avatar untouched
     expect(person.infoUpdatedAt).toBeNull(); // no stamp
+  });
+});
+
+/**
+ * The "Updated" pill must mean ONE thing: this person's contact information changed. It used to be
+ * derived from `infoUpdatedAt`, which is really "surface them in New and Updated" — a broader idea that
+ * a photo refresh legitimately sets. So the pill appeared for people whose details had not changed.
+ *
+ * These assert the two stamps have genuinely come apart: the surfacing stamp keeps its old behavior on
+ * every path, while the badge stamp is set only by a real field write.
+ */
+describe('the "Updated" pill means an INFORMATION change, not merely "surfaced"', () => {
+  const badgeOn = (id: string): boolean =>
+    isRecentlyUpdatedForBadge(readPerson(id).infoFieldsUpdatedAt, Date.now());
+
+  it('a photo-only refresh surfaces the friend but does NOT badge them', async () => {
+    // The avatar poll's whole purpose is the New and Updated surfacing, so that must survive; it is only
+    // the claim "their information changed" that was wrong.
+    seedPerson('p1', { photoUri: null });
+
+    await applyContactPhotoUpdate('p1', PHOTO_A);
+
+    const person = readPerson('p1');
+    expect(isRecentlyUpdated(person.infoUpdatedAt, Date.now())).toBe(true); // still surfaced
+    expect(badgeOn('p1')).toBe(false); // but not announced as updated
+  });
+
+  it('a photo-only SHARED CARD surfaces the friend but does NOT badge them', async () => {
+    seedPerson('p1', { photoUri: null });
+
+    await applyInfoAnswerToPerson('p1', { photo: PHOTO_A });
+
+    expect(isRecentlyUpdated(readPerson('p1').infoUpdatedAt, Date.now())).toBe(true);
+    expect(badgeOn('p1')).toBe(false);
+  });
+
+  it('a real ADDRESS from a shared card DOES badge them', async () => {
+    seedPerson('p1');
+    const floor = Date.now();
+
+    const applied = await applyInfoAnswerToPerson('p1', {
+      mailing_address: '8999B Trudy’s Lndg, Whistler, BC, V8E 0G6',
+    });
+
+    const person = readPerson('p1');
+    expect(applied).toBe(true);
+    expect(person.infoFieldsUpdatedAt).toBeGreaterThanOrEqual(floor);
+    expect(badgeOn('p1')).toBe(true);
+  });
+
+  it('a real BIRTHDAY DOES badge them', async () => {
+    seedPerson('p1');
+
+    const applied = await applyInfoAnswerToPerson('p1', { birthday: { month: 4, day: 12 } });
+
+    expect(applied).toBe(true);
+    expect(badgeOn('p1')).toBe(true);
+  });
+
+  it('a real NAME change DOES badge them', async () => {
+    seedPerson('p1');
+
+    const applied = await applyInfoAnswerToPerson('p1', { name: 'Ada Lovelace' });
+
+    expect(applied).toBe(true);
+    expect(badgeOn('p1')).toBe(true);
+  });
+
+  it('a real EMAIL / PHONE DOES badge them', async () => {
+    seedPerson('p1');
+
+    const applied = await applyInfoAnswerToPerson('p1', {
+      email: 'ada@example.com',
+      phone: '+15551234567',
+    });
+
+    expect(applied).toBe(true);
+    expect(badgeOn('p1')).toBe(true);
+  });
+
+  it('an address AND a photo together badge them — the photo does not cancel the real change', async () => {
+    seedPerson('p1', { photoUri: null });
+
+    await applyInfoAnswerToPerson('p1', {
+      photo: PHOTO_A,
+      mailing_address: 'Vancouver, BC, Canada',
+    });
+
+    const person = readPerson('p1');
+    expect(person.photoUri).toBe(PHOTO_A);
+    expect(badgeOn('p1')).toBe(true);
   });
 });
