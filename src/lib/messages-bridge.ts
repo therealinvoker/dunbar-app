@@ -62,6 +62,20 @@ export type ThreadImageAttachment = {
   height?: number;
 };
 
+/**
+ * A contact card (`.vcf`) someone shared in the conversation, rendered as a chip in the bubble.
+ *
+ * Carries only the shared person's NAME, read from the attachment's transfer name — the card's own
+ * fields are deliberately not surfaced here. A shared card frequently describes a THIRD PARTY (a friend
+ * passing along their brother's details), so the conversation view names who was shared and stops
+ * there; deciding whether those details belong to anyone in Dunbar is the vCard sweep's job, under its
+ * own identity checks.
+ */
+export type ThreadContactCard = {
+  /** The shared person's display name; '' when the card was transferred without a usable name. */
+  name: string;
+};
+
 /** One item in a person's combined Messages + WhatsApp conversation timeline (`messagesThread.js`). */
 export type ThreadItem = {
   /** Stable id `"<source>:<rowid>"` — also the highlight/scroll target when it is the focus. */
@@ -91,6 +105,11 @@ export type ThreadItem = {
    * a text-only message. See {@link ThreadImageAttachment}.
    */
   attachments?: ThreadImageAttachment[];
+  /**
+   * Contact cards shared in this message. Absent/empty for an ordinary message. A message carrying
+   * ONLY a card has empty `text` — see {@link ThreadContactCard}.
+   */
+  contactCards?: ThreadContactCard[];
 };
 
 /** The envelope returned by the thread bridge (and the {@link getThread} wrapper). */

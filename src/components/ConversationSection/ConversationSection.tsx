@@ -25,7 +25,7 @@ import {
   openDesktopTextComposer,
   sendDesktopMessage,
 } from '@/lib/desktop-text';
-import { calendarDaysBetween } from '@/lib/format';
+import { calendarDaysBetween, initialsFromName } from '@/lib/format';
 import { buildImessageUrl } from '@/lib/imessage';
 import {
   getThread as defaultGetThread,
@@ -1046,13 +1046,24 @@ function MessageRow({
   // Inline image attachments (photos): rendered as bounded, rounded thumbnails inside the bubble,
   // above the message text (which is preserved as-is). Guarded to entries with a usable url.
   const images = (item.attachments ?? []).filter((a) => a && typeof a.url === 'string' && !!a.url);
+  // Shared contact cards (.vcf). Rendered as a named chip rather than left to the text path: a
+  // card-only message has no text at all, which is what used to draw a bubble containing nothing but a
+  // timestamp. The chip names WHO was shared — often a third party, so it deliberately claims nothing
+  // about the sender.
+  const contactCards = (item.contactCards ?? []).filter((c) => !!c);
   // A screen-reader label that names the source, and — for group rows — the group and the sender. An
   // emoji-only fallback row reads as a reaction; a reacted-to message appends its reactions naturally.
+  // A card-only message has no text, so spell the card out instead — otherwise the row would announce
+  // itself as an empty message, the audible form of the blank bubble.
+  const cardsLabel = contactCards
+    .map((c) => (c.name && c.name.trim() ? `shared ${c.name.trim()}'s contact card` : 'shared a contact card'))
+    .join('; ');
+  const bodyLabel = [cardsLabel, item.text].filter(Boolean).join(': ');
   const label = reactionOnly
     ? `${sourceLabel} reaction${isMe ? ' from you' : ''}: reacted ${reactionsText}`
     : (isGroup
-        ? `${sourceLabel} group ${groupName} message from ${sender}: ${item.text}`
-        : `${sourceLabel} message${isMe ? ' from you' : ''}: ${item.text}`) +
+        ? `${sourceLabel} group ${groupName} message from ${sender}: ${bodyLabel}`
+        : `${sourceLabel} message${isMe ? ' from you' : ''}: ${bodyLabel}`) +
       (hasReactions ? ` · reactions: ${reactionsText}` : '');
 
   // The source badge + bubble are identical for every row kind; only the row WRAPPER differs (which
@@ -1108,6 +1119,24 @@ function MessageRow({
                   accessibilityRole="image"
                   accessibilityLabel={alt}
                 />
+              );
+            })}
+            {contactCards.map((card, i) => {
+              const who = card.name && card.name.trim() ? card.name.trim() : 'Contact card';
+              return (
+                <View key={`${item.id}:card:${i}`} style={styles.contactCard}>
+                  <View style={styles.contactCardAvatar}>
+                    <Body style={styles.contactCardInitials}>
+                      {card.name && card.name.trim() ? initialsFromName(card.name) : '?'}
+                    </Body>
+                  </View>
+                  <View style={styles.contactCardMeta}>
+                    <Body style={[styles.contactCardName, isMe && styles.bubbleTextMe]} numberOfLines={1}>
+                      {who}
+                    </Body>
+                    <Muted style={styles.contactCardKind}>Contact card</Muted>
+                  </View>
+                </View>
               );
             })}
             {item.text ? (
@@ -1306,6 +1335,45 @@ const makeStyles = (c: Palette) =>
       borderRadius: Radius.sm,
       marginBottom: 4,
       backgroundColor: c.surface,
+    },
+    // A shared contact card, as a chip inside the bubble: initials disc + who the card is for. Laid
+    // out like the card it represents rather than like text, so a card-only message plainly reads as
+    // "someone was shared" instead of the blank bubble this replaced.
+    contactCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.sm,
+      paddingVertical: Spacing.xs,
+      paddingHorizontal: Spacing.sm,
+      marginBottom: 4,
+      borderRadius: Radius.sm,
+      backgroundColor: c.surface,
+    },
+    contactCardAvatar: {
+      width: 28,
+      height: 28,
+      borderRadius: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: c.accentSoft,
+    },
+    contactCardInitials: {
+      fontSize: 11,
+      lineHeight: 14,
+      color: c.accent,
+    },
+    // Takes the remaining width so a long name truncates inside the bubble instead of stretching it.
+    contactCardMeta: {
+      flexShrink: 1,
+    },
+    contactCardName: {
+      fontSize: 14,
+      lineHeight: 19,
+      color: c.ink,
+    },
+    contactCardKind: {
+      fontSize: 11,
+      lineHeight: 14,
     },
     bubbleText: {
       fontSize: 14,

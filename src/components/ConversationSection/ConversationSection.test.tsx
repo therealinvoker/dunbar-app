@@ -1322,3 +1322,82 @@ describe('ConversationSection message links', () => {
     expect(merged.height).toBeUndefined();
   });
 });
+
+// A friend sharing a contact card used to render as an empty bubble: chat.db stores such a message
+// with no text of its own, only the invisible U+FFFC marker where the attachment sits. The reader now
+// strips that marker and passes the card through, so these cover the rendering half of the fix.
+describe('shared contact cards', () => {
+  it('renders a NAMED chip for a shared card instead of an empty bubble', async () => {
+    const fetchThread = jest.fn().mockResolvedValue(
+      makeResult({
+        items: [item({ id: 'messages:50', text: '', contactCards: [{ name: 'Ethan Reid' }] })],
+      }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ryan" fetchThread={fetchThread} />,
+    );
+
+    expect(hasText(tree, 'Ethan Reid')).toBe(true);
+    expect(hasText(tree, 'Contact card')).toBe(true);
+    // Initials stand in for the avatar Messages itself shows.
+    expect(hasText(tree, 'ER')).toBe(true);
+  });
+
+  it('announces the shared person to assistive tech rather than an empty message', async () => {
+    const fetchThread = jest.fn().mockResolvedValue(
+      makeResult({
+        items: [item({ id: 'messages:50', text: '', contactCards: [{ name: 'Ethan Reid' }] })],
+      }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ryan" fetchThread={fetchThread} />,
+    );
+
+    expect(bubbleLabels(tree)).toEqual(["Messages message: shared Ethan Reid's contact card"]);
+  });
+
+  it('keeps a caption sent alongside the card', async () => {
+    const fetchThread = jest.fn().mockResolvedValue(
+      makeResult({
+        items: [
+          item({ id: 'messages:51', text: "Here's his number", contactCards: [{ name: 'Ethan Reid' }] }),
+        ],
+      }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ryan" fetchThread={fetchThread} />,
+    );
+
+    expect(hasText(tree, 'Ethan Reid')).toBe(true);
+    expect(hasText(tree, "Here's his number")).toBe(true);
+  });
+
+  it('falls back to a generic label for a card transferred without a name', async () => {
+    const fetchThread = jest.fn().mockResolvedValue(
+      makeResult({ items: [item({ id: 'messages:52', text: '', contactCards: [{ name: '' }] })] }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ryan" fetchThread={fetchThread} />,
+    );
+
+    expect(hasText(tree, 'Contact card')).toBe(true);
+    expect(bubbleLabels(tree)).toEqual(['Messages message: shared a contact card']);
+  });
+
+  it('leaves ordinary messages untouched', async () => {
+    const fetchThread = jest.fn().mockResolvedValue(
+      makeResult({ items: [item({ id: 'messages:53', text: 'Did you find the bbq?' })] }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ryan" fetchThread={fetchThread} />,
+    );
+
+    expect(hasText(tree, 'Did you find the bbq?')).toBe(true);
+    expect(hasText(tree, 'Contact card')).toBe(false);
+  });
+});
