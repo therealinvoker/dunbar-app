@@ -506,4 +506,140 @@ describe('listPeople — incremental circle-move fold', () => {
     expect(after.fullReloads).toBe(before.fullReloads + 1);
     expect(after.incrementalFolds).toBe(before.incrementalFolds);
   });
+
+  // ── events-in-flight gate: trust the COMPLETE observed stream, not an exact count ──
+  //
+  // The device freeze was a ~600ms full people scan on nearly every background poll, because iOS
+  // delivers the SQLite change stream a hair AHEAD of `total_changes()` — the device log is full of
+  // `SCAN cause=events-in-flight … delta=19 seenAll=20` where every one of those 20 events was a
+  // people-IRRELEVANT table (a settings cursor + 19 info-request rows). The old gate demanded
+  // `seenAll === delta` and bailed to a scan on the +1 skew. The fold now bails ONLY while the stream is
+  // INCOMPLETE (`seenAll < delta`, something genuinely un-delivered); once it is complete it trusts the
+  // per-table classification, so an all-irrelevant burst folds no matter the exact counts.
+
+  it('should reuse the snapshot when the observed stream runs AHEAD of the counter (all irrelevant)', async () => {
+    await listPeople(); // baseline snapshot
+    const before = __getPeopleReloadStats();
+
+    // One real people-irrelevant write (delta = 1) but TWO delivered change events for it — the exact
+    // `delta=1 seenAll=2` skew the device log shows. Nothing touched a people input, so reuse.
+    mockDrizzle!
+      .insert(schema.settings)
+      .values({ key: 'sync_cursor', value: String(NOW) })
+      .run();
+    __notePeopleTableChangeForTest('settings');
+    __notePeopleTableChangeForTest('settings');
+    bumpVersion();
+
+    const people = await listPeople();
+    const after = __getPeopleReloadStats();
+
+    expect(people.length).toBe(3);
+    expect(after.fullReloads).toBe(before.fullReloads); // (a) folded, NOT rescanned
+    expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
+  });
+
+  it('should still full-scan while a change is genuinely un-observed (seenAll < delta)', async () => {
+    await listPeople();
+    const before = __getPeopleReloadStats();
+
+    // A real write advances the counter, but its change event has NOT been delivered yet, so the stream
+    // is INCOMPLETE — we can't prove it missed the people inputs (it could be an add whose event is in
+    // flight), so the fold must fall back to a scan rather than risk folding past it.
+    mockDrizzle!
+      .insert(schema.settings)
+      .values({ key: 'sync_cursor', value: String(NOW) })
+      .run();
+    // deliberately DO NOT feed the event → seenAll stays behind delta
+    bumpVersion();
+
+    await listPeople();
+    const after = __getPeopleReloadStats();
+
+    expect(after.fullReloads).toBe(before.fullReloads + 1); // conservative: scanned
+    expect(__getLastScanCause()?.cause).toBe('events-in-flight');
+  });
+
+  it('should still full-scan a genuine people edit even when the stream runs ahead of the counter', async () => {
+    await listPeople();
+    const before = __getPeopleReloadStats();
+
+    // Stream COMPLETE and even ahead (the people event + a duplicate), so the in-flight gate passes —
+    // but an observed people-input change with no recorded move must STILL force the scan. (b)
+    mockDrizzle!
+      .update(schema.people)
+      .set({ name: 'Carl E. Sagan' })
+      .where(eq(schema.people.id, 'p3'))
+      .run();
+    __notePeopleTableChangeForTest('people');
+    __notePeopleTableChangeForTest('people');
+    bumpVersion();
+
+    const moved = await findPerson('p3');
+    const after = __getPeopleReloadStats();
+
+    expect(moved?.name).toBe('Carl E. Sagan'); // reflected immediately
+    expect(after.fullReloads).toBe(before.fullReloads + 1);
+    expect(__getLastScanCause()?.cause).toBe('input>recorded');
+  });
+
+  it('should still fold a recorded circle move when the stream runs ahead (irrelevant extra)', async () => {
+    await listPeople();
+    const before = __getPeopleReloadStats();
+
+    // A real circle move (records a patch, writes the people row) racing a background settings write
+    // whose events run ahead of the counter. The move folds; the irrelevant churn is folded past. (c)/(d)
+    await setCircleQuiet('p3', 'friends');
+    __notePeopleTableChangeForTest('people'); // the move's own event
+    mockDrizzle!
+      .insert(schema.settings)
+      .values({ key: 'sync_cursor', value: String(NOW) })
+      .run();
+    __notePeopleTableChangeForTest('settings');
+    __notePeopleTableChangeForTest('settings'); // stream ahead
+    bumpVersion();
+
+    const moved = await findPerson('p3');
+    const after = __getPeopleReloadStats();
+
+    expect(moved?.circle).toBe('friends');
+    expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
+    expect(after.fullReloads).toBe(before.fullReloads);
+  });
+
+  // The exact device steady-state: a poll writes a settings cursor + a batch of info-request rows, all
+  // people-irrelevant, with the stream running one ahead. This is the `delta=19 seenAll=20` line that
+  // used to fire a ~600ms `computePeople … fullscan` on every poll. It must now fold in O(1).
+  it('should NOT full-scan on the steady-state background poll storm (settings + info_requests)', async () => {
+    await listPeople(); // baseline snapshot
+    const before = __getPeopleReloadStats();
+
+    mockDrizzle!.insert(schema.settings).values({ key: 'poll_cursor', value: String(NOW) }).run();
+    __notePeopleTableChangeForTest('settings');
+    for (let i = 0; i < 19; i += 1) {
+      mockDrizzle!
+        .insert(schema.infoRequests)
+        .values({
+          id: `ir-${i}`,
+          personId: 'p1',
+          token: `tok-${i}`,
+          fieldsJson: '[]',
+          medium: 'text',
+          sentAt: NOW,
+          expiresAt: NOW,
+        })
+        .run();
+      __notePeopleTableChangeForTest('info_requests');
+    }
+    // One extra delivered event models the iOS stream/counter skew (seenAll = delta + 1).
+    __notePeopleTableChangeForTest('info_requests');
+    bumpVersion();
+
+    await listPeople();
+    const after = __getPeopleReloadStats();
+
+    expect(after.fullReloads).toBe(before.fullReloads); // the freeze path is gone
+    expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
+    expect(__getLastScanCause()?.cause).not.toBe('events-in-flight');
+  });
 });

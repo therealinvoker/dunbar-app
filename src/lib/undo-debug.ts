@@ -25,8 +25,21 @@
 import { Platform } from 'react-native';
 import * as Updates from 'expo-updates';
 
-/** Master switch. When false every helper is a no-op and no forwarding happens. */
-export const UNDO_DEBUG = true;
+/**
+ * Master switch. When false every helper is a no-op — no `Date.now()`, no string work, no ring-buffer
+ * write, no stall-watchdog timer and no LAN POST to {@link DEBUG_LOG_URL}.
+ *
+ * SHIPPED OFF. In the app bundle this evaluates to `false`, so the whole diagnostic (which the 1.4.19
+ * build left armed, POSTing over the LAN and running the heartbeat timer) is inert on device. It is
+ * left ON only under Jest — where `JEST_WORKER_ID` is always set and a real device never is — so the
+ * diagnostic's own suites keep exercising the armed forwarder/watchdog/`PERF` paths exactly as they did
+ * when the flag was a plain `true`. This is the "flip the flag off" the shipped app needs without
+ * silencing the tests that cover the scaffolding. Delete this file + its call-sites to remove the
+ * diagnostic entirely.
+ */
+export const UNDO_DEBUG =
+  typeof process !== 'undefined' &&
+  !!(process as { env?: Record<string, string | undefined> }).env?.JEST_WORKER_ID;
 
 export type UndoDebugEvent = { at: number; line: string };
 

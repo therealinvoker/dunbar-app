@@ -985,9 +985,20 @@ function tryFoldCirclePatches(): Person[] | null {
     const seenAll = changeSeqAll - snap.changeSeqAll;
     const seenInput = changeSeqInput - snap.changeSeqInput;
     const seenUnknown = changeSeqUnknown - snap.changeSeqUnknown;
-    // (1) Every row-change must have been observed + classified (no listener, or
-    // events still in flight → we can't prove it, so scan).
-    if (seenAll !== delta)
+    // (1) We must have observed AT LEAST as many row-changes as `total_changes()` reports before the
+    // per-table classification is trustworthy: while `seenAll < delta` some row-change is still
+    // un-delivered and could be ANYTHING (a people edit we would wrongly fold past), so scan.
+    //
+    // We do NOT require exact equality. On iOS the native change stream is skewed against
+    // `total_changes()`: an event routinely arrives for a row the counter had ALREADY tallied at
+    // snapshot time, so the observed count runs a hair AHEAD of the delta. The device log is full of
+    // `delta=19 seenAll=20` (a settings + 19 info_request poll writes — every one a people-IRRELEVANT
+    // table), and the old exact `seenAll !== delta` gate turned each of those into a ~600ms full scan on
+    // an 8.3k-person list even though NOTHING touched a people input. Once `seenAll >= delta` nothing is
+    // in flight, so the stream is COMPLETE and gates (2)/(3) below decide on the fully-classified set —
+    // a genuine people/touchpoint/circle write since the snapshot still shows up as `seenInput`/
+    // `seenUnknown` and correctly forces the scan, so this never folds past a real change.
+    if (seenAll < delta)
       return noteScanCause('events-in-flight', `delta=${delta} seenAll=${seenAll} recorded=${recorded}`);
     // (2) A table we don't recognise changed — assume it could affect the list.
     if (seenUnknown !== 0)

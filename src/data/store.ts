@@ -319,6 +319,25 @@ let softTimer: ReturnType<typeof setTimeout> | null = null;
 const SOFT_EMIT_MS = 140;
 
 /**
+ * Trailing-debounce timer + window for the BOOKKEEPING-ONLY refresh path (see {@link emitBookkeepingSoon}).
+ *
+ * A pure {@link BOOKKEEPING_TABLES} write — overwhelmingly the paired-desktop `last_synced_at` heartbeat
+ * that `updatePairedDesktopConnection` stamps on EVERY foreground sync pass — carries no user data and
+ * feeds only the Settings "last synced …" label ({@link usePairedDesktop}), which does not need
+ * sub-second freshness. Routing it through the 140ms {@link emitSoon} was a measured people-list hog on
+ * an 8.3k-person DB: the heartbeat bumps the store, the reload runs, and the fold cannot yet prove the
+ * churn was irrelevant because iOS has not delivered the row's change event (640–840ms late) — so it
+ * full-scans (`SCAN cause=events-in-flight tables=[paired_desktop…]`/`tables=[none] delta=1 seenAll=0`
+ * in the device log). Debouncing this path just PAST that delivery latency does two things at once: the
+ * heartbeat's own change event arrives and is classified BEFORE the bump fires, so the people reload
+ * folds in O(1) instead of scanning, and a burst of heartbeats collapses into at most one refresh per
+ * window. A concurrent non-bookkeeping event still takes the fast {@link emitSoon} path and supersedes
+ * this timer (see {@link fire}), so nothing user-facing is ever delayed by it.
+ */
+let bookkeepingTimer: ReturnType<typeof setTimeout> | null = null;
+const BOOKKEEPING_EMIT_MS = 1000;
+
+/**
  * SQLite's `total_changes()` as of the last {@link fire}, or null before the first one (and on any
  * platform without the counter). The baseline that tells a genuine write apart from the change-event
  * ECHO of one already rendered — see {@link isRedundantChangeEcho}.
@@ -410,11 +429,15 @@ export function __resetRunawayBumpDetector(): void {
 }
 
 function fire(): void {
-  // A real (immediate or coalesced) bump supersedes any pending soft emit so we
-  // never double-fire for the same logical change.
+  // A real (immediate or coalesced) bump supersedes any pending soft emit — and any pending
+  // bookkeeping-only emit — so we never double-fire for the same logical change.
   if (softTimer) {
     clearTimeout(softTimer);
     softTimer = null;
+  }
+  if (bookkeepingTimer) {
+    clearTimeout(bookkeepingTimer);
+    bookkeepingTimer = null;
   }
   version += 1;
   // Baseline the echo filter BEFORE notifying: a listener that writes during its own re-render must
@@ -446,6 +469,31 @@ function emitSoon(): void {
   }, SOFT_EMIT_MS);
 }
 
+/**
+ * Coalesced emit for a BOOKKEEPING-ONLY write burst, on a longer window than {@link emitSoon} so the
+ * write's own (late-delivered) change event is classified before the bump fires and the people reload
+ * folds instead of full-scanning (see {@link BOOKKEEPING_EMIT_MS}).
+ *
+ * A faster path always wins: if a normal soft emit is already pending, that bump (≤140ms away) will
+ * refresh everyone including this bookkeeping row, so we don't also arm the slow timer; and any
+ * subsequent {@link emitSoon}/{@link fire} clears this timer. The window RE-ARMS on each bookkeeping
+ * event (trailing debounce), so a steady heartbeat settles to one refresh per window rather than one
+ * per event.
+ */
+function emitBookkeepingSoon(): void {
+  if (batchDepth > 0) {
+    pending = true;
+    return;
+  }
+  // A normal (fast) refresh is already scheduled; it covers this row too, so don't arm the slow path.
+  if (softTimer) return;
+  if (bookkeepingTimer) clearTimeout(bookkeepingTimer);
+  bookkeepingTimer = setTimeout(() => {
+    bookkeepingTimer = null;
+    fire();
+  }, BOOKKEEPING_EMIT_MS);
+}
+
 if (expoDb) {
   // Debounced UI bump on ANY write (Settings' "last synced" row needs to refresh on a bookkeeping
   // write too), but the USER-DATA counter advances only for non-bookkeeping tables so a `paired_desktop`
@@ -455,7 +503,8 @@ if (expoDb) {
   // key-by-key inside the synced `settings` table (see `data/device-local-settings.ts`) — which the
   // WRITE has to declare via its own scope, because this event carries only a table name, never the key.
   addDatabaseChangeListener((event) => {
-    if (!BOOKKEEPING_TABLES.has(event.tableName)) {
+    const isBookkeeping = BOOKKEEPING_TABLES.has(event.tableName);
+    if (!isBookkeeping) {
       userDataEventCount += 1;
       if (syncSnapshotApplyDepth > 0 || deviceLocalSettingWriteDepth > 0) {
         // Inline delivery: the open scope covers it, and the scope's own accounting sees this event so
@@ -482,6 +531,15 @@ if (expoDb) {
     // Drop the late echo of a write whose own `bumpVersion()` already refreshed every subscriber —
     // otherwise one circle pick pays the whole reload cascade twice (see {@link isRedundantChangeEcho}).
     if (isRedundantChangeEcho(lastFiredRowTotal, readTotalRowChanges())) return;
+    // A pure per-device bookkeeping write (the paired-desktop `last_synced_at` heartbeat and friends)
+    // refreshes only the Settings "last synced" label, so it takes the longer-debounced path: the delay
+    // lets its late-delivered change event classify BEFORE the bump, so the people reload folds in O(1)
+    // instead of full-scanning, and a heartbeat burst collapses to one refresh (see
+    // {@link emitBookkeepingSoon}). Anything carrying user data keeps the fast path.
+    if (isBookkeeping) {
+      emitBookkeepingSoon();
+      return;
+    }
     emitSoon();
   });
 }

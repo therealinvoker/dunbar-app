@@ -90,17 +90,34 @@ function useDbValue<T>(
   initial: T,
   deps: unknown[] = [],
   label?: string,
+  // Defer the loader until after interactions/animations settle, so a tab press or navigation paints
+  // (and the touch that triggered it is handled) BEFORE a potentially heavy synchronous scan runs on
+  // the JS thread. On for the landing-surface hogs (`usePeople`/`useTodayData`): at 8.3k contacts the
+  // first `listPeople`/`getTodayData` scan is ~600ms+, and running it inline in the mount effect blocked
+  // the Today tab's own transition. Mirrors {@link useDbValueWithStatus}, which already defers; kept opt
+  // in so the many cheap single-row loaders (`getSetting`, `getPerson`) still populate on the next tick.
+  defer = false,
 ): T {
   const version = useSyncExternalStore(subscribe, getVersion, getVersion);
   const [value, setValue] = useState<T>(initial);
 
   useEffect(() => {
     let alive = true;
-    trackLoad(loadLabel(loader, label), loader).then((v) => {
-      if (alive) setValue(v);
-    });
+    const start = (): void => {
+      trackLoad(loadLabel(loader, label), loader).then((v) => {
+        if (alive) setValue(v);
+      });
+    };
+    if (!defer) {
+      start();
+      return () => {
+        alive = false;
+      };
+    }
+    const task = InteractionManager.runAfterInteractions(start);
     return () => {
       alive = false;
+      task.cancel();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [version, ...deps]);
@@ -168,7 +185,10 @@ function useDbValueWithStatus<T>(
 }
 
 export function usePeople(): Person[] {
-  return useDbValue(listPeople, []);
+  // Deferred: the whole-list load is the single biggest synchronous scan in the app (~600ms+ at 8.3k
+  // contacts on a cold mount), so let the screen paint before it runs. Steady-state bumps fold in O(1)
+  // (see `tryFoldCirclePatches`); this only moves the FIRST scan off the interaction frame.
+  return useDbValue(listPeople, [], [], undefined, true);
 }
 
 /**
@@ -248,7 +268,9 @@ export function useAllTags(): PersonTagAssociation[] {
 
 const EMPTY_TODAY: TodayData = { nudges: [], alsoThisWeek: [], drifting: 0 };
 export function useTodayData(): TodayData {
-  return useDbValue(getTodayData, EMPTY_TODAY);
+  // Deferred alongside `usePeople`: `getTodayData` scans the whole people set to build the day's nudges,
+  // so it must not run inline on the Today tab's mount/transition. Paint first, then compute.
+  return useDbValue(getTodayData, EMPTY_TODAY, [], undefined, true);
 }
 
 const EMPTY_INSIGHTS: InsightsData = {

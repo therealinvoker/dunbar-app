@@ -176,3 +176,88 @@ describe('store change-event echo suppression', () => {
     expect(notified).toBe(1);
   });
 });
+
+/**
+ * Fix #2 — coalescing the background bookkeeping bump storm (the paired-desktop `last_synced_at`
+ * heartbeat stamped on EVERY foreground sync pass). Its only reactive reader is the Settings "last
+ * synced" label, so it takes a longer-debounced refresh path: the delay lets its late-delivered change
+ * event classify BEFORE the bump, so the people reload folds instead of full-scanning, and a burst
+ * collapses into one refresh. A user-data write always takes the fast path and supersedes it — the
+ * point being that this can only ever DELAY a bookkeeping-only refresh, never drop a real change.
+ */
+describe('store bookkeeping-only bump coalescing', () => {
+  /** Must match `BOOKKEEPING_EMIT_MS` in store.ts. */
+  const BOOKKEEPING_EMIT_MS = 1000;
+
+  let notified: number;
+  let unsubscribe: () => void;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    notified = 0;
+    unsubscribe = subscribe(() => {
+      notified += 1;
+    });
+    // Baseline the echo filter so subsequent deferred writes are seen as real (counter-advancing).
+    bumpVersion();
+    notified = 0;
+  });
+
+  afterEach(() => {
+    unsubscribe();
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  it('should NOT fire a heartbeat on the fast window, but fire on the longer bookkeeping window', () => {
+    const deliver = writeDeferred('paired_desktop', 1);
+    deliver();
+
+    // The 140ms fast window elapses — a bookkeeping-only refresh must not have fired yet.
+    jest.advanceTimersByTime(SOFT_EMIT_MS + 1);
+    expect(notified).toBe(0);
+
+    // It settles on the longer window (so the row's change event has time to classify first).
+    jest.advanceTimersByTime(BOOKKEEPING_EMIT_MS);
+    expect(notified).toBe(1);
+  });
+
+  it('should collapse a burst of heartbeats into a single refresh', () => {
+    for (let i = 0; i < 5; i += 1) {
+      const deliver = writeDeferred('paired_desktop', 1);
+      deliver();
+      jest.advanceTimersByTime(100); // still inside the window; each event re-arms the trailing timer
+    }
+    expect(notified).toBe(0);
+
+    jest.advanceTimersByTime(BOOKKEEPING_EMIT_MS);
+    expect(notified).toBe(1); // one refresh for the whole burst
+  });
+
+  it('should let a user-data write take the fast path and supersede a pending heartbeat', () => {
+    const beat = writeDeferred('paired_desktop', 1);
+    beat(); // arms the slow bookkeeping timer
+    const edit = writeDeferred('people', 1);
+    edit(); // a real user-data write → fast path
+
+    jest.advanceTimersByTime(SOFT_EMIT_MS + 1);
+    expect(notified).toBe(1); // fast bump fired, covering the heartbeat row too
+
+    // The fast bump cleared the slow timer, so no second (redundant) refresh follows.
+    jest.advanceTimersByTime(BOOKKEEPING_EMIT_MS);
+    expect(notified).toBe(1);
+  });
+
+  it('should never DROP a real user-data change that follows a heartbeat', () => {
+    const beat = writeDeferred('paired_desktop', 1);
+    beat();
+    jest.advanceTimersByTime(BOOKKEEPING_EMIT_MS + 1); // heartbeat refresh settles
+    expect(notified).toBe(1);
+
+    // A genuine edit afterwards still notifies on its own fast path.
+    const edit = writeDeferred('touchpoints', 1);
+    edit();
+    jest.advanceTimersByTime(SOFT_EMIT_MS + 1);
+    expect(notified).toBe(2);
+  });
+});
