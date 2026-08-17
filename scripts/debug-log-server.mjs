@@ -14,6 +14,28 @@
  *   - appends each record as ONE JSON line to debug-logs/undo-<YYYY-MM-DD>.log,
  *   - pretty-prints each record to stdout so it is readable live in the terminal.
  *
+ * ── THREE TRAPS THAT COST FIVE CAPTURE ATTEMPTS ─────────────────────────────
+ * All three fail the same way — the phone posts into the void, the forwarder
+ * swallows the error by design, and the log file stays empty, which is
+ * indistinguishable from "the app emitted nothing". Check all three before
+ * concluding the instrumentation is broken.
+ *
+ *   1. RUN IT IN A REAL TERMINAL THAT PERSISTS. Backgrounding this inside an
+ *      agent/tooling shell gets the process reaped when that shell's command
+ *      finishes, so the server is gone by the time the phone posts. Open a
+ *      terminal window, run it in the foreground, and leave it there for the
+ *      whole capture.
+ *   2. THE LISTENER MUST BE DUAL-STACK. Bonjour advertises this host with AAAA
+ *      records alongside the A record and iOS prefers IPv6, so an IPv4-only
+ *      `0.0.0.0` bind gets connection-refused for every POST. Hence `HOST`
+ *      below is `::` (see the comment there).
+ *   3. THE PHONE MUST TARGET THE mDNS HOSTNAME, NOT AN IP. This Mac's DHCP
+ *      address moves (192.168.1.105 → .59 → .87 over two days) and an IP baked
+ *      into a shipped bundle cannot follow it. `DEBUG_LOG_URL` in
+ *      `src/lib/undo-debug.ts` therefore falls back to a `.local` name, which
+ *      is re-resolved on every lookup. The banner prints the hostname the app
+ *      must match.
+ *
  * Nothing here is part of the shipped app; delete with the rest of the diagnostic.
  */
 
@@ -113,11 +135,10 @@ async function persist(record) {
 function printRecord(record) {
   const at = stamp();
   const updateId = record.updateId ?? 'null';
-  const marker = record.buildMarker ? `  ${bold('marker')} ${yellow(String(record.buildMarker))}` : '';
   if (record.type === 'session-start') {
     console.log(
       `\n${green(bold('● session-start'))} ${dim(at)}  ` +
-        `${bold('update')} ${cyan(String(updateId))}${marker}  ` +
+        `${bold('update')} ${cyan(String(updateId))}  ` +
         `${bold('channel')} ${record.channel ?? '—'}  ` +
         `${bold('runtime')} ${record.runtimeVersion ?? '—'}  ` +
         `${bold('platform')} ${record.platform ?? '—'}`,
@@ -125,7 +146,7 @@ function printRecord(record) {
     return;
   }
 
-  console.log(`\n${bold('▶ batch')} ${dim(at)}  ${bold('update')} ${cyan(String(updateId))}${marker}`);
+  console.log(`\n${bold('▶ batch')} ${dim(at)}  ${bold('update')} ${cyan(String(updateId))}`);
   if (record.counters && typeof record.counters === 'object') {
     const c = record.counters;
     console.log(

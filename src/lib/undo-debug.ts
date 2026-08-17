@@ -38,24 +38,9 @@ import Constants from 'expo-constants';
  * silencing the tests that cover the scaffolding. Delete this file + its call-sites to remove the
  * diagnostic entirely.
  */
-// ⚠️ TEMPORARY PERF PROBE ({@link BUILD_MARKER}) — ARMED ON for an on-device capture.
-// This ships on 1.4.21 (the people-list freeze-fix code) with the diagnostic ON so
-// the numbers are POST-FIX and directly comparable to the Aug 12 pre-fix baseline.
-// While `true`, every device running THIS bundle forwards PERF / noteScanCause /
-// jsblock over the LAN to DEBUG_LOG_URL. REVERT with the rest of the probe commit —
-// restore the Jest-only form so the shipped app is dark again:
-//   typeof process !== 'undefined' &&
-//   !!(process as { env?: Record<string, string | undefined> }).env?.JEST_WORKER_ID
-export const UNDO_DEBUG = true;
-
-/**
- * Stable tag stamped on every forwarded record (session-start + each batch) so a
- * captured session can ALWAYS be attributed to this exact diagnostic bundle and
- * never confused with the clean 1.4.21 (dark) build again. Bump the suffix if a
- * new probe is cut. Purely additive metadata — the `lines` shapes are unchanged,
- * so scan/duration parsing stays apples-to-apples with the Aug 12 baseline.
- */
-export const BUILD_MARKER = 'perf-probe-1.4.21';
+export const UNDO_DEBUG =
+  typeof process !== 'undefined' &&
+  !!(process as { env?: Record<string, string | undefined> }).env?.JEST_WORKER_ID;
 
 export type UndoDebugEvent = { at: number; line: string };
 
@@ -590,7 +575,6 @@ function emitSessionStart(): void {
   const tag = getBuildTag();
   post({
     type: 'session-start',
-    buildMarker: BUILD_MARKER,
     updateId: tag.updateId,
     channel: tag.channel,
     runtimeVersion: tag.runtimeVersion,
@@ -618,7 +602,6 @@ function flushForward(): void {
   pendingLineAt = [];
   const tag = getBuildTag();
   post({
-    buildMarker: BUILD_MARKER,
     updateId: tag.updateId,
     channel: tag.channel,
     runtimeVersion: tag.runtimeVersion,
