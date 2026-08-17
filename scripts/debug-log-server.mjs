@@ -36,6 +36,18 @@
  *      is re-resolved on every lookup. The banner prints the hostname the app
  *      must match.
  *
+ * ── ARMING A PROBE BUILD (ONE COMMAND) ──────────────────────────────────────
+ * A shipped release has the diagnostic OFF: `UNDO_DEBUG` resolves from
+ * `expo.extra.undoDebug`, which `app.config.js` sets only when `DUNBAR_PROBE=1`
+ * is in the environment at publish time. So re-arming a capture is:
+ *
+ *     DUNBAR_PROBE=1 npm run publish:ota -- -y -m "1.4.22 perf probe"
+ *
+ * and going dark again is the same command without the variable. There is no diff
+ * to write and — the part that actually bit — no diff to remember to revert. Add
+ * `DEBUG_LOG_URL=http://<ip>:19999/log` to pin the sink to a literal address for
+ * a one-off; leave it unset to use the mDNS fallback, which is what trap 3 is about.
+ *
  * Nothing here is part of the shipped app; delete with the rest of the diagnostic.
  */
 

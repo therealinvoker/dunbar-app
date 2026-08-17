@@ -30,17 +30,41 @@ import Constants from 'expo-constants';
  * Master switch. When false every helper is a no-op — no `Date.now()`, no string work, no ring-buffer
  * write, no stall-watchdog timer and no LAN POST to {@link DEBUG_LOG_URL}.
  *
- * SHIPPED OFF. In the app bundle this evaluates to `false`, so the whole diagnostic (which the 1.4.19
- * build left armed, POSTing over the LAN and running the heartbeat timer) is inert on device. It is
- * left ON only under Jest — where `JEST_WORKER_ID` is always set and a real device never is — so the
- * diagnostic's own suites keep exercising the armed forwarder/watchdog/`PERF` paths exactly as they did
- * when the flag was a plain `true`. This is the "flip the flag off" the shipped app needs without
- * silencing the tests that cover the scaffolding. Delete this file + its call-sites to remove the
- * diagnostic entirely.
+ * SHIPPED OFF, AND ARMABLE WITHOUT A CODE EDIT. A normal publish resolves this to `false`, so the whole
+ * diagnostic (which the 1.4.19 build left armed, POSTing over the LAN and running the heartbeat timer) is
+ * inert on device. Three ways it turns on, in order:
+ *
+ *   1. `expo.extra.undoDebug` — set by `app.config.js` from `DUNBAR_PROBE=1` at publish time. This is how
+ *      an instrumented probe build is produced: ONE command, no diff to write and no diff to remember to
+ *      revert. Five capture attempts were lost to hand-edited probe state (a stale IP, a flag left on, a
+ *      flag left off), so arming is configuration now, not source.
+ *   2. `EXPO_PUBLIC_UNDO_DEBUG` — inlined by Expo at bundle time, for a local `expo start` session.
+ *   3. Jest, where `JEST_WORKER_ID` is always set and a real device never is — so the diagnostic's own
+ *      suites keep exercising the armed forwarder/watchdog/`PERF` paths exactly as they did when this flag
+ *      was a plain `true`.
+ *
+ * Delete this file + its call-sites to remove the diagnostic entirely.
  */
-export const UNDO_DEBUG =
-  typeof process !== 'undefined' &&
-  !!(process as { env?: Record<string, string | undefined> }).env?.JEST_WORKER_ID;
+function resolveUndoDebug(): boolean {
+  try {
+    const extra = Constants.expoConfig?.extra as { undoDebug?: unknown } | undefined;
+    if (extra?.undoDebug === true) return true;
+  } catch {
+    // Ignore — fall through to env / Jest.
+  }
+  try {
+    const env =
+      typeof process !== 'undefined'
+        ? (process as { env?: Record<string, string | undefined> }).env
+        : undefined;
+    if (env?.EXPO_PUBLIC_UNDO_DEBUG === '1' || env?.EXPO_PUBLIC_UNDO_DEBUG === 'true') return true;
+    return !!env?.JEST_WORKER_ID;
+  } catch {
+    return false;
+  }
+}
+
+export const UNDO_DEBUG = resolveUndoDebug();
 
 export type UndoDebugEvent = { at: number; line: string };
 

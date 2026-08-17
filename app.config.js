@@ -13,11 +13,25 @@
 //                     subsystem inert (no handlers installed, no events built, no
 //                     network call attempted). See src/lib/diagnostics/config.ts
 //                     and docs/diagnostics.md.
+//   DUNBAR_PROBE    — arms the on-device PERF/undo diagnostic for ONE publish. Absent
+//                     (the normal case) means `extra.undoDebug` is false and the whole
+//                     diagnostic is inert: no timers, no LAN POSTs, no string work. It
+//                     exists so re-arming a capture is a single command instead of a
+//                     code edit that has to be remembered and reverted — the same
+//                     lesson as DEBUG_LOG_URL below. See src/lib/undo-debug.ts and
+//                     docs/debug-log-capture.md.
+//   DEBUG_LOG_URL   — pins the probe's LAN sink for a one-off capture. Normally unset,
+//                     so the mDNS fallback in src/lib/undo-debug.ts is used (which is
+//                     the point: an IP baked into a shipped bundle goes stale).
+const truthy = (value) => value === '1' || value === 'true';
+
 module.exports = ({ config }) => ({
   ...config,
   extra: {
     ...config.extra,
     mintApiSecret: process.env.MINT_API_SECRET ?? config.extra?.mintApiSecret ?? '',
     sentryDsn: process.env.SENTRY_DSN ?? config.extra?.sentryDsn ?? '',
+    undoDebug: truthy(process.env.DUNBAR_PROBE) || config.extra?.undoDebug === true,
+    debugLogUrl: process.env.DEBUG_LOG_URL ?? config.extra?.debugLogUrl ?? '',
   },
 });
