@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { InteractionManager } from 'react-native';
 
 import {
@@ -38,6 +38,8 @@ import {
 } from '@/data/repository';
 import { getConnectionOverlap } from '@/data/connection-insights';
 import { getVersion, subscribe } from '@/data/store';
+import { useSurfaceVisible } from '@/hooks/use-surface-visible';
+import type { SurfaceName } from '@/lib/surface-visibility';
 import { type PairedDesktop, readPairedDesktop } from '@/lib/paired-desktop';
 import type { ImportEventRow, PlaceCoordRow, RelationshipRow } from '@/data/schema';
 import type { ContactPoint, InfoRequest, NewFriend, Person } from '@/data/types';
@@ -81,6 +83,44 @@ function loadLabel(loader: () => unknown, label?: string): string {
   return label ?? (loader.name || 'anon');
 }
 
+/** Per-loader options for {@link useDbValue} / {@link useDbValueWithStatus}. */
+type DbValueOptions = {
+  /** Breadcrumb name for the diagnostic; defaults to the loader function's own name. */
+  label?: string;
+  /**
+   * Defer the loader until after interactions/animations settle, so a tab press or navigation paints
+   * (and the touch that triggered it is handled) BEFORE a potentially heavy synchronous scan runs on the
+   * JS thread. On for the landing-surface hogs (`usePeople`/`useTodayData`): at 8.3k contacts the first
+   * `listPeople`/`getTodayData` scan is ~600ms+, and running it inline in the mount effect blocked the
+   * Today tab's own transition. Mirrors {@link useDbValueWithStatus}, which always defers; kept opt in so
+   * the many cheap single-row loaders (`getSetting`, `getPerson`) still populate on the next tick.
+   */
+  defer?: boolean;
+  /**
+   * The tab this loader's result is rendered on. When set, the loader does NOT run while another tab is
+   * the visible surface, or while the app is backgrounded — it reloads when the surface comes back (see
+   * {@link useSurfaceVisible} and `lib/surface-visibility`). Leave unset for anything read by more than
+   * one surface, or by a non-tab route: an ungated loader behaves exactly as it did before the gate.
+   */
+  surface?: SurfaceName;
+};
+
+/**
+ * A stable key for "which question is this hook currently answering" — the store version plus the
+ * subject (`deps`).
+ *
+ * It exists so re-opening a gated surface that missed NOTHING does not re-run its loaders. Tab flipping
+ * is the common case that makes this load-bearing: the capture caught 38 tab presses in 93 seconds, and
+ * without this every one of them would have re-run the destination tab's whole loader set.
+ *
+ * Every `deps` in this file is a primitive (an id, a key, a count), so joining them is exact. A
+ * non-primitive dep would stringify to a constant and could hide a real subject change, so this
+ * deliberately handles only what the file actually passes — `use-dunbar-data.gate.test.ts` pins that.
+ */
+function subjectKey(version: number, deps: readonly unknown[]): string {
+  return `${version}\u0000${deps.map((d) => String(d)).join('\u0000')}`;
+}
+
 /**
  * Run an async repository loader and re-run it whenever the database changes,
  * so screens reflect quick-logs and imports without manual refresh.
@@ -89,23 +129,30 @@ function useDbValue<T>(
   loader: () => Promise<T>,
   initial: T,
   deps: unknown[] = [],
-  label?: string,
-  // Defer the loader until after interactions/animations settle, so a tab press or navigation paints
-  // (and the touch that triggered it is handled) BEFORE a potentially heavy synchronous scan runs on
-  // the JS thread. On for the landing-surface hogs (`usePeople`/`useTodayData`): at 8.3k contacts the
-  // first `listPeople`/`getTodayData` scan is ~600ms+, and running it inline in the mount effect blocked
-  // the Today tab's own transition. Mirrors {@link useDbValueWithStatus}, which already defers; kept opt
-  // in so the many cheap single-row loaders (`getSetting`, `getPerson`) still populate on the next tick.
-  defer = false,
+  options: DbValueOptions = {},
 ): T {
+  const { label, defer = false, surface } = options;
   const version = useSyncExternalStore(subscribe, getVersion, getVersion);
+  const visible = useSurfaceVisible(surface);
   const [value, setValue] = useState<T>(initial);
+  // The question `value` currently answers. Set only once a load has actually been APPLIED, so a load
+  // cancelled mid-flight (the surface hid, the subject changed, the screen unmounted) leaves this at the
+  // previous key and is retried — a gate must never be able to strand a stale value on screen.
+  const answeredKey = useRef<string | null>(null);
+  const wantKey = subjectKey(version, deps);
 
   useEffect(() => {
+    // Not on screen: hold the last value and skip the work entirely. The effect re-runs the moment
+    // `visible` flips back, and `wantKey` will then differ from `answeredKey` for anything that changed
+    // while we were hidden, so the reload is automatic rather than bookkept.
+    if (!visible) return;
+    if (answeredKey.current === wantKey) return;
     let alive = true;
     const start = (): void => {
       trackLoad(loadLabel(loader, label), loader).then((v) => {
-        if (alive) setValue(v);
+        if (!alive) return;
+        answeredKey.current = wantKey;
+        setValue(v);
       });
     };
     if (!defer) {
@@ -120,7 +167,7 @@ function useDbValue<T>(
       task.cancel();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [version, ...deps]);
+  }, [wantKey, visible]);
 
   return value;
 }
@@ -146,11 +193,16 @@ function useDbValueWithStatus<T>(
   loader: () => Promise<T>,
   initial: T,
   deps: unknown[] = [],
-  label?: string,
+  options: Omit<DbValueOptions, 'defer'> = {},
 ): DbValueStatus<T> {
+  const { label, surface } = options;
   const version = useSyncExternalStore(subscribe, getVersion, getVersion);
+  const visible = useSurfaceVisible(surface);
   const [value, setValue] = useState<T>(initial);
   const [loading, setLoading] = useState(true);
+  // See {@link useDbValue}: applied-only, so a cancelled load is retried rather than stranding a value.
+  const answeredKey = useRef<string | null>(null);
+  const wantKey = subjectKey(version, deps);
 
   // Re-arm the loading state for a new SUBJECT only. A version bump is a refresh of the subject we are
   // already showing — the prior value stays on screen throughout — so flipping `loading` for one just
@@ -164,12 +216,17 @@ function useDbValueWithStatus<T>(
   }, deps);
 
   useEffect(() => {
+    // Not on screen: keep the last value (and the last `loading`) and skip the work. Re-runs on the flip
+    // back, where an unchanged `wantKey` means nothing was missed and there is nothing to recompute.
+    if (!visible) return;
+    if (answeredKey.current === wantKey) return;
     let alive = true;
     // Defer the (potentially heavy, synchronous) loader until after interactions
     // so the loading state paints first, then the compute runs and populates.
     const task = InteractionManager.runAfterInteractions(() => {
       trackLoad(loadLabel(loader, label), loader).then((v) => {
         if (!alive) return;
+        answeredKey.current = wantKey;
         setValue(v);
         setLoading(false);
       });
@@ -179,7 +236,7 @@ function useDbValueWithStatus<T>(
       task.cancel();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [version, ...deps]);
+  }, [wantKey, visible]);
 
   return { value, loading };
 }
@@ -188,7 +245,12 @@ export function usePeople(): Person[] {
   // Deferred: the whole-list load is the single biggest synchronous scan in the app (~600ms+ at 8.3k
   // contacts on a cold mount), so let the screen paint before it runs. Steady-state bumps fold in O(1)
   // (see `tryFoldCirclePatches`); this only moves the FIRST scan off the interaction frame.
-  return useDbValue(listPeople, [], [], undefined, true);
+  //
+  // NOT surface-gated on purpose. The people list is read by Circles, Today, the global search and the
+  // person screen, so no single tab owns it — and it is the one loader the fold already reduced to O(1),
+  // so it is not what a gate would be buying. It IS still held back while the app is backgrounded, which
+  // the gate does for every caller.
+  return useDbValue(listPeople, [], [], { defer: true });
 }
 
 /**
@@ -270,7 +332,11 @@ const EMPTY_TODAY: TodayData = { nudges: [], alsoThisWeek: [], drifting: 0 };
 export function useTodayData(): TodayData {
   // Deferred alongside `usePeople`: `getTodayData` scans the whole people set to build the day's nudges,
   // so it must not run inline on the Today tab's mount/transition. Paint first, then compute.
-  return useDbValue(getTodayData, EMPTY_TODAY, [], undefined, true);
+  //
+  // Gated to Today, its only reader. Measured at 2393ms in the `getTodayData`/`calendarMeetups` pair on a
+  // resume bump the user took while sitting on CIRCLES — the tab was mounted from an earlier visit and
+  // kept re-deriving the day's nudges over 8.3k people for a screen nobody was looking at.
+  return useDbValue(getTodayData, EMPTY_TODAY, [], { defer: true, surface: 'today' });
 }
 
 const EMPTY_INSIGHTS: InsightsData = {
@@ -282,12 +348,19 @@ const EMPTY_INSIGHTS: InsightsData = {
   split: [],
 };
 export function useInsights(): InsightsData {
-  return useDbValue(getInsights, EMPTY_INSIGHTS);
+  // Gated to Insights, and deferred, because this was the single worst offender in the 2026-08-17
+  // capture: 2465ms on a bump taken while the user was on Circles, and 3215ms on the resume bump. It
+  // counts touchpoints twice and re-derives drifting + the circle split over every person, so it is
+  // roughly a whole extra people pass — for a screen that was not on screen.
+  return useDbValue(getInsights, EMPTY_INSIGHTS, [], { defer: true, surface: 'insights' });
 }
 
 /** The connection-type breakdown (Contacts/Calendar/Messages + overlaps) for Insights. */
 export function useConnectionOverlap(): ConnectionOverlap {
-  return useDbValue(getConnectionOverlap, EMPTY_OVERLAP);
+  return useDbValue(getConnectionOverlap, EMPTY_OVERLAP, [], {
+    defer: true,
+    surface: 'insights',
+  });
 }
 
 const NO_TOP_INTERACTIONS: YearInteractions[] = [];
@@ -309,6 +382,8 @@ export function useTopInteractionsByYear(): DbValueStatus<YearInteractions[]> {
       return computeTopInteractionsByYear(rows, people);
     },
     NO_TOP_INTERACTIONS,
+    [],
+    { surface: 'insights' },
   );
 }
 
@@ -342,9 +417,13 @@ export function useRemovedPeople(): DbValueStatus<RemovedPerson[]> {
  * How many people are currently removed — the Settings ▸ Recently removed badge.
  * A plain count, so the Settings screen never runs the full removed-people scan
  * just to render a number.
+ *
+ * Gated to Settings, its only reader: the count is a `hidden = 1` scan of every person row and the
+ * capture clocked it at 2126ms on a bump the user took on Circles. It is also read-set gated in the
+ * repository now, so even while Settings IS open a bump that wrote no person row costs nothing.
  */
 export function useRemovedPeopleCount(): number {
-  return useDbValue(countRemovedPeople, 0);
+  return useDbValue(countRemovedPeople, 0, [], { defer: true, surface: 'settings' });
 }
 
 export function useSetting(key: string): string | undefined {
@@ -401,7 +480,13 @@ function findDuplicateCandidatesShared(): Promise<DuplicateCluster[]> {
  * don't each rescan on every change.
  */
 export function useDuplicateCandidates(): { clusters: DuplicateCluster[]; loading: boolean } {
-  const { value, loading } = useDbValueWithStatus(findDuplicateCandidatesShared, []);
+  // Gated to Settings — where the BADGE reads it — because the union-find scan cost 1821ms on a bump the
+  // user took on Circles. The `/duplicates` screen is a non-tab route, so the active surface there is
+  // "unknown" and the gate opens for it; the per-version cache above then means the still-mounted Settings
+  // badge and the screen share that one computation rather than each running their own.
+  const { value, loading } = useDbValueWithStatus(findDuplicateCandidatesShared, [], [], {
+    surface: 'settings',
+  });
   return { clusters: value, loading };
 }
 
@@ -424,6 +509,7 @@ export function useUpcomingBirthdays(withinDays = 30, limit = 8): UpcomingBirthd
       selectUpcomingBirthdayContacts(await listBirthdayPeople(), Date.now(), withinDays, limit),
     NO_UPCOMING_BIRTHDAYS,
     [withinDays, limit],
+    { surface: 'insights' },
   );
 }
 
@@ -434,7 +520,7 @@ const NO_IMPORT_EVENTS: ImportEventRow[] = [];
  * refresh. Empty on web / no-database.
  */
 export function useImportEvents(): ImportEventRow[] {
-  return useDbValue(listImportEvents, NO_IMPORT_EVENTS);
+  return useDbValue(listImportEvents, NO_IMPORT_EVENTS, [], { surface: 'settings' });
 }
 
 const NO_MEETUPS: Meetup[] = [];
@@ -470,12 +556,10 @@ export function __resetMeetupGroupingForTest(): void {
  * surfaces new places without a manual refresh.
  */
 export function useCalendarMeetups(): Meetup[] {
-  return useDbValue(
-    async () => groupMeetupsMemoized(await listCalendarMeetups()),
-    NO_MEETUPS,
-    [],
-    'calendarMeetups',
-  );
+  return useDbValue(async () => groupMeetupsMemoized(await listCalendarMeetups()), NO_MEETUPS, [], {
+    label: 'calendarMeetups',
+    surface: 'where',
+  });
 }
 
 /**
@@ -491,7 +575,7 @@ export function useCalendarMeetupsWithStatus(): DbValueStatus<Meetup[]> {
     async () => groupMeetupsMemoized(await listCalendarMeetups()),
     NO_MEETUPS,
     [],
-    'calendarMeetups',
+    { label: 'calendarMeetups', surface: 'where' },
   );
 }
 
@@ -502,7 +586,7 @@ const NO_PLACE_COORDS: PlaceCoordRow[] = [];
  * markers; the pure `buildPlaceMarkers` helper turns these into pins.
  */
 export function usePlaceCoords(): PlaceCoordRow[] {
-  return useDbValue(listPlaceCoords, NO_PLACE_COORDS);
+  return useDbValue(listPlaceCoords, NO_PLACE_COORDS, [], { surface: 'where' });
 }
 
 const NO_ADDED_LOCATIONS: AddedLocationPerson[] = [];
@@ -513,5 +597,5 @@ const NO_ADDED_LOCATIONS: AddedLocationPerson[] = [];
  * search even when there's no calendar meet-up there.
  */
 export function usePeopleAddedLocations(): AddedLocationPerson[] {
-  return useDbValue(listPeopleAddedLocations, NO_ADDED_LOCATIONS);
+  return useDbValue(listPeopleAddedLocations, NO_ADDED_LOCATIONS, [], { surface: 'where' });
 }

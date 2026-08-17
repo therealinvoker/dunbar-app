@@ -24,12 +24,13 @@ import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { ResortPrompt } from '@/components/ResortPrompt';
 import { SuccessToast } from '@/components/SuccessToast';
+import { SurfaceVisibilityHost } from '@/components/SurfaceVisibilityHost';
 import { SyncStatusIndicatorHost } from '@/components/SyncStatusIndicatorHost';
 import { SyncUnreachableNotice } from '@/components/SyncUnreachableNotice';
 import { UndoToast } from '@/components/UndoToast';
 import { ageOutNewPeople, ensureCirclesSorted, listPeople } from '@/data/repository';
 import { initDatabaseSync } from '@/data/init';
-import { runCoalescedAsync, whenChangeEventsSettle } from '@/data/store';
+import { noteAppForegrounded, runCoalescedAsync, whenChangeEventsSettle } from '@/data/store';
 import { useIncomingContact } from '@/hooks/use-incoming-contact';
 import { refreshLinkedContactName } from '@/hooks/use-linked-contact';
 import { useNotificationRouting } from '@/hooks/use-notification-routing';
@@ -354,7 +355,14 @@ export default function RootLayout() {
     const sub = AppState.addEventListener('change', (next) => {
       const came = appState.current.match(/inactive|background/) && next === 'active';
       appState.current = next;
-      if (came) foregroundSync();
+      if (came) {
+        // Collapse the resume THUNDERING HERD — every frozen interval firing at once, this battery, the
+        // call-home heartbeat, the relay polls — into ONE store bump instead of one per writer, so the
+        // mounted tree reconciles a single time. Opened before the battery starts so its own writes land
+        // inside the window. See `RESUME_COALESCE_MS`.
+        noteAppForegrounded();
+        foregroundSync();
+      }
     });
     // Re-poll friend-update answers WHILE the app stays open. `foregroundSync`
     // only fires on mount + background→active, so an answer that arrives while the
@@ -530,6 +538,10 @@ export default function RootLayout() {
             destination tab with no search. Rendered as a navigator sibling (like the
             bridges) so it floats above each tab without touching all five screens. */}
         <GlobalSearchHost />
+        {/* Publishes the globally-focused tab to `lib/surface-visibility` so the reactive data layer can
+            skip recomputing loaders for surfaces nobody is looking at. Renders nothing; mounted beside
+            the search host because both need the same focused-leaf signal. */}
+        <SurfaceVisibilityHost />
         {/* Desktop-only: bridges the Electron shell's left-nav taps + deep links
             to expo-router and publishes the active route for tab highlighting;
             DesktopSyncBridge exposes the Connect & Sync / CSV-import hooks the

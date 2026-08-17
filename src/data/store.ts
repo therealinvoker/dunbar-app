@@ -338,6 +338,46 @@ let bookkeepingTimer: ReturnType<typeof setTimeout> | null = null;
 const BOOKKEEPING_EMIT_MS = 1000;
 
 /**
+ * How long after a background→active transition every coalesced emit collapses into ONE bump — the
+ * "single reconciliation pass" for a resume.
+ *
+ * A resume is not a burst of writes 140ms apart; it is a THUNDERING HERD spread over a second or two.
+ * Every interval that iOS froze fires at once, the foreground maintenance battery starts, the paired
+ * call-home stamps its heartbeat, the info-request and shared-circle polls tick — each landing far
+ * enough apart that {@link SOFT_EMIT_MS}'s 140ms trailing debounce closes between them and fires a
+ * SEPARATE bump. Every one of those bumps re-runs every mounted loader. The 2026-08-17 capture measured
+ * the result as the worst single event of the session: a 1,325ms full scan and a 3,837ms JS-thread block
+ * on resume, then another 2,739ms block two seconds later.
+ *
+ * Inside this window {@link emitSoon} arms exactly one timer for the END of the window and then stops
+ * re-arming, so N writes produce ONE bump instead of N. It is deliberately a hair over the 640–840ms
+ * iOS change-event delivery latency measured on this database, so the herd's own late-delivered events
+ * land INSIDE the window and are classified before the single bump fires — the same reasoning as
+ * {@link BOOKKEEPING_EMIT_MS}, which is why the reconciling reload folds instead of scanning.
+ *
+ * Nothing user-initiated is delayed: an explicit `bumpVersion()` calls {@link fire} directly, which
+ * clears the pending timer and notifies immediately. The user cannot have touched anything yet anyway —
+ * this window covers the interval between the app becoming active and the first frame being interactive.
+ */
+const RESUME_COALESCE_MS = 900;
+
+/** When the current resume-coalescing window ends (epoch ms); 0 when not resuming. */
+let resumeCoalesceUntil = 0;
+
+/**
+ * Open a resume-coalescing window (see {@link RESUME_COALESCE_MS}). Called from the root layout's
+ * `AppState` listener on background→active, BEFORE the foreground battery it triggers.
+ */
+export function noteAppForegrounded(): void {
+  resumeCoalesceUntil = Date.now() + RESUME_COALESCE_MS;
+}
+
+/** Test seam: forget any open resume-coalescing window. */
+export function __resetResumeCoalescingForTest(): void {
+  resumeCoalesceUntil = 0;
+}
+
+/**
  * SQLite's `total_changes()` as of the last {@link fire}, or null before the first one (and on any
  * platform without the counter). The baseline that tells a genuine write apart from the change-event
  * ECHO of one already rendered — see {@link isRedundantChangeEcho}.
@@ -460,6 +500,18 @@ function emit(): void {
 function emitSoon(): void {
   if (batchDepth > 0) {
     pending = true;
+    return;
+  }
+  // Resume: one bump for the whole herd. Arm for the END of the window and then leave the timer alone,
+  // so later arrivals join the same reconciliation instead of each pushing a trailing 140ms window out
+  // (which is how a resume produced several full cascades). See {@link RESUME_COALESCE_MS}.
+  const now = Date.now();
+  if (now < resumeCoalesceUntil) {
+    if (softTimer) return;
+    softTimer = setTimeout(() => {
+      softTimer = null;
+      fire();
+    }, resumeCoalesceUntil - now);
     return;
   }
   if (softTimer) clearTimeout(softTimer);

@@ -884,6 +884,8 @@ export function __resetReadSetCachesForTest(): void {
   addedLocationCache.baseline = null;
   addedLocationCache.value = null;
   addedLocationsSnapshot = [];
+  removedCountCache.baseline = null;
+  removedCountCache.value = null;
 }
 
 /** Test seam: how many rows the circle-only writers have written this session. */
@@ -1454,8 +1456,37 @@ export async function getDailyNudgeNotificationData(): Promise<DailyNudgeNotific
   };
 }
 
+/**
+ * The last {@link deriveToday} result and the people array it was derived from.
+ *
+ * {@link deriveToday} is PURE given its input, and its time dependence is already baked into the rows —
+ * `rowToPerson(row, now, …)` computes rhythm progress/overdue inside {@link computePeople}, and the
+ * selectors here only read those derived fields. So the same array can only ever produce the same answer,
+ * and identity is a sound cache key.
+ *
+ * That matters because the fold hands back the SAME array: `tryFoldCirclePatches` returns `snap.value`
+ * unchanged when nothing but people-irrelevant churn happened (`recorded === 0`), which is now the common
+ * case for a background bump. Before this, such a bump folded the people list in 0ms and then re-ran
+ * three whole-list selector passes (nudges, also-this-week, drifting) over 8.3k people anyway — measured
+ * inside the 2393ms `getTodayData` span on the 2026-08-17 resume bump. A genuine write returns a
+ * different array (a full scan, or the sliced copy the patch path builds) and re-derives, so nothing goes
+ * stale.
+ */
+let lastTodaySource: readonly Person[] | null = null;
+let lastTodayValue: TodayData = { nudges: [], alsoThisWeek: [], drifting: 0 };
+
+/** Test seam: forget the memoized Today derivation so a suite starts from a cold cache. */
+export function __resetTodayDerivationForTest(): void {
+  lastTodaySource = null;
+  lastTodayValue = { nudges: [], alsoThisWeek: [], drifting: 0 };
+}
+
 export async function getTodayData(): Promise<TodayData> {
-  return deriveToday(await listPeople());
+  const people = await listPeople();
+  if (people === lastTodaySource) return lastTodayValue;
+  lastTodaySource = people;
+  lastTodayValue = deriveToday(people);
+  return lastTodayValue;
 }
 
 /**
@@ -4568,14 +4599,30 @@ export function selectRestorableSuppressionKeys(
  * Settings ▸ Recently removed badge never pays for the full row + touchpoint +
  * tombstone scan `listRemovedPeople` does.
  */
+/**
+ * What {@link countRemovedPeople} reads. Only `people` — and only its `hidden` column, which no
+ * circle-only write touches, so the gate's circle-move allowance is sound here for the same reason it is
+ * for the meet-up loader (see {@link readSetUnchanged} and `repository.read-set-gate.test.ts`).
+ */
+const REMOVED_COUNT_TABLES = [getTableName(schema.people)];
+
+const removedCountCache: ReadSetCache<number> = { baseline: null, value: null };
+
 export async function countRemovedPeople(): Promise<number> {
   if (!db) return 0;
-  const row = db
-    .select({ n: count() })
-    .from(schema.people)
-    .where(eq(schema.people.hidden, 1))
-    .get();
-  return row?.n ?? 0;
+  const database = db;
+  // Gated because `hidden` is unindexed, so "a single COUNT(*)" is a full scan of every person row — and
+  // the Settings badge re-ran it on EVERY store bump while Settings was mounted, which the 2026-08-17
+  // capture clocked at 2126ms during a resume the user spent on Circles. Now a bump that wrote no person
+  // row (a paired-desktop heartbeat, an info-request poll, a settings write) serves the previous count.
+  return serveFromReadSet(removedCountCache, REMOVED_COUNT_TABLES, () => {
+    const row = database
+      .select({ n: count() })
+      .from(schema.people)
+      .where(eq(schema.people.hidden, 1))
+      .get();
+    return row?.n ?? 0;
+  });
 }
 
 /**
