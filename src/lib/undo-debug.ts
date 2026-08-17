@@ -24,6 +24,7 @@
 
 import { Platform } from 'react-native';
 import * as Updates from 'expo-updates';
+import Constants from 'expo-constants';
 
 /**
  * Master switch. When false every helper is a no-op — no `Date.now()`, no string work, no ring-buffer
@@ -37,9 +38,24 @@ import * as Updates from 'expo-updates';
  * silencing the tests that cover the scaffolding. Delete this file + its call-sites to remove the
  * diagnostic entirely.
  */
-export const UNDO_DEBUG =
-  typeof process !== 'undefined' &&
-  !!(process as { env?: Record<string, string | undefined> }).env?.JEST_WORKER_ID;
+// ⚠️ TEMPORARY PERF PROBE ({@link BUILD_MARKER}) — ARMED ON for an on-device capture.
+// This ships on 1.4.21 (the people-list freeze-fix code) with the diagnostic ON so
+// the numbers are POST-FIX and directly comparable to the Aug 12 pre-fix baseline.
+// While `true`, every device running THIS bundle forwards PERF / noteScanCause /
+// jsblock over the LAN to DEBUG_LOG_URL. REVERT with the rest of the probe commit —
+// restore the Jest-only form so the shipped app is dark again:
+//   typeof process !== 'undefined' &&
+//   !!(process as { env?: Record<string, string | undefined> }).env?.JEST_WORKER_ID
+export const UNDO_DEBUG = true;
+
+/**
+ * Stable tag stamped on every forwarded record (session-start + each batch) so a
+ * captured session can ALWAYS be attributed to this exact diagnostic bundle and
+ * never confused with the clean 1.4.21 (dark) build again. Bump the suffix if a
+ * new probe is cut. Purely additive metadata — the `lines` shapes are unchanged,
+ * so scan/duration parsing stays apples-to-apples with the Aug 12 baseline.
+ */
+export const BUILD_MARKER = 'perf-probe-1.4.21';
 
 export type UndoDebugEvent = { at: number; line: string };
 
@@ -439,12 +455,47 @@ export function timeMaintenance<T>(job: string, run: () => T | Promise<T>): T | 
 // which build produced it.
 
 /**
- * The temporary LAN debug sink. Set to '' to disable forwarding entirely (no
+ * The temporary LAN debug sink. An empty string disables forwarding entirely (no
  * timers, no network) without touching `UNDO_DEBUG`. Points at the developer's
  * Mac on the shared Wi-Fi; the app already has iOS Local Network permission from
  * paired-device sync, so no new prompt appears.
+ *
+ * RESOLVED AT RUNTIME, first non-empty wins, so the target can never again be a
+ * stale IP baked into a shipped bundle:
+ *   1. `EXPO_PUBLIC_DEBUG_LOG_URL` — inlined by Expo at bundle time.
+ *   2. `expo.extra.debugLogUrl` — set per-publish in app config (this is how an
+ *      instrumented probe build should point itself at the CURRENT Mac IP),
+ *      read via expo-constants.
+ *   3. The fallback below.
+ *
+ * WHY THIS EXISTS: the Mac's LAN IP moves with DHCP. The previous hardcode,
+ * 192.168.1.105, had gone stale (the Mac was 192.168.1.59 on 2026-08-16), so
+ * every on-device POST after that lease change went to a dead address — which is
+ * the most likely reason the log server "went silent" after Aug 12, independent
+ * of whether the freeze itself persisted. Set the env/extra to the live
+ * `ipconfig getifaddr en0` at publish time rather than trusting this fallback.
  */
-export const DEBUG_LOG_URL = 'http://192.168.1.105:19999/log';
+function resolveDebugLogUrl(): string {
+  try {
+    const fromEnv =
+      typeof process !== 'undefined'
+        ? (process as { env?: Record<string, string | undefined> }).env?.EXPO_PUBLIC_DEBUG_LOG_URL
+        : undefined;
+    if (typeof fromEnv === 'string' && fromEnv.length > 0) return fromEnv;
+  } catch {
+    // Ignore — fall through to app config / fallback.
+  }
+  try {
+    const extra = Constants.expoConfig?.extra as { debugLogUrl?: unknown } | undefined;
+    const fromExtra = extra?.debugLogUrl;
+    if (typeof fromExtra === 'string' && fromExtra.length > 0) return fromExtra;
+  } catch {
+    // Ignore — fall through to fallback.
+  }
+  return 'http://192.168.1.59:19999/log';
+}
+
+export const DEBUG_LOG_URL = resolveDebugLogUrl();
 
 /** How long new activity is coalesced before a batch is POSTed (rootTouches floods). */
 const FLUSH_INTERVAL_MS = 700;
@@ -530,6 +581,7 @@ function emitSessionStart(): void {
   const tag = getBuildTag();
   post({
     type: 'session-start',
+    buildMarker: BUILD_MARKER,
     updateId: tag.updateId,
     channel: tag.channel,
     runtimeVersion: tag.runtimeVersion,
@@ -557,6 +609,7 @@ function flushForward(): void {
   pendingLineAt = [];
   const tag = getBuildTag();
   post({
+    buildMarker: BUILD_MARKER,
     updateId: tag.updateId,
     channel: tag.channel,
     runtimeVersion: tag.runtimeVersion,

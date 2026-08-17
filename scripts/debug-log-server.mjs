@@ -20,6 +20,7 @@
 import { Buffer } from 'node:buffer';
 import { createServer } from 'node:http';
 import { appendFile, mkdir } from 'node:fs/promises';
+import { networkInterfaces } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -34,6 +35,27 @@ const bold = (s) => `\x1b[1m${s}\x1b[0m`;
 const green = (s) => `\x1b[32m${s}\x1b[0m`;
 const cyan = (s) => `\x1b[36m${s}\x1b[0m`;
 const yellow = (s) => `\x1b[33m${s}\x1b[0m`;
+
+/**
+ * Best-effort primary LAN IPv4 so the banner prints the address the phone must
+ * actually POST to. The phone's `DEBUG_LOG_URL` must match this — a stale
+ * hardcoded IP here (it used to say 192.168.1.105) is exactly how the on-device
+ * forwarder went silent after the Mac's DHCP lease moved.
+ */
+function lanAddress() {
+  const nets = networkInterfaces();
+  for (const name of ['en0', 'en1']) {
+    for (const net of nets[name] ?? []) {
+      if (net.family === 'IPv4' && !net.internal) return net.address;
+    }
+  }
+  for (const addrs of Object.values(nets)) {
+    for (const net of addrs ?? []) {
+      if (net.family === 'IPv4' && !net.internal) return net.address;
+    }
+  }
+  return '127.0.0.1';
+}
 
 /** Today's log file path, e.g. debug-logs/undo-2026-08-11.log (local date). */
 function logFileForNow() {
@@ -63,10 +85,11 @@ async function persist(record) {
 function printRecord(record) {
   const at = stamp();
   const updateId = record.updateId ?? 'null';
+  const marker = record.buildMarker ? `  ${bold('marker')} ${yellow(String(record.buildMarker))}` : '';
   if (record.type === 'session-start') {
     console.log(
       `\n${green(bold('● session-start'))} ${dim(at)}  ` +
-        `${bold('update')} ${cyan(String(updateId))}  ` +
+        `${bold('update')} ${cyan(String(updateId))}${marker}  ` +
         `${bold('channel')} ${record.channel ?? '—'}  ` +
         `${bold('runtime')} ${record.runtimeVersion ?? '—'}  ` +
         `${bold('platform')} ${record.platform ?? '—'}`,
@@ -74,7 +97,7 @@ function printRecord(record) {
     return;
   }
 
-  console.log(`\n${bold('▶ batch')} ${dim(at)}  ${bold('update')} ${cyan(String(updateId))}`);
+  console.log(`\n${bold('▶ batch')} ${dim(at)}  ${bold('update')} ${cyan(String(updateId))}${marker}`);
   if (record.counters && typeof record.counters === 'object') {
     const c = record.counters;
     console.log(
@@ -171,7 +194,10 @@ const server = createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   console.log(bold('\nDunbar undo-diagnostic log server\n'));
   console.log(`  ${bold('listening')} ${cyan(`http://${HOST}:${PORT}/log`)}`);
-  console.log(`  ${dim('reachable on the LAN at')} http://192.168.1.105:${PORT}/log`);
+  console.log(
+    `  ${dim('reachable on the LAN at')} ${cyan(`http://${lanAddress()}:${PORT}/log`)}  ` +
+      `${dim('← the phone DEBUG_LOG_URL must match this')}`,
+  );
   console.log(`  ${bold('writing')}   ${logFileForNow()}`);
   console.log(`  ${dim(`tail -f ${join(LOG_DIR, 'undo-*.log')} to follow the file`)}`);
   console.log(`\n  ${dim('Ctrl-C to stop. Waiting for POSTs from the phone…')}\n`);
