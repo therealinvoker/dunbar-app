@@ -5,6 +5,8 @@ import { expoDb } from '@/data/db';
 import { isDeviceLocalSettingKey } from '@/data/device-local-settings';
 import { bumpVersion, runWhileApplyingSyncSnapshot } from '@/data/store';
 
+import { notePerf } from '@/lib/undo-debug';
+
 import type { FullDbServerHandle } from './full-db-server.native';
 import { clientIdentityHeaders } from './client-identity';
 import { syncDebugHeaders } from './sync-debug-header';
@@ -87,7 +89,11 @@ export function snapshotDatabase(): string {
   if (!expoDb) throw new Error('No database is open to snapshot.');
   const dest = new File(Paths.cache, `dunbar-fulldb-${Date.now()}.sqlite`);
   // VACUUM INTO takes an implicit read transaction, so the copy is a consistent point-in-time image.
+  const startedAt = Date.now();
   expoDb.execSync(`VACUUM INTO '${toFsPath(dest.uri)}'`);
+  // The first of the three phases that make up the push's synchronous block (VACUUM → read → upload).
+  // Debug-gated inside `notePerf`, so this ships dark like every other probe.
+  notePerf(`sync vacuum ${Date.now() - startedAt}ms`);
   return dest.uri;
 }
 
@@ -101,10 +107,108 @@ export function readDatabaseSnapshotBase64(): { base64: string; snapshotUri: str
   return { base64, snapshotUri };
 }
 
-/** Snapshot + decode to raw bytes — what the native LAN server writes as the response body. */
+/**
+ * The byte-returning reads expo-file-system's native `File` exposes (`bytes`/`bytesSync`, present since
+ * SDK 54). Typed as OPTIONAL and feature-detected at the call site rather than called directly, because
+ * this module ships over the air: a JS bundle can be newer than the NATIVE binary it runs against, and
+ * an older binary's `File` simply has no such method — calling it unconditionally would turn every push
+ * on that build into a hard failure. Absent → the base64 path below still works, exactly as before.
+ */
+type ByteReadableFile = { bytes?: () => Promise<Uint8Array>; bytesSync?: () => Uint8Array };
+
+/**
+ * Read a snapshot file's raw bytes, preferring the native byte-returning read.
+ *
+ * The base64 route this replaces was pure overhead: the whole database came back as a base64 STRING
+ * (~1.37× the file — ~27MB of JS string for a 20MB DB) only to be decoded straight back to the bytes the
+ * native side already had, so a push allocated the payload three times over (native buffer → JS string →
+ * `Uint8Array`) and spent the decode on the JS thread. `bytesSync()` hands back the buffer directly.
+ * Kept as a fallback for the OTA-vs-native skew described on {@link ByteReadableFile}.
+ */
+function readSnapshotFileBytes(snapshotUri: string): Uint8Array {
+  const file = new File(snapshotUri) as File & ByteReadableFile;
+  const startedAt = Date.now();
+  if (typeof file.bytesSync === 'function') {
+    const bytes = file.bytesSync();
+    notePerf(`sync read bytesSync ${bytes.length}B ${Date.now() - startedAt}ms`);
+    return bytes;
+  }
+  const bytes = base64ToBytes(file.base64Sync());
+  notePerf(`sync read base64 ${bytes.length}B ${Date.now() - startedAt}ms`);
+  return bytes;
+}
+
+/** Snapshot + read raw bytes — what the native LAN server writes as the response body. */
 export function readDatabaseSnapshotBytes(): { bytes: Uint8Array; snapshotUri: string } {
-  const { base64, snapshotUri } = readDatabaseSnapshotBase64();
-  return { bytes: base64ToBytes(base64), snapshotUri };
+  const snapshotUri = snapshotDatabase();
+  return { bytes: readSnapshotFileBytes(snapshotUri), snapshotUri };
+}
+
+/**
+ * As {@link readDatabaseSnapshotBytes}, but broken into awaitable phases so the ~20MB serialization
+ * doesn't run as ONE uninterrupted block on the JS thread.
+ *
+ * Two distinct wins, both scheduling-only — the same bytes are produced from the same snapshot:
+ *   • `opts.yield` releases the thread between the VACUUM and the read, so a tap queued during the first
+ *     phase is serviced before the second begins instead of waiting out both.
+ *   • The ASYNC `bytes()` runs the file read on a native background queue (expo-modules dispatches
+ *     `AsyncFunction` off the JS thread), so the largest phase leaves the thread entirely rather than
+ *     merely being rescheduled. `bytesSync()` — same native work, on the JS thread — is the fallback.
+ *
+ * Used by {@link pushFullDbToPeer}, which is already async. The synchronous
+ * {@link readDatabaseSnapshotBytes} stays for the LAN server's `getBytes` callback, whose contract is
+ * synchronous.
+ */
+export async function readDatabaseSnapshotBytesAsync(
+  opts: { yield?: () => Promise<void> } = {},
+): Promise<{ bytes: Uint8Array; snapshotUri: string }> {
+  const yieldThread = opts.yield ?? (() => Promise.resolve());
+  const snapshotUri = snapshotDatabase();
+  await yieldThread();
+  const file = new File(snapshotUri) as File & ByteReadableFile;
+  if (typeof file.bytes === 'function') {
+    const startedAt = Date.now();
+    const bytes = await file.bytes();
+    notePerf(`sync read bytes(async) ${bytes.length}B ${Date.now() - startedAt}ms`);
+    return { bytes, snapshotUri };
+  }
+  return { bytes: readSnapshotFileBytes(snapshotUri), snapshotUri };
+}
+
+/**
+ * A cheap change-detecting fingerprint of the RELAY tables — the pooled `shared_circle_contributions`
+ * and the `shared_circle_evictions` that hide them.
+ *
+ * These rows ride NO snapshot (they are device-local for the JSON path, by design), so the only reason
+ * they reach a paired desktop at all is that `POST /sync-push` carries this device's whole database.
+ * That makes them the one thing a snapshot comparison can't see, and therefore the one thing that must
+ * be checked separately before a push is skipped — see the gate in `paired-callhome.ts`.
+ *
+ * COUNT + SUM + MAX of `updated_at` is a faithful change detector here rather than a heuristic, because
+ * `updated_at` is not incidental metadata on these tables: it is the last-writer-wins discriminator
+ * every insert/edit/tombstone is required to advance (see {@link upsertRelayRowLww}, whose upsert is
+ * conditioned on `excluded.updated_at > …`). So any mutation moves the count or the sum. Two aggregate
+ * queries over small tables — cheap enough to run on every auto-apply pass.
+ *
+ * Returns an empty string when there is no DB or the read fails, which the caller treats as "unknown"
+ * and therefore pushes. Errors land on a wasted push, never on a skipped one.
+ */
+export function readRelayRowFingerprint(): string {
+  const handle = expoDb as { getAllSync?: <T>(sql: string) => T[] } | null;
+  const getAllSync = handle?.getAllSync;
+  if (typeof getAllSync !== 'function') return '';
+  try {
+    const parts = LWW_PRESERVED_TABLES.map((table) => {
+      const [row] = getAllSync.call(handle, `
+        SELECT COUNT(*) AS n, COALESCE(SUM(updated_at), 0) AS s, COALESCE(MAX(updated_at), 0) AS m
+        FROM ${table}
+      `) as { n: number; s: number; m: number }[];
+      return `${table}:${row?.n ?? 0}/${row?.s ?? 0}/${row?.m ?? 0}`;
+    });
+    return parts.join('|');
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -726,7 +830,13 @@ export function computeDeviceMerge(
  * callers run it AFTER the optimistic UI advance (post-paint) rather than blocking the tap on it.
  */
 export function commitDeviceSync(merged: DbSnapshot): void {
+  const startedAt = Date.now();
   applyMergedSnapshot(merged);
+  // Row counts alongside the span, because "the apply was slow" and "the apply had a lot to write" are
+  // different findings and a capture that only has the duration can't tell them apart. Debug-gated.
+  notePerf(
+    `sync apply ${Date.now() - startedAt}ms people=${merged.people.length} touchpoints=${merged.touchpoints.length}`,
+  );
 }
 
 /**
@@ -800,12 +910,14 @@ export async function requestPeerConverge(
  */
 export async function pushFullDbToPeer(
   peer: ConvergeCoords,
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; yield?: () => Promise<void> } = {},
 ): Promise<boolean> {
   const { pushFullDb } = require('./full-db-server') as typeof import('./full-db-server.native');
   let bytes: Uint8Array;
   try {
-    bytes = readDatabaseSnapshotBytes().bytes;
+    // Serialized in awaitable phases (see readDatabaseSnapshotBytesAsync) so the VACUUM and the ~20MB
+    // read don't hold the JS thread as one block while the user is looking at the app.
+    bytes = (await readDatabaseSnapshotBytesAsync({ yield: opts.yield })).bytes;
   } catch (err) {
     console.warn('[sync] push: could not read local DB bytes — falling back to pull', err);
     return false;
@@ -813,6 +925,7 @@ export async function pushFullDbToPeer(
   // DEV-only: surface the phone's-eye-view of the pooled contributions this push carries (needs an OTA
   // + reload to appear; the desktop logs the SAME payload immediately on receipt). Never disturbs the push.
   logOutgoingSharedContributions(bytes.length);
+  const uploadStartedAt = Date.now();
   try {
     const { status, contributions } = await pushFullDb({
       host: String(peer.host),
@@ -821,6 +934,7 @@ export async function pushFullDbToPeer(
       bytes,
       timeoutMs: opts.timeoutMs,
     });
+    notePerf(`sync upload ${bytes.length}B ${Date.now() - uploadStartedAt}ms`);
     console.log(`[sync] push → ${peer.host}:${peer.port}/sync-push OK (${status}) · ${bytes.length} bytes`);
     // DURABLE RETURN LEG: apply the desktop's post-merge pooled contributions the ack just carried back
     // (see applyIncomingSharedContributions) — otherwise this device is left with only its own pre-push
@@ -829,6 +943,7 @@ export async function pushFullDbToPeer(
     return true;
   } catch (err) {
     const code = (err as { code?: string })?.code;
+    notePerf(`sync upload ${bytes.length}B ${Date.now() - uploadStartedAt}ms (failed)`);
     console.warn(
       `[sync] push → ${peer.host}:${peer.port}/sync-push failed (${code ?? 'ERR'}) — falling back to pull`,
       err,

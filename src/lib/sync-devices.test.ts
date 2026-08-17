@@ -7,6 +7,7 @@ import { planUpsert } from './snapshot-upsert';
 import {
   orphanCirclePersonIds,
   parseSnapshotPayload,
+  peerNeedsOurSnapshot,
   staleIds,
   SYNC_SNAPSHOT_VERSION,
   toSnapshotPayload,
@@ -474,5 +475,193 @@ describe('per-device settings survive a body that omits them', () => {
     const merged = mergeDatabases(local, legacyPeer).merged;
 
     expect(merged.settings).toEqual([{ key: 'app_run_count', value: '427' }]);
+  });
+});
+
+describe('peerNeedsOurSnapshot', () => {
+  // The predicate the paired call-home's return leg is gated on. Driven through the REAL merge and a
+  // REAL wire round-trip wherever the answer depends on either, because both are where the traps live:
+  // the merge rebuilds rows with the full column set (so a hand-built partial row would answer
+  // "differs" for reasons production never sees) and the wire strips the per-device settings.
+  const NOW = 1_700_000_000_000;
+
+  const person = (over: Partial<PersonRow> = {}): PersonRow =>
+    ({
+      id: 'p1',
+      name: 'Test Person',
+      initials: 'TP',
+      circle: 'friends' as CircleKey,
+      cadence: 'Weekly',
+      channelLabel: '',
+      email: null,
+      phone: null,
+      photoUri: null,
+      photoThumb: null,
+      emailCount: 0,
+      messageCount: 0,
+      inContacts: 0,
+      score: 0,
+      circleLocked: 0,
+      circleUpdatedAt: null,
+      lastContactAt: NOW,
+      contactAnchorReal: 0,
+      anchorPhaseZero: 0,
+      note: null,
+      noteTone: null,
+      preferredTextChannel: null,
+      contactNote: null,
+      mailingAddress: null,
+      linkedinUrl: null,
+      birthdayMonth: null,
+      birthdayDay: null,
+      birthdayYear: null,
+      snoozedUntil: null,
+      repsTexts: 0,
+      repsCalls: 0,
+      repsInPerson: 0,
+      source: 'manual',
+      hidden: 0,
+      hiddenAt: null,
+      restoredAt: null,
+      createdAt: NOW,
+      enteredNewAt: null,
+      infoUpdatedAt: null,
+      infoRequestAnsweredAt: null,
+      infoFieldsUpdatedAt: null,
+      addedLat: null,
+      addedLng: null,
+      demotedLastContactAt: null,
+      demotedAnchorPhaseZero: null,
+      manualEditedAt: null,
+      ...over,
+    }) as PersonRow;
+
+  const snap = (over: Partial<DbSnapshot> = {}): DbSnapshot =>
+    ({ ...emptySnapshot, ...over }) as DbSnapshot;
+
+  /** Exactly what a peer serves + what we parse back — the shape `remote` really arrives in. */
+  const overTheWire = (s: DbSnapshot): DbSnapshot =>
+    parseSnapshotPayload(JSON.stringify(toSnapshotPayload(s)));
+
+  it('should be FALSE when the change came entirely from the desktop (the union IS what it served)', () => {
+    // The case the gate exists for. We pulled the desktop's snapshot, the union equals it, and pushing
+    // our whole database back would carry nothing the desktop lacks.
+    const local = snap({ people: [person()] });
+    const remote = overTheWire(snap({ people: [person(), person({ id: 'p2', name: 'Bo' })] }));
+    const { merged } = mergeDatabases(local, remote);
+
+    expect(peerNeedsOurSnapshot(remote, merged)).toBe(false);
+  });
+
+  it('should be TRUE when the union holds a row the desktop lacks', () => {
+    const local = snap({ people: [person(), person({ id: 'p2', name: 'Bo' })] });
+    const remote = overTheWire(snap({ people: [person()] }));
+    const { merged } = mergeDatabases(local, remote);
+
+    expect(peerNeedsOurSnapshot(remote, merged)).toBe(true);
+  });
+
+  it('should be TRUE when both sides changed (the union is new to the desktop too)', () => {
+    const local = snap({ people: [person(), person({ id: 'p2', name: 'Bo' })] });
+    const remote = overTheWire(snap({ people: [person(), person({ id: 'p3', name: 'Cy' })] }));
+    const { merged } = mergeDatabases(local, remote);
+
+    expect(peerNeedsOurSnapshot(remote, merged)).toBe(true);
+  });
+
+  it('should be TRUE when a row the desktop HAS was edited here (same id, newer content)', () => {
+    // Membership alone is not enough — a rename/circle move keeps every id and still has to cross.
+    const local = snap({
+      people: [person({ name: 'Renamed Here', manualEditedAt: JSON.stringify({ name: NOW + 1 }) })],
+    });
+    const remote = overTheWire(snap({ people: [person()] }));
+    const { merged } = mergeDatabases(local, remote);
+
+    expect(peerNeedsOurSnapshot(remote, merged)).toBe(true);
+  });
+
+  it('should IGNORE our per-device settings, which the desktop structurally cannot hold', () => {
+    // The trap that would have made the gate useless. `remote` was parsed from a body the desktop had
+    // already stripped of per-device keys, while the union carries OUR unfiltered cursors — so an
+    // unfiltered comparison reports a difference on every single pass and nothing is ever skipped.
+    const local = snap({
+      people: [person()],
+      settings: [
+        { key: 'theme_pref', value: 'dark' },
+        { key: 'info_requests_last_pull', value: '1770000000000' },
+      ],
+    });
+    const remote = overTheWire(snap({ people: [person()], settings: [{ key: 'theme_pref', value: 'dark' }] }));
+    const { merged } = mergeDatabases(local, remote);
+
+    // The union really does still carry the per-device row (it must — nothing may delete it locally)…
+    expect(merged.settings.map((row) => row.key).sort()).toEqual([
+      'info_requests_last_pull',
+      'theme_pref',
+    ]);
+    // …yet the desktop needs nothing, because that row was never going to cross.
+    expect(peerNeedsOurSnapshot(remote, merged)).toBe(false);
+  });
+
+  it('should still catch a SHARED settings change (the filter drops per-device keys, not all of them)', () => {
+    const local = snap({ people: [person()], settings: [{ key: 'theme_pref', value: 'light' }] });
+    const remote = overTheWire(snap({ people: [person()], settings: [{ key: 'theme_pref', value: 'dark' }] }));
+    const { merged } = mergeDatabases(local, remote);
+
+    expect(peerNeedsOurSnapshot(remote, merged)).toBe(true);
+  });
+
+  it('should catch a personTags-only difference — the table hasSnapshotDelta forgets', () => {
+    // This predicate guards an UPLOAD, so a table it omits is a table whose local edits never reach the
+    // desktop. `hasSnapshotDelta` does not compare `personTags`; that gap must not be replicated here.
+    const tag = {
+      id: 'tag1',
+      personId: 'p1',
+      tag: 'guitar',
+      normalizedKey: 'guitar',
+      source: 'manual',
+      createdAt: NOW,
+    };
+    const local = snap({ people: [person()], personTags: [tag] });
+    const remote = overTheWire(snap({ people: [person()] }));
+    const { merged } = mergeDatabases(local, remote);
+
+    expect(peerNeedsOurSnapshot(remote, merged)).toBe(true);
+  });
+
+  it('should treat an ABSENT optional table and an empty one as the same thing', () => {
+    // An older peer omits an additive table entirely. That is not a difference an upload could fix.
+    const withEmpty = snap({ people: [person()], relationships: [], personTags: [] });
+    const legacy = snap({ people: [person()] });
+    delete (legacy as Partial<DbSnapshot>).relationships;
+    delete (legacy as Partial<DbSnapshot>).personTags;
+
+    expect(peerNeedsOurSnapshot(legacy, withEmpty)).toBe(false);
+  });
+
+  it('should be blind to COLUMN order, so a JSON-parsed row and a merge-built row compare equal', () => {
+    // One side of this comparison comes back from `JSON.parse` and the other is built by the merge, so
+    // their key insertion order can differ for identical rows. An order-sensitive compare (e.g.
+    // `JSON.stringify(a) !== JSON.stringify(b)`) would report every row as changed and the gate would
+    // never skip anything.
+    const rows = [
+      { key: 'b', value: '2' },
+      { key: 'a', value: '1' },
+    ];
+    const reordered = rows.map((row) => ({ value: row.value, key: row.key }));
+
+    expect(
+      peerNeedsOurSnapshot(
+        snap({ settings: rows as DbSnapshot['settings'] }),
+        snap({ settings: reordered as DbSnapshot['settings'] }),
+      ),
+    ).toBe(false);
+  });
+
+  it('should treat null and an absent column as the same value (a JSON round-trip drops undefined)', () => {
+    const withNull = snap({ settings: [{ key: 'a', value: null }] as unknown as DbSnapshot['settings'] });
+    const withAbsent = snap({ settings: [{ key: 'a' }] as unknown as DbSnapshot['settings'] });
+
+    expect(peerNeedsOurSnapshot(withNull, withAbsent)).toBe(false);
   });
 });

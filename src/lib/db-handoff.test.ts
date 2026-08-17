@@ -15,6 +15,8 @@ import {
   probeDesktopReachable,
   readDatabaseSnapshotBase64,
   readDatabaseSnapshotBytes,
+  readDatabaseSnapshotBytesAsync,
+  readRelayRowFingerprint,
   readSuppressedIdentities,
   readSuppressedIdentitiesJson,
   requestPeerConverge,
@@ -116,6 +118,32 @@ function sqliteBytes(size = 32): Uint8Array {
   return buf;
 }
 
+/**
+ * Run `body` with extra methods grafted onto the mock `File` prototype, then restore it.
+ *
+ * The byte-returning reads (`bytes` / `bytesSync`) exist on newer NATIVE builds only, and the code
+ * feature-detects them precisely because an OTA bundle can land on a binary without them. The mock File
+ * has neither by default — which is what makes it the older-build case — so a test that wants the newer
+ * shape has to add it for the duration.
+ */
+async function withFileMethods(
+  methods: Record<string, unknown>,
+  body: () => Promise<void>,
+): Promise<void> {
+  const { File } = jest.requireMock('expo-file-system') as { File: { prototype: object } };
+  const proto = File.prototype as Record<string, unknown>;
+  const saved = new Map(Object.keys(methods).map((k) => [k, proto[k]]));
+  Object.assign(proto, methods);
+  try {
+    await body();
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete proto[k];
+      else proto[k] = v;
+    }
+  }
+}
+
 describe('db-handoff (phone-side full-DB snapshot)', () => {
   beforeEach(() => {
     mockExecSync.mockClear();
@@ -149,6 +177,62 @@ describe('db-handoff (phone-side full-DB snapshot)', () => {
     const { bytes } = readDatabaseSnapshotBytes();
 
     expect(Array.from(bytes)).toEqual(Array.from(new TextEncoder().encode('BASE64')));
+  });
+
+  it('should read raw bytes DIRECTLY when the native File exposes bytesSync, skipping base64', async () => {
+    // The whole point of the byte-returning read: a 20MB database no longer becomes a ~27MB JS string
+    // that is immediately decoded back to the bytes the native side already had.
+    const direct = sqliteBytes(64);
+    const base64Sync = jest.fn(() => 'QkFTRTY0');
+    await withFileMethods({ bytesSync: () => direct, base64Sync }, async () => {
+      const { bytes } = await readDatabaseSnapshotBytesAsync();
+
+      expect(bytes).toBe(direct); // the native buffer itself, not a copy decoded from a string
+      expect(base64Sync).not.toHaveBeenCalled();
+    });
+  });
+
+  it('should prefer the ASYNC bytes() read, which runs the file read off the JS thread', async () => {
+    const direct = sqliteBytes(64);
+    const bytesSync = jest.fn(() => sqliteBytes(8));
+    await withFileMethods({ bytes: async () => direct, bytesSync }, async () => {
+      const { bytes } = await readDatabaseSnapshotBytesAsync();
+
+      expect(bytes).toBe(direct);
+      expect(bytesSync).not.toHaveBeenCalled(); // the sync twin would have blocked the thread
+    });
+  });
+
+  it('should FALL BACK to base64 on a native build whose File has no byte read', async () => {
+    // This module ships over the air, so the JS can be newer than the binary underneath it. The mock
+    // File deliberately has neither method — the shape of an older native build.
+    const { bytes } = await readDatabaseSnapshotBytesAsync();
+
+    expect(Array.from(bytes)).toEqual(Array.from(new TextEncoder().encode('BASE64')));
+  });
+
+  it('should yield the JS thread BETWEEN the VACUUM and the read, so neither phase waits out the other', async () => {
+    const order: string[] = [];
+    mockExecSync.mockImplementationOnce(() => {
+      order.push('vacuum');
+    });
+    await withFileMethods(
+      {
+        bytes: async () => {
+          order.push('read');
+          return sqliteBytes(8);
+        },
+      },
+      async () => {
+        await readDatabaseSnapshotBytesAsync({
+          yield: async () => {
+            order.push('yield');
+          },
+        });
+      },
+    );
+
+    expect(order).toEqual(['vacuum', 'yield', 'read']);
   });
 
   it('should build a full-DB deep link on the existing contract with mode=fulldb', () => {
@@ -1049,6 +1133,79 @@ describe('db-handoff — relay-only registry preservation across a full-DB repla
 
     expect(mockOpenDatabaseSync).toHaveBeenCalledTimes(1);
     expect(contribUpserts).toHaveLength(1);
+  });
+});
+
+describe('db-handoff — relay row fingerprint (what the push gate consults)', () => {
+  // The pooled contribution/eviction rows ride no snapshot, so a snapshot comparison alone can't tell
+  // whether a push has anything to carry. This fingerprint is the second half of that gate: it must MOVE
+  // for every mutation (or a real contribution silently never leaves the phone) and must never report a
+  // confident value it didn't actually read.
+  beforeEach(() => {
+    mockGetAllSync.mockReset();
+  });
+
+  // Restore the file-wide default so this suite's stubbing can't leak into later ones.
+  afterAll(() => {
+    mockGetAllSync.mockReset();
+    mockGetAllSync.mockImplementation(() => []);
+  });
+
+  /** Aggregate rows in the order `readRelayRowFingerprint` queries the two relay tables. */
+  const aggregates = (...rows: { n: number; s: number; m: number }[]) => {
+    let i = 0;
+    mockGetAllSync.mockImplementation(() => [rows[Math.min(i++, rows.length - 1)]]);
+  };
+
+  it('should cover BOTH relay tables, so an eviction is as visible as a contribution', () => {
+    aggregates({ n: 2, s: 700, m: 400 }, { n: 1, s: 900, m: 900 });
+
+    const fingerprint = readRelayRowFingerprint();
+
+    expect(fingerprint).toContain('shared_circle_contributions:2/700/400');
+    expect(fingerprint).toContain('shared_circle_evictions:1/900/900');
+  });
+
+  it('should CHANGE when a row is added', () => {
+    aggregates({ n: 1, s: 300, m: 300 });
+    const before = readRelayRowFingerprint();
+    aggregates({ n: 2, s: 700, m: 400 });
+
+    expect(readRelayRowFingerprint()).not.toBe(before);
+  });
+
+  it('should CHANGE when a row is edited in place, where the count alone would not move', () => {
+    // Every relay write must advance `updated_at` (it is the LWW discriminator), so summing it catches
+    // an edit or a tombstone that leaves the row count exactly where it was.
+    aggregates({ n: 2, s: 700, m: 400 });
+    const before = readRelayRowFingerprint();
+    aggregates({ n: 2, s: 900, m: 600 });
+
+    expect(readRelayRowFingerprint()).not.toBe(before);
+  });
+
+  it('should be STABLE across reads when nothing changed, so the gate can actually skip', () => {
+    aggregates({ n: 2, s: 700, m: 400 });
+
+    expect(readRelayRowFingerprint()).toBe(readRelayRowFingerprint());
+  });
+
+  it('should return EMPTY when the read fails, which the gate treats as unknown and pushes', () => {
+    mockGetAllSync.mockImplementation(() => {
+      throw new Error('no such table: shared_circle_evictions');
+    });
+
+    expect(readRelayRowFingerprint()).toBe('');
+  });
+
+  it('should report zero counts — NOT empty — for a device with no shared circles at all', () => {
+    // The distinction the gate leans on: empty means "couldn't read", so the common no-shared-circles
+    // case must produce a real, stable, comparable value instead.
+    aggregates({ n: 0, s: 0, m: 0 });
+
+    expect(readRelayRowFingerprint()).toBe(
+      'shared_circle_contributions:0/0/0|shared_circle_evictions:0/0/0',
+    );
   });
 });
 

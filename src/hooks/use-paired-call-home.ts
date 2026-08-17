@@ -2,7 +2,7 @@ import { useRouter } from 'expo-router';
 import { useEffect, useRef } from 'react';
 import { AppState, InteractionManager, Platform } from 'react-native';
 
-import { getVersion } from '@/data/store';
+import { getUserDataVersion } from '@/data/store';
 import { noteSyncUnreachable, resetSyncUnreachable } from '@/hooks/use-sync-unreachable';
 import { runPairedCallHome, type ReviewCoords } from '@/lib/paired-callhome';
 import { markSyncSuccess, withinPostSyncGraceAndSettled } from '@/lib/sync-recency';
@@ -36,9 +36,10 @@ export function usePairedCallHome(ready: boolean): void {
   const appState = useRef(AppState.currentState);
 
   // Recency gate for FOREGROUND re-entry (see FOREGROUND_SYNC_MIN_INTERVAL_MS). `lastSyncAt` is the
-  // completion time of the last pass that actually reached the desktop; `lastSyncVersion` is the store
-  // version captured at that moment, so a later foreground can tell whether there are unpushed local
-  // edits. Both are refs (not state): updating them must never re-render or re-subscribe the listener.
+  // completion time of the last pass that actually reached the desktop; `lastSyncVersion` is the
+  // USER-DATA version captured at that moment (see {@link pendingLocalEdits}), so a later foreground can
+  // tell whether there are unpushed local edits. Both are refs (not state): updating them must never
+  // re-render or re-subscribe the listener.
   const lastSyncAt = useRef(0);
   const lastSyncVersion = useRef<number | null>(null);
 
@@ -91,8 +92,8 @@ export function usePairedCallHome(ready: boolean): void {
           // time. A `not-paired` / `already-running` pass did no real sync, so it stays "due".
           //
           // The pending-local-edits escape hatch is preserved by `lastSyncVersion`: `foregroundDueForSync`
-          // still forces an attempt within the window when the store version has moved, so an offline
-          // stretch can never swallow an upload — it only collapses idle re-entries.
+          // still forces an attempt within the window when the user-data version has moved, so an
+          // offline stretch can never swallow an upload — it only collapses idle re-entries.
           if (
             outcome.status === 'unchanged' ||
             outcome.status === 'decided' ||
@@ -106,23 +107,46 @@ export function usePairedCallHome(ready: boolean): void {
               // Record a KNOWN-successful sync into the shared signal `import.tsx` and the notice also
               // read, so a probe that fails in a busy window right after this (e.g. a big post-pairing
               // converge) can't surface a false "couldn't reach your Mac". NEVER armed on 'unreachable'.
-              markSyncSuccess(Date.now(), getVersion());
+              markSyncSuccess(Date.now(), getUserDataVersion());
             }
             lastSyncAt.current = Date.now();
-            // Captured AFTER the pass resolves (any auto-apply commit already bumped the version), so it
-            // reflects the just-merged state — a later foreground only reads "pending local edits" once
-            // the user actually writes something new.
-            lastSyncVersion.current = getVersion();
+            // Captured AFTER the pass resolves, so it reflects the just-merged state — a later foreground
+            // only reads "pending local edits" once the user actually writes something new. The pass's own
+            // apply runs inside `runWhileApplyingSyncSnapshot`, which keeps the user-data counter still, so
+            // this lands on the same value `pendingLocalEdits` will compare against.
+            lastSyncVersion.current = getUserDataVersion();
           }
         });
       });
     };
 
+    /**
+     * Whether there is something a sync must CARRY to the Mac — the escape hatch that lets a foreground
+     * re-entry beat the recency gate. Before the first successful pass there is no watermark to compare
+     * against, so we always sync.
+     *
+     * Reads the USER-DATA counter, NOT the UI store version, and that distinction is the whole point.
+     * The UI version is bumped by routine bookkeeping — this pass's own `updatePairedDesktopConnection`
+     * stamp of `last_synced_at`, the persisted-digest write, the relay cursor/outbox churn, plus the
+     * native change-listener echo of each of those rows — so it had ALREADY moved by the time the next
+     * foreground read it. The gate therefore reported "pending local edits" on essentially every
+     * re-entry, the two-minute throttle never held, and a quick app-switcher glance re-ran the full
+     * pass: probe, ~20MB pull, merge, apply and a ~20MB push back. The user-data counter excludes those
+     * bookkeeping tables (see `BOOKKEEPING_TABLES` in `data/store.ts`) and is held still by the sync's
+     * own apply scope, so only a genuine local write moves it.
+     *
+     * This is the SAME signal — and the same reasoning — that `paired-callhome`'s digest short-circuit
+     * already keys off, so the trigger and the orchestration now agree on what "pending" means instead
+     * of the trigger firing passes the orchestration then short-circuits.
+     */
+    const pendingLocalEdits = () =>
+      lastSyncVersion.current === null || getUserDataVersion() !== lastSyncVersion.current;
+
     // Whether a FOREGROUND re-entry is due for a sync. Two ways to qualify:
     //   1. Enough real time has passed since the last successful pass (the recency gate), OR
-    //   2. There are unpushed local edits — the store version moved since that pass — which a sync must
-    //      carry to the Mac even within the throttle window (never let the throttle swallow an upload).
-    // Before the first successful pass (`lastSyncVersion === null`) we always sync.
+    //   2. There are unpushed local edits — the user-data version moved since that pass — which a sync
+    //      must carry to the Mac even within the throttle window (never let the throttle swallow an
+    //      upload). Before the first successful pass (`lastSyncVersion === null`) we always sync.
     const foregroundDueForSync = () => {
       // A KNOWN-successful sync happened very recently — e.g. a just-finished pairing/converge the Mac
       // may still be busy applying — so the Mac is provably present. Don't immediately re-probe it inside
@@ -130,11 +154,11 @@ export function usePairedCallHome(ready: boolean): void {
       // This reads the SAME shared signal `import.tsx` arms on a fresh pair, so a pairing done off this
       // hook still throttles the very next foreground. The check is skipped when there are unpushed local
       // edits since that success, so the grace can never swallow an upload.
-      if (withinPostSyncGraceAndSettled(getVersion())) return false;
+      if (withinPostSyncGraceAndSettled(getUserDataVersion())) return false;
 
       const sinceLastSync = Date.now() - lastSyncAt.current;
       if (sinceLastSync >= FOREGROUND_SYNC_MIN_INTERVAL_MS) return true;
-      return lastSyncVersion.current === null || getVersion() !== lastSyncVersion.current;
+      return pendingLocalEdits();
     };
 
     // Run once on mount (the app is already active) — cold load ALWAYS syncs, the throttle governs

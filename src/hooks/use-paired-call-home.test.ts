@@ -13,11 +13,17 @@ jest.mock('@/lib/paired-callhome', () => ({
   runPairedCallHome: (...args: unknown[]) => mockRunPairedCallHome(...args),
 }));
 
-// The foreground throttle reads the reactive store version to decide whether a re-entry has unpushed
-// local edits. Mock it so the trigger test never drags the real (native-backed) store in and can drive
-// the "pending local changes" signal directly.
+// The foreground throttle reads the USER-DATA version to decide whether a re-entry has unpushed local
+// edits. Both counters are modelled so the leaky-throttle regression can be pinned directly: the UI
+// `version` is what routine bookkeeping churns (this pass's own `last_synced_at` stamp and its change-
+// listener echo), and keying the gate off it is what made the two-minute throttle never hold. Mocked so
+// the trigger test never drags the real (native-backed) store in, and can drive each signal separately.
 const mockGetVersion = jest.fn(() => 0);
-jest.mock('@/data/store', () => ({ getVersion: () => mockGetVersion() }));
+const mockGetUserDataVersion = jest.fn(() => 0);
+jest.mock('@/data/store', () => ({
+  getVersion: () => mockGetVersion(),
+  getUserDataVersion: () => mockGetUserDataVersion(),
+}));
 
 // The unreachable notice is a module-level store the root-mounted card subscribes to; mock it so this
 // test asserts the WIRING (what the hook reports, and what it hands the notice to retry with) without
@@ -63,6 +69,8 @@ describe('usePairedCallHome', () => {
     mockRunPairedCallHome.mockResolvedValue({ status: 'not-paired' });
     mockGetVersion.mockClear();
     mockGetVersion.mockReturnValue(0);
+    mockGetUserDataVersion.mockClear();
+    mockGetUserDataVersion.mockReturnValue(0);
     mockPush.mockClear();
     mockRemove.mockClear();
     mockNoteSyncUnreachable.mockClear();
@@ -264,12 +272,12 @@ describe('usePairedCallHome', () => {
       mockRunPairedCallHome.mockResolvedValue({ status: 'unchanged' });
       jest.useFakeTimers();
       jest.setSystemTime(1_000);
-      mockGetVersion.mockReturnValue(5);
+      mockGetUserDataVersion.mockReturnValue(5);
       mountHost(true);
       await flushSync();
 
-      markSyncSuccess(1_000, 5); // a pairing recorded success at version 5
-      mockGetVersion.mockReturnValue(6); // a local edit landed since
+      markSyncSuccess(1_000, 5); // a pairing recorded success at user-data version 5
+      mockGetUserDataVersion.mockReturnValue(6); // a local edit landed since
       jest.setSystemTime(6_000);
       foreground();
       await flushSync();
@@ -297,13 +305,58 @@ describe('usePairedCallHome', () => {
 
     it('should re-sync within the interval when there are pending local changes to push', async () => {
       mockRunPairedCallHome.mockResolvedValue({ status: 'unchanged' });
-      mockGetVersion.mockReturnValue(0);
+      mockGetUserDataVersion.mockReturnValue(0);
       jest.useFakeTimers();
       jest.setSystemTime(0);
       mountHost(true);
       await flushSync();
 
-      mockGetVersion.mockReturnValue(1);
+      mockGetUserDataVersion.mockReturnValue(1);
+      jest.setSystemTime(5_000);
+      foreground();
+      await flushSync();
+
+      const callCount = mockRunPairedCallHome.mock.calls.length;
+
+      expect(callCount).toBe(2);
+    });
+
+    it('should HOLD the throttle when only the UI store version moved (routine bookkeeping, no user edit)', async () => {
+      // THE LEAKY THROTTLE. The gate used to read the UI store version, which this pass's OWN bookkeeping
+      // moves before the next foreground ever reads it: `updatePairedDesktopConnection` stamps
+      // `last_synced_at`, the persisted-digest write follows, and on a device the native change listener
+      // echoes each of those rows. So the gate answered "pending local edits" on essentially every
+      // re-entry, the two-minute window never held, and an app-switcher glance re-ran the whole pass —
+      // probe, ~20MB pull, merge, apply, ~20MB push. Keying off the USER-DATA counter (which excludes
+      // those bookkeeping tables) is what makes the window real.
+      mockRunPairedCallHome.mockResolvedValue({ status: 'unchanged' });
+      jest.useFakeTimers();
+      jest.setSystemTime(0);
+      mountHost(true);
+      await flushSync();
+
+      // Exactly what a settled pass leaves behind: UI version churned, user data untouched.
+      mockGetVersion.mockReturnValue(42);
+      jest.setSystemTime(5_000);
+      foreground();
+      await flushSync();
+
+      const callCount = mockRunPairedCallHome.mock.calls.length;
+
+      expect(callCount).toBe(1);
+    });
+
+    it('should STILL sync a genuine local edit made while bookkeeping was also churning the UI version', async () => {
+      // The complement, so the fix can't be satisfied by simply ignoring both counters: a real user edit
+      // moves the user-data counter and must beat the window even though the UI version moved too.
+      mockRunPairedCallHome.mockResolvedValue({ status: 'unchanged' });
+      jest.useFakeTimers();
+      jest.setSystemTime(0);
+      mountHost(true);
+      await flushSync();
+
+      mockGetVersion.mockReturnValue(42); // bookkeeping churn
+      mockGetUserDataVersion.mockReturnValue(1); // …and a genuine local edit
       jest.setSystemTime(5_000);
       foreground();
       await flushSync();
@@ -336,13 +389,13 @@ describe('usePairedCallHome', () => {
       // The escape hatch: a moved store version means there is something to push, so the pass must fire
       // even inside the backoff window — an offline stretch can never swallow an upload.
       mockRunPairedCallHome.mockResolvedValue({ status: 'unreachable' });
-      mockGetVersion.mockReturnValue(0);
+      mockGetUserDataVersion.mockReturnValue(0);
       jest.useFakeTimers();
       jest.setSystemTime(0);
       mountHost(true);
       await flushSync();
 
-      mockGetVersion.mockReturnValue(1); // a local edit landed since the unreachable pass
+      mockGetUserDataVersion.mockReturnValue(1); // a local edit landed since the unreachable pass
       jest.setSystemTime(5_000);
       foreground();
       await flushSync();

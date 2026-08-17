@@ -121,6 +121,104 @@ export function readLocalSnapshotJson(): string {
 }
 
 /**
+ * True when the PEER's snapshot differs from the merged union — i.e. the peer is missing something only
+ * we can give it, so an upload is worth its cost. False means the peer already holds every row the union
+ * has, which happens on the very common pass where the change came entirely FROM the peer: we pulled its
+ * snapshot, the union equals it, and pushing our whole ~20MB database back would carry nothing it lacks.
+ *
+ * NOT the same question as {@link hasSnapshotDelta}, which asks whether applying the union changes OUR
+ * database (the local delta that decides `auto-apply` vs `noop`). This asks the mirror-image question
+ * about the peer, and it is compared on the WIRE VIEW of a snapshot, because two things would otherwise
+ * make it answer "differs" on every single pass:
+ *
+ *   • DEVICE-LOCAL SETTINGS. The `remote` side was parsed from a body {@link readLocalSnapshotJson} (and
+ *     the desktop's mirror of it) had already stripped of per-device bookkeeping keys, while `merged`
+ *     is the union of that body with our UNFILTERED local snapshot — so the union always carries our own
+ *     device-local rows, which the peer's copy structurally cannot have. Comparing the filtered view
+ *     asks about the rows that actually cross the wire, which is the only difference an upload could fix.
+ *   • ABSENT vs EMPTY tables. A peer predating an additive table sends no field at all, which
+ *     {@link parseSnapshotPayload} normalises to `[]`; `tablesDiffer` already treats those alike.
+ *
+ * Deliberately covers EVERY table in the payload, `personTags` included. This predicate guards an
+ * UPLOAD, so a table it forgets is a table whose local edits never reach the peer — a data-loss bug, not
+ * a missed optimisation. (`hasSnapshotDelta` omits `personTags`; that gap is not replicated here.)
+ */
+export function peerNeedsOurSnapshot(remote: DbSnapshot, merged: DbSnapshot): boolean {
+  const onWire = (snapshot: DbSnapshot): DbSnapshot => ({
+    ...snapshot,
+    settings: withoutDeviceLocalSettings(snapshot.settings),
+  });
+  return snapshotsDiffer(onWire(remote), onWire(merged));
+}
+
+/**
+ * True when two snapshots differ in ANY table, comparing each by its natural key so row order never
+ * matters (both sides come from independent `SELECT`s). Shares its per-table comparison shape with
+ * `hasSnapshotDelta` but enumerates the full table list — see {@link peerNeedsOurSnapshot}.
+ */
+function snapshotsDiffer(a: DbSnapshot, b: DbSnapshot): boolean {
+  return (
+    tablesDiffer(a.people, b.people, (r) => r.id) ||
+    tablesDiffer(a.suppressed, b.suppressed, (r) => r.key) ||
+    tablesDiffer(a.touchpoints, b.touchpoints, (r) => r.id) ||
+    tablesDiffer(a.circles, b.circles, (r) => r.key) ||
+    tablesDiffer(a.settings, b.settings, (r) => r.key) ||
+    tablesDiffer(a.contactPoints, b.contactPoints, (r) => r.id) ||
+    tablesDiffer(a.relationships, b.relationships, (r) => r.id) ||
+    tablesDiffer(a.personTags, b.personTags, (r) => r.id) ||
+    tablesDiffer(a.sharedCircles, b.sharedCircles, (r) => r.id) ||
+    tablesDiffer(a.sharedCircleMembers, b.sharedCircleMembers, (r) => r.id)
+  );
+}
+
+/**
+ * True when two same-keyed row lists differ in membership or in any row's content, order-independent in
+ * BOTH senses: row order (both sides come from independent `SELECT`s) and column order within a row.
+ * An absent list and an empty list are the same thing — an older peer simply omits the field.
+ */
+function tablesDiffer<T>(
+  aRows: T[] | undefined,
+  bRows: T[] | undefined,
+  keyOf: (row: T) => string,
+): boolean {
+  const a = aRows ?? [];
+  const b = bRows ?? [];
+  if (a.length !== b.length) return true;
+  const byKey = new Map<string, T>();
+  for (const row of a) byKey.set(keyOf(row), row);
+  for (const row of b) {
+    const match = byKey.get(keyOf(row));
+    if (match === undefined || rowsDiffer(match, row)) return true;
+  }
+  return false;
+}
+
+/**
+ * Field-by-field comparison of two flat SQLite records (primitives + null only, which is what every
+ * table in the payload holds), over the UNION of their columns.
+ *
+ * Deliberately NOT `JSON.stringify(a) !== JSON.stringify(b)`: one side of this comparison was produced
+ * by `JSON.parse` of the peer's body and the other by the merge, so their key INSERTION order can differ
+ * for rows that are semantically identical — and `JSON.stringify` is order-sensitive, which would report
+ * every row as changed and make {@link peerNeedsOurSnapshot} answer "yes" on every pass.
+ *
+ * `null` and `undefined` compare EQUAL: both mean "no value" for a SQLite column, and they are the same
+ * column seen from different sides of a JSON round-trip (`JSON.stringify` drops an `undefined` field,
+ * so it comes back absent rather than null).
+ */
+function rowsDiffer(a: unknown, b: unknown): boolean {
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  for (const key of new Set([...Object.keys(left), ...Object.keys(right)])) {
+    const l = left[key];
+    const r = right[key];
+    if (l == null && r == null) continue;
+    if (l !== r) return true;
+  }
+  return false;
+}
+
+/**
  * Parse a `/sync-snapshot.json` body into a {@link DbSnapshot}, tolerant of a missing/renamed field
  * (any absent table becomes an empty array). Throws only when the body isn't JSON at all, so a
  * genuinely broken transfer surfaces rather than silently merging nothing.

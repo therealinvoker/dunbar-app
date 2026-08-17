@@ -21,6 +21,7 @@ import {
   computeDeviceSyncCached,
   probeDesktopReachable,
   pushFullDbToPeer,
+  readRelayRowFingerprint,
   requestPeerConverge,
   startFullDbServer,
 } from './db-handoff';
@@ -33,7 +34,7 @@ import {
 import { recordProbeDecision } from '@/lib/user-data-version-record';
 // TEMPORARY (cold-start diagnostic): CONFIRM on-device that the reachability
 // probe is async and not holding the JS thread. No-op when `UNDO_DEBUG` is off.
-import { noteProbe } from '@/lib/undo-debug';
+import { noteProbe, notePerf } from '@/lib/undo-debug';
 import { beginSyncStatus, endSyncStatus } from '@/hooks/use-sync-status';
 import { showInfoPill } from '@/hooks/use-success-toast';
 
@@ -52,6 +53,7 @@ import {
   hasSnapshotDelta,
   type SyncDecision,
 } from './paired-sync';
+import { peerNeedsOurSnapshot } from './sync-devices';
 
 /** The coords a review-prompt navigation needs (fed to the existing `/import?mode=syncdevices` route). */
 export type ReviewCoords = { host: string; port: number | string; token: string };
@@ -125,6 +127,23 @@ let lastMergedVersion: number | null = null;
  * startup's writes INTO the baseline and re-arm the probe over local repairs the desktop never received.
  */
 const LAUNCH_USER_DATA_VERSION = INITIAL_USER_DATA_VERSION;
+
+/**
+ * The relay-row fingerprint (see `readRelayRowFingerprint`) as of the last push the desktop ACCEPTED —
+ * i.e. what we can prove it holds of the pooled `shared_circle_contributions` / `shared_circle_evictions`.
+ * `null` means "no push has succeeded this session", which the gate below treats as "must push".
+ *
+ * Needed because the push gate's snapshot comparison is blind to these tables by construction: they ride
+ * NO JSON snapshot, so `POST /sync-push` carrying the whole database is the ONLY way they cross to a
+ * paired desktop, and a snapshot-only gate would have silently stopped delivering them. Comparing the
+ * fingerprint against this watermark answers the one question the snapshot can't: "does the desktop
+ * already have our relay rows?"
+ *
+ * Module-scoped and dies on relaunch, like the digest memo — so the first push of every session goes out
+ * unconditionally. That is the deliberate direction to be wrong in: a redundant push is wasteful, a
+ * skipped one loses data.
+ */
+let lastPushedRelayFingerprint: string | null = null;
 
 /** Have we tried to re-hydrate the persisted digest yet this session? (Reset by the test hook.) */
 let hydratedFromStore = false;
@@ -280,6 +299,7 @@ export function resetUnchangedMemoForTests(): void {
   hydratedFromStore = false;
   persistedDigest = null;
   lastUnreachableAt = 0;
+  lastPushedRelayFingerprint = null;
 }
 
 /** How long the phone keeps serving its union after triggering the desktop converge (mirrors import.tsx). */
@@ -435,6 +455,12 @@ export type CallHomeDeps = {
    * the {@link startServer} + {@link requestConverge} pull (older desktop / push failure). Injectable.
    */
   pushDb?: typeof pushFullDbToPeer;
+  /**
+   * Fingerprint the RELAY tables (pooled shared-circle contributions + evictions) so the push gate can
+   * tell whether the desktop is behind on the one kind of state no snapshot comparison can see. Defaults
+   * to {@link readRelayRowFingerprint}; injectable so tests drive "our relay rows changed" without a DB.
+   */
+  readRelayFingerprint?: () => string;
   /** Navigate to the existing review surface (import.tsx) for a prompt decision. */
   navigateToReview: (coords: ReviewCoords) => void;
   /** epoch-ms clock, injectable for deterministic tests. */
@@ -490,16 +516,21 @@ export type CallHomeDeps = {
  * auto-lock can't suspend us mid-transfer. Never throws — a converge hiccup must not undo the
  * already-committed local union.
  *
- * Returns the user-data version this pass demonstrably CARRIED UP to the desktop, or null when nothing
+ * Reports the user-data version this pass demonstrably CARRIED UP to the desktop, or null when nothing
  * was carried (push declined/failed, or only the legacy pull fallback was offered — which completes
  * asynchronously on the desktop's schedule, so we can't claim it). {@link reseatMergedWatermark} needs
- * this: it is the only value that makes re-baselining the watermark provably safe.
+ * this: it is the only value that makes re-baselining the watermark provably safe. `pushed` states the
+ * same outcome as a plain fact, for the caller's relay-fingerprint bookkeeping — which must only record
+ * "the desktop has these rows" when the desktop actually received them.
  */
 async function closeLoop(
   deps: Required<Pick<CallHomeDeps, 'startServer' | 'requestConverge'>> &
-    Pick<CallHomeDeps, 'scheduleServerStop' | 'keepAwake' | 'releaseWake' | 'onConvergeServing' | 'pushDb'>,
+    Pick<
+      CallHomeDeps,
+      'scheduleServerStop' | 'keepAwake' | 'releaseWake' | 'onConvergeServing' | 'pushDb' | 'yield'
+    >,
   desktop: ReviewCoords,
-): Promise<number | null> {
+): Promise<{ carriedVersion: number | null; pushed: boolean }> {
   const keepAwake = deps.keepAwake ?? acquireConvergeWakeDefault;
   const releaseWake = deps.releaseWake ?? releaseConvergeWakeDefault;
   const notifyServing = deps.onConvergeServing ?? (() => showInfoPill(CONVERGE_KEEP_OPEN_NOTICE));
@@ -516,10 +547,12 @@ async function closeLoop(
     // A write that lands mid-read may or may not make it into them; claiming the lower value costs at
     // most one extra pull next pass, while claiming the higher one could strand that write.
     const carrying = getUserDataVersion();
-    const pushed = await pushDb(desktop, {});
+    // Hand the push the same yield seam the rest of the pass uses, so its VACUUM → read → upload phases
+    // release the thread between each other instead of serializing the whole database as one block.
+    const pushed = await pushDb(desktop, { yield: deps.yield });
     if (pushed) {
       releaseWake();
-      return carrying;
+      return { carriedVersion: carrying, pushed: true };
     }
   } catch {
     // pushDb is contracted not to throw, but guard anyway so a surprise can't skip the wake release.
@@ -550,7 +583,7 @@ async function closeLoop(
       // would sit there serving the whole DB with nobody to stop it. Chase it down when it lands.
       if (!handle) void starting.then((late) => late?.stop?.()).catch(() => {});
       stop();
-      return null;
+      return { carriedVersion: null, pushed: false };
     }
     const ok = await deps.requestConverge(desktop, {
       host: handle.host,
@@ -572,7 +605,7 @@ async function closeLoop(
     stop();
   }
   // The desktop pulls on its own schedule after the ack, so nothing is proven carried on this path.
-  return null;
+  return { carriedVersion: null, pushed: false };
 }
 
 /**
@@ -602,6 +635,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
   const onSyncEnd = deps.onSyncEnd ?? endSyncStatus;
   const onUnreachable = deps.onUnreachable ?? (() => notifyUnreachableDefault(now()));
   const yieldThread = deps.yield ?? yieldToEventLoop;
+  const readRelayFingerprint = deps.readRelayFingerprint ?? readRelayRowFingerprint;
 
   // Only clear the "Syncing…" chip in the `finally` if this pass actually raised it. It stays down for
   // an absent-desktop pass (short-circuited by the backoff, or by a null reachability probe) AND for
@@ -779,18 +813,62 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       // still leaks, `reseatMergedWatermark` below closes the gap once the events settle rather than
       // leaving the watermark permanently one apply behind.
       rememberMergedPayload(synced.digest, versionBefore);
-      const carriedVersion = await closeLoop(
-        {
-          startServer,
-          requestConverge,
-          scheduleServerStop: deps.scheduleServerStop,
-          keepAwake: deps.keepAwake,
-          releaseWake: deps.releaseWake,
-          onConvergeServing: deps.onConvergeServing,
-          pushDb: deps.pushDb,
-        },
-        { host: resolved.host, port: resolved.port, token: paired.token },
-      );
+
+      // Release the thread again before the return leg. Without this the apply above and the push's
+      // VACUUM + ~20MB read run back-to-back as one block, which is what a foreground return felt like.
+      await yieldThread();
+
+      // DOES THE DESKTOP ACTUALLY NEED ANYTHING FROM US? An `auto-apply` only means the union differs
+      // from OUR database — which is equally true when the change came entirely FROM the desktop. In that
+      // very common case the union already equals what the desktop served, so the return leg would upload
+      // ~20MB carrying nothing it lacks. Two independent reasons to send it, because the push is the
+      // transport for two different kinds of state:
+      //   1. THE SNAPSHOT. `peerNeedsOurSnapshot` compares the desktop's own body against the union on
+      //      the wire view of both, so it is true exactly when the upload would tell it something new.
+      //   2. THE RELAY ROWS. The pooled contributions + evictions ride no snapshot, so (1) is structurally
+      //      blind to them and a snapshot-only gate would quietly stop them ever reaching the desktop.
+      //      A fingerprint that has moved since the last accepted push — or no accepted push yet this
+      //      session — means the desktop is behind on them and the whole-DB push is the only way to fix
+      //      that. Sampled BEFORE the push, so it can only over-state what is owed.
+      const relayFingerprint = readRelayFingerprint();
+      // An EMPTY fingerprint is `readRelayRowFingerprint`'s "I couldn't read the relay tables" — a device
+      // with no shared circles still reports zero counts, so empty never means "nothing there". It is
+      // therefore treated as UNKNOWN, and unknown must resolve to "push": the alternative is skipping an
+      // upload on the strength of a read that failed.
+      const desktopHasOurRelayRows =
+        lastPushedRelayFingerprint !== null &&
+        relayFingerprint !== '' &&
+        relayFingerprint === lastPushedRelayFingerprint;
+      const needsSnapshot = peerNeedsOurSnapshot(synced.remote, result.merged);
+      let carriedVersion: number | null = null;
+      if (needsSnapshot || !desktopHasOurRelayRows) {
+        const closed = await closeLoop(
+          {
+            startServer,
+            requestConverge,
+            scheduleServerStop: deps.scheduleServerStop,
+            keepAwake: deps.keepAwake,
+            releaseWake: deps.releaseWake,
+            onConvergeServing: deps.onConvergeServing,
+            pushDb: deps.pushDb,
+            yield: deps.yield,
+          },
+          { host: resolved.host, port: resolved.port, token: paired.token },
+        );
+        carriedVersion = closed.carriedVersion;
+        // Only a push the desktop ACCEPTED proves it holds these rows, and only a fingerprint we could
+        // actually read is worth recording. A failed push, the pull fallback (which the desktop completes
+        // on its own schedule), or an unreadable fingerprint all leave the watermark where it was, so the
+        // next pass tries again.
+        if (closed.pushed && relayFingerprint !== '') lastPushedRelayFingerprint = relayFingerprint;
+      } else {
+        // Nothing to carry up. The desktop's own copy already IS the union — we adopted its changes and
+        // it has our relay rows — so this pass converged both sides with a download alone.
+        console.log('[sync] call-home converged from the desktop — skipped the return-leg push');
+        notePerf('sync push skipped (desktop already holds the union)');
+        // Nothing was uploaded, so nothing is provably carried; `reseatMergedWatermark` correctly
+        // declines to advance the watermark on a push it can't attribute (see reason 2 in its docs).
+      }
       // Deliberately NOT awaited: settling means waiting out a quiet period on the change-event stream,
       // and blocking the pass on that would hold the "Syncing…" chip and the wake lock open for seconds
       // after the work is done. It only ever moves an in-memory watermark, and re-checks that the memo

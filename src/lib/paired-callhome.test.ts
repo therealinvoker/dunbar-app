@@ -79,6 +79,9 @@ jest.mock('./db-handoff', () => ({
   startFullDbServer: jest.fn(),
   requestPeerConverge: jest.fn(),
   pushFullDbToPeer: jest.fn(),
+  // The push gate's relay-row fingerprint. A STABLE value by default, so the gate's snapshot half is what
+  // the existing cases exercise; the tests that care about relay delivery drive it through the dep.
+  readRelayRowFingerprint: jest.fn(() => 'relay-0'),
 }));
 
 let SQL: SqlJsStatic;
@@ -1050,12 +1053,64 @@ describe('runPairedCallHome', () => {
     });
 
     await runPairedCallHome(deps);
-    const lastYieldOrder = Math.max(...deps.yield.mock.invocationCallOrder);
+    const yields = deps.yield.mock.invocationCallOrder;
     const commitOrder = deps.commit.mock.invocationCallOrder[0];
 
-    // The commit (the heavy synchronous SQLite apply) is preceded by a thread yield.
-    expect(deps.yield.mock.invocationCallOrder.length).toBeGreaterThanOrEqual(2);
-    expect(lastYieldOrder).toBeLessThan(commitOrder);
+    // The commit (the heavy synchronous SQLite apply) is preceded by a thread yield, so a tap queued
+    // during the (also synchronous) merge is serviced before the apply begins.
+    expect(yields.length).toBeGreaterThanOrEqual(2);
+    expect(Math.max(...yields.filter((order) => order < commitOrder))).toBeLessThan(commitOrder);
+  });
+
+  it('should ALSO yield the JS thread AFTER the commit, so the apply and the push are not one block', async () => {
+    // The apply and the push's serialization (VACUUM + a ~20MB file read) used to run back-to-back with
+    // nothing in between — a single multi-second stretch on a foreground return, which is what the app
+    // felt like when reopened. The bytes are unchanged; only the scheduling is.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const merged = { ...emptySnapshot(), people: [person('p1'), person('p2')] };
+    const deps = makeDeps({
+      pushDb: jest.fn().mockResolvedValue(true),
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged, conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    await runPairedCallHome(deps);
+    const commitOrder = deps.commit.mock.invocationCallOrder[0];
+    const pushOrder = deps.pushDb.mock.invocationCallOrder[0];
+    const between = deps.yield.mock.invocationCallOrder.filter(
+      (order) => order > commitOrder && order < pushOrder,
+    );
+
+    expect(between.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('should hand the push the yield seam so its own VACUUM/read phases can release the thread too', async () => {
+    // Breaking up the block only works if it reaches INSIDE the serialization: the yield between commit
+    // and push does nothing for the VACUUM → read → upload phases, which is where most of the time goes.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+    const local = { ...emptySnapshot(), people: [person('p1')] };
+    const merged = { ...emptySnapshot(), people: [person('p1'), person('p2')] };
+    const deps = makeDeps({
+      pushDb: jest.fn().mockResolvedValue(true),
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged, conflicts: [], stats: emptyStats },
+        remote: emptySnapshot(),
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+    });
+
+    await runPairedCallHome(deps);
+
+    expect(deps.pushDb).toHaveBeenCalledWith(
+      { host: '10.0.0.5', port: 7000, token: 'tok' },
+      { yield: deps.yield },
+    );
   });
 });
 
@@ -1167,7 +1222,12 @@ describe('runPairedCallHome — converge return-leg PUSH (durable outbound)', ()
     await runPairedCallHome(deps);
 
     expect(deps.pushDb).toHaveBeenCalledTimes(1);
-    expect(deps.pushDb).toHaveBeenCalledWith({ host: '10.0.0.5', port: 7000, token: 'tok' }, {});
+    expect(deps.pushDb).toHaveBeenCalledWith(
+      { host: '10.0.0.5', port: 7000, token: 'tok' },
+      // The yield seam rides along so the push's own heavy phases can release the thread (see its own
+      // test below); the coords are what this case is pinning.
+      { yield: expect.any(Function) },
+    );
     // A successful push means the desktop is already converged — the inbound pull server is never stood up.
     expect(deps.startServer).not.toHaveBeenCalled();
     expect(deps.requestConverge).not.toHaveBeenCalled();
@@ -1247,5 +1307,256 @@ describe('runPairedCallHome — converge return-leg PUSH (durable outbound)', ()
 
     expect(deps.startServer).toHaveBeenCalledTimes(1); // fell back despite the throw
     expect(deps.releaseWake).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('runPairedCallHome — return-leg push GATE (don’t upload what the desktop already has)', () => {
+  // An `auto-apply` only says the union differs from OUR database — which is equally true when the change
+  // came entirely FROM the desktop. Every such pass used to upload the whole ~20MB database back, carrying
+  // nothing the desktop lacked (the production log that started this: 20,594,688 bytes pushed to
+  // communicate a delta of one touchpoint). These cases pin what the gate does and — more importantly —
+  // what it must NEVER skip.
+  //
+  // The pooled `shared_circle_contributions` / `shared_circle_evictions` are the reason the gate can't be
+  // the snapshot comparison alone: they ride NO snapshot, so this push is the only way they reach the
+  // desktop. The relay FINGERPRINT is the second half of the gate, and these tests drive it directly.
+
+  const p1 = person('p1');
+  const p2 = person('p2');
+  const p3 = person('p3');
+
+  /** The desktop moved and we adopted it: the union equals the body the desktop served us. */
+  const desktopOnly = () => ({
+    local: { ...emptySnapshot(), people: [p1] },
+    remote: { ...emptySnapshot(), people: [p1, p2] },
+    merged: { ...emptySnapshot(), people: [p1, p2] },
+  });
+
+  /** Both sides moved: the union is new to the desktop too, so it must be uploaded. */
+  const bothSides = () => ({
+    local: { ...emptySnapshot(), people: [p1, p2] },
+    remote: { ...emptySnapshot(), people: [p1, p3] },
+    merged: { ...emptySnapshot(), people: [p1, p2, p3] },
+  });
+
+  const syncing = (shape: { local: DbSnapshot; remote: DbSnapshot; merged: DbSnapshot }) =>
+    jest.fn().mockResolvedValue({
+      result: { merged: shape.merged, conflicts: [], stats: emptyStats },
+      remote: shape.remote,
+      local: shape.local,
+      resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+    });
+
+  /**
+   * Run one pass whose push the desktop ACCEPTS, so the relay-fingerprint watermark is armed. Every
+   * "should skip" case needs this first: the watermark is cold on a fresh session precisely so the first
+   * push of a session always goes out.
+   */
+  const armWatermark = async (fingerprint: () => string) => {
+    await runPairedCallHome(
+      makeDeps({
+        computeSync: syncing(desktopOnly()),
+        pushDb: jest.fn().mockResolvedValue(true),
+        readRelayFingerprint: fingerprint,
+      }),
+    );
+  };
+
+  beforeEach(() => {
+    resetUnchangedMemoForTests();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+  });
+
+  it('should PUSH on the first pass of a session, before anything proves the desktop has our relay rows', async () => {
+    // The watermark dies with the session, deliberately: a redundant push is wasteful, a skipped one
+    // loses data, so "don't know" must resolve to "push".
+    const deps = makeDeps({
+      computeSync: syncing(desktopOnly()),
+      pushDb: jest.fn().mockResolvedValue(true),
+      readRelayFingerprint: () => 'relay-A',
+    });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(deps.pushDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('should SKIP the push on a desktop-only pass once the desktop provably holds our relay rows', async () => {
+    // THE WIN. The desktop's own body already IS the union and it has our relay rows, so this pass
+    // converges both devices with a download alone.
+    await armWatermark(() => 'relay-A');
+
+    const deps = makeDeps({
+      computeSync: syncing(desktopOnly()),
+      pushDb: jest.fn().mockResolvedValue(true),
+      readRelayFingerprint: () => 'relay-A',
+    });
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(deps.pushDb).not.toHaveBeenCalled();
+  });
+
+  it('should still COMMIT the desktop’s changes on a pass whose push is skipped', async () => {
+    // Skipping the upload must never skip the download's apply — the whole point of the pass is that the
+    // desktop's changes land here.
+    await armWatermark(() => 'relay-A');
+    const shape = desktopOnly();
+
+    const deps = makeDeps({
+      computeSync: syncing(shape),
+      readRelayFingerprint: () => 'relay-A',
+    });
+    await runPairedCallHome(deps);
+
+    expect(deps.commit).toHaveBeenCalledWith(shape.merged);
+  });
+
+  it('should NOT stand up the pull server, ask for a converge, or hold the screen awake when it skips', async () => {
+    // A skipped return leg means the WHOLE leg is skipped: no ephemeral LAN server, no wake lock, no
+    // "keep Dunbar open" cue for work that isn't happening.
+    await armWatermark(() => 'relay-A');
+
+    const deps = makeDeps({
+      computeSync: syncing(desktopOnly()),
+      readRelayFingerprint: () => 'relay-A',
+    });
+    await runPairedCallHome(deps);
+
+    expect(deps.startServer).not.toHaveBeenCalled();
+    expect(deps.requestConverge).not.toHaveBeenCalled();
+    expect(deps.keepAwake).not.toHaveBeenCalled();
+    expect(deps.onConvergeServing).not.toHaveBeenCalled();
+  });
+
+  it('should still clear the "Syncing…" indicator on a pass whose push is skipped', async () => {
+    await armWatermark(() => 'relay-A');
+
+    const deps = makeDeps({
+      computeSync: syncing(desktopOnly()),
+      readRelayFingerprint: () => 'relay-A',
+    });
+    await runPairedCallHome(deps);
+
+    expect(deps.onSyncStart).toHaveBeenCalledTimes(1);
+    expect(deps.onSyncEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('should PUSH when BOTH sides changed, even with the relay watermark armed', async () => {
+    // The union carries our rows too, so the desktop is genuinely behind on the snapshot.
+    await armWatermark(() => 'relay-A');
+
+    const deps = makeDeps({
+      computeSync: syncing(bothSides()),
+      pushDb: jest.fn().mockResolvedValue(true),
+      readRelayFingerprint: () => 'relay-A',
+    });
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'auto-apply' });
+    expect(deps.pushDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('should PUSH when OUR RELAY ROWS moved, even though the desktop needs nothing from the snapshot', async () => {
+    // THE CONTRIBUTIONS SAFETY PROPERTY. A new pooled contribution (or an eviction) rides no snapshot, so
+    // a snapshot-only gate would have silently stopped delivering shared-circle changes to the desktop
+    // forever. The fingerprint is what catches it.
+    await armWatermark(() => 'relay-A');
+
+    const deps = makeDeps({
+      computeSync: syncing(desktopOnly()),
+      pushDb: jest.fn().mockResolvedValue(true),
+      readRelayFingerprint: () => 'relay-B', // a contribution/eviction landed since the last push
+    });
+    await runPairedCallHome(deps);
+
+    expect(deps.pushDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('should keep skipping while the relay rows stay put, then push again the moment they move', async () => {
+    // The two halves together, in the order a real session sees them — so neither a gate that never
+    // skips nor one that never resumes pushing can satisfy this.
+    let fingerprint = 'relay-A';
+    await armWatermark(() => fingerprint);
+
+    const idle = makeDeps({
+      computeSync: syncing(desktopOnly()),
+      readRelayFingerprint: () => fingerprint,
+    });
+    await runPairedCallHome(idle);
+
+    fingerprint = 'relay-B';
+    const afterRelayChange = makeDeps({
+      computeSync: syncing(desktopOnly()),
+      pushDb: jest.fn().mockResolvedValue(true),
+      readRelayFingerprint: () => fingerprint,
+    });
+    await runPairedCallHome(afterRelayChange);
+
+    expect(idle.pushDb).not.toHaveBeenCalled();
+    expect(afterRelayChange.pushDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('should NOT arm the watermark on a push the desktop never accepted, so the next pass retries', async () => {
+    // A declined/failed push means the desktop does NOT have our relay rows. Recording the fingerprint
+    // anyway would strand them for the rest of the session.
+    await runPairedCallHome(
+      makeDeps({
+        computeSync: syncing(desktopOnly()),
+        pushDb: jest.fn().mockResolvedValue(false), // old desktop / failed push → fell back to the pull
+        readRelayFingerprint: () => 'relay-A',
+      }),
+    );
+
+    const deps = makeDeps({
+      computeSync: syncing(desktopOnly()),
+      pushDb: jest.fn().mockResolvedValue(true),
+      readRelayFingerprint: () => 'relay-A',
+    });
+    await runPairedCallHome(deps);
+
+    expect(deps.pushDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('should push when the relay fingerprint is UNREADABLE, rather than assume the desktop is current', async () => {
+    // `readRelayRowFingerprint` returns '' when there is no DB handle or the read throws. That is
+    // "unknown", and unknown must never resolve to "skip".
+    await armWatermark(() => '');
+
+    const deps = makeDeps({
+      computeSync: syncing(desktopOnly()),
+      pushDb: jest.fn().mockResolvedValue(true),
+      readRelayFingerprint: () => '',
+    });
+    await runPairedCallHome(deps);
+
+    // A device with no shared circles still reports zero COUNTS, so '' only ever means the read failed.
+    // The watermark is therefore never armed from one, and the push goes out.
+    expect(deps.pushDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('documents the PRE-EXISTING gap: a phone-only change decides `noop` and never reaches the push gate', async () => {
+    // NOT introduced by the gate, and NOT changed by it: `decideSyncAction` returns `noop` whenever the
+    // union changes nothing LOCALLY, which is exactly the shape of a phone-only edit (merged === local).
+    // The pass therefore ends before the return leg, and the local edit reaches the desktop only on a
+    // later pass where the desktop ALSO moved (which its own post-sync repair pass usually causes). Pinned
+    // here so the behaviour is visible rather than inferred, and so it is not mistaken for gate fallout.
+    const local = { ...emptySnapshot(), people: [p1, p2] };
+    const deps = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        result: { merged: { ...emptySnapshot(), people: [p1, p2] }, conflicts: [], stats: emptyStats },
+        remote: { ...emptySnapshot(), people: [p1] },
+        local,
+        resolved: { host: '10.0.0.5', port: 7000, token: 'tok' },
+      }),
+      pushDb: jest.fn().mockResolvedValue(true),
+      readRelayFingerprint: () => 'relay-A',
+    });
+
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'decided', decision: 'noop' });
+    expect(deps.pushDb).not.toHaveBeenCalled();
   });
 });
