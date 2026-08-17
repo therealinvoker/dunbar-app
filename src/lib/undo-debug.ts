@@ -468,12 +468,21 @@ export function timeMaintenance<T>(job: string, run: () => T | Promise<T>): T | 
  *      read via expo-constants.
  *   3. The fallback below.
  *
- * WHY THIS EXISTS: the Mac's LAN IP moves with DHCP. The previous hardcode,
- * 192.168.1.105, had gone stale (the Mac was 192.168.1.59 on 2026-08-16), so
- * every on-device POST after that lease change went to a dead address — which is
- * the most likely reason the log server "went silent" after Aug 12, independent
- * of whether the freeze itself persisted. Set the env/extra to the live
- * `ipconfig getifaddr en0` at publish time rather than trusting this fallback.
+ * WHY THE FALLBACK IS AN mDNS HOSTNAME AND NOT AN IP — DO NOT "FIX" IT BACK:
+ * four consecutive capture attempts produced nothing because this fallback was a
+ * raw LAN IP and the Mac's DHCP lease kept moving underneath it: 192.168.1.105 →
+ * 192.168.1.59 (2026-08-16) → 192.168.1.87 (2026-08-17). Each move silently
+ * pointed every on-device POST at a dead address, and because the forwarder
+ * swallows all errors by design, the failure looked exactly like "the app never
+ * emitted anything". A `.local` name is resolved fresh over Bonjour on each
+ * lookup, so it survives a lease change; an IP baked into a shipped bundle
+ * cannot. Bonjour is already proven in this exact environment — Dunbar's own
+ * phone↔Mac LAN sync discovers the desktop by mDNS. Note the server must listen
+ * dual-stack (see `scripts/debug-log-server.mjs`), because the phone may resolve
+ * this name to IPv6 before IPv4.
+ *
+ * The env/extra overrides above still take precedence, so a one-off capture can
+ * still be pinned to a literal address without editing this file.
  */
 function resolveDebugLogUrl(): string {
   try {
@@ -492,7 +501,7 @@ function resolveDebugLogUrl(): string {
   } catch {
     // Ignore — fall through to fallback.
   }
-  return 'http://192.168.1.59:19999/log';
+  return 'http://Holmes-MacBook-Pro-624.local:19999/log';
 }
 
 export const DEBUG_LOG_URL = resolveDebugLogUrl();

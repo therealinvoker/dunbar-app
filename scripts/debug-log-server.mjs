@@ -8,7 +8,7 @@
  *
  * Dependency-free by design (plain `node:http`): it must be runnable from a bare
  * checkout with nothing installed. It:
- *   - listens on 0.0.0.0:19999 (all interfaces, so the phone can reach it),
+ *   - listens on [::]:19999 dual-stack (every interface, IPv6 AND IPv4),
  *   - accepts `POST /log` with a JSON body (a single record OR an array batch),
  *   - answers OPTIONS preflight + sets permissive CORS (the app posts cross-origin),
  *   - appends each record as ONE JSON line to debug-logs/undo-<YYYY-MM-DD>.log,
@@ -18,14 +18,28 @@
  */
 
 import { Buffer } from 'node:buffer';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { appendFile, mkdir } from 'node:fs/promises';
-import { networkInterfaces } from 'node:os';
+import { hostname, networkInterfaces } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PORT = 19999;
-const HOST = '0.0.0.0';
+
+/**
+ * Bind every interface on BOTH stacks. `::` with node's default `ipv6Only:false`
+ * (macOS `net.inet6.ip6.v6only` is 0) accepts IPv6 connections *and* IPv4 ones as
+ * IPv4-mapped addresses, so one listener serves both.
+ *
+ * This is not incidental. The phone now targets the Mac by its `.local` name
+ * (see `DEBUG_LOG_URL` in `src/lib/undo-debug.ts`), and Bonjour advertises this
+ * host with AAAA records alongside the A record — so the phone may well connect
+ * over IPv6. The previous `0.0.0.0` bind is IPv4-only and would have refused
+ * exactly those connections, turning the hostname fix into a fifth silent
+ * capture failure.
+ */
+const HOST = '::';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const LOG_DIR = join(SCRIPT_DIR, '..', 'debug-logs');
@@ -37,10 +51,11 @@ const cyan = (s) => `\x1b[36m${s}\x1b[0m`;
 const yellow = (s) => `\x1b[33m${s}\x1b[0m`;
 
 /**
- * Best-effort primary LAN IPv4 so the banner prints the address the phone must
- * actually POST to. The phone's `DEBUG_LOG_URL` must match this — a stale
- * hardcoded IP here (it used to say 192.168.1.105) is exactly how the on-device
- * forwarder went silent after the Mac's DHCP lease moved.
+ * Best-effort primary LAN IPv4, printed in the banner purely as a diagnostic aid
+ * (it is what you `curl` from another machine to prove the server is up). The
+ * phone no longer targets an IP at all — it resolves {@link localHostName} over
+ * Bonjour, precisely because this address moves with every DHCP lease and took
+ * four capture attempts down with it.
  */
 function lanAddress() {
   const nets = networkInterfaces();
@@ -55,6 +70,19 @@ function lanAddress() {
     }
   }
   return '127.0.0.1';
+}
+
+/**
+ * This Mac's Bonjour name (`scutil --get LocalHostName` + `.local`) — the host
+ * the phone actually POSTs to. Printed so the banner and the app's
+ * `DEBUG_LOG_URL` can be eyeballed for a match in one glance.
+ */
+function localHostName() {
+  try {
+    return `${execFileSync('scutil', ['--get', 'LocalHostName'], { encoding: 'utf8' }).trim()}.local`;
+  } catch {
+    return hostname();
+  }
 }
 
 /** Today's log file path, e.g. debug-logs/undo-2026-08-11.log (local date). */
@@ -193,10 +221,14 @@ const server = createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(bold('\nDunbar undo-diagnostic log server\n'));
-  console.log(`  ${bold('listening')} ${cyan(`http://${HOST}:${PORT}/log`)}`);
+  console.log(`  ${bold('listening')} ${cyan(`http://[${HOST}]:${PORT}/log`)}  ${dim('(dual-stack: IPv6 + IPv4)')}`);
   console.log(
-    `  ${dim('reachable on the LAN at')} ${cyan(`http://${lanAddress()}:${PORT}/log`)}  ` +
-      `${dim('← the phone DEBUG_LOG_URL must match this')}`,
+    `  ${bold('phone target')} ${cyan(`http://${localHostName()}:${PORT}/log`)}  ` +
+      `${dim('← the app DEBUG_LOG_URL must match this')}`,
+  );
+  console.log(
+    `  ${dim('LAN IPv4 right now')} ${cyan(`http://${lanAddress()}:${PORT}/log`)}  ` +
+      `${dim('(moves with DHCP — for curl checks only, not for the app)')}`,
   );
   console.log(`  ${bold('writing')}   ${logFileForNow()}`);
   console.log(`  ${dim(`tail -f ${join(LOG_DIR, 'undo-*.log')} to follow the file`)}`);
