@@ -14,6 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { RhythmNudgeDialog } from '@/components/RhythmNudgeDialog';
 import { Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import {
   CELEBRATE_FADE_MS,
@@ -39,6 +40,7 @@ import {
 import { desktopRailInset } from '@/lib/desktop-shell';
 import { isReachedOutToday } from '@/lib/format';
 import { rhythmIntervalDays, selectFeedEligibleIds, selectReconnectFeed } from '@/lib/rhythm';
+import { RHYTHM_NUDGE_LABEL } from '@/lib/rhythm-nudge';
 // TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
 // the span since the last tab press. No-op when `UNDO_DEBUG` is off.
 import { noteScreenMount } from '@/lib/undo-debug';
@@ -242,6 +244,11 @@ export default function Today() {
   // the explanation, so open in normal (circle) mode and skip the intro sheet
   // (it still records the intro as seen for the other surfaces).
   const { startAssistant, dialog: assistantDialog } = useAssistant();
+
+  // The caught-up card's Rhythm Nudge row opens this dialog. It lives at the
+  // screen root (like `assistantDialog`) rather than inside the card so it
+  // survives the deck's virtualization while it's open.
+  const [nudgeDialogOpen, setNudgeDialogOpen] = useState(false);
 
   // First-commit stamp for the tab-press → screen-mount span (diagnostic only).
   useEffect(() => {
@@ -958,6 +965,19 @@ export default function Today() {
             }}
             style={styles.mergedPrimaryBtn}
           />
+          <Button
+            // A SECOND entry point to the Rhythm Nudge switch that lives in
+            // Settings ▸ Reach-out rhythm (same stored flag, same copy) — put
+            // here because a caught-up day is exactly when someone wonders how
+            // the daily nudge is set. Ghost so it reads as a quiet row under the
+            // primary CTA instead of competing with it, but keeps the same
+            // trailing → affordance.
+            label={RHYTHM_NUDGE_LABEL}
+            variant="ghost"
+            trailingArrow
+            onPress={() => setNudgeDialogOpen(true)}
+            style={styles.mergedNudgeBtn}
+          />
           <Muted
             style={styles.mergedBirthdayHint}
             accessibilityLabel="Missing a birthday, phone number or mailing address? Use Dunbar Assistant to reach out and fill in the blanks. It sends a secure link where they can share the missing details, then updates their contact for you automatically.">
@@ -1057,6 +1077,10 @@ export default function Today() {
         </View>
 
         {assistantDialog}
+        <RhythmNudgeDialog
+          visible={nudgeDialogOpen}
+          onClose={() => setNudgeDialogOpen(false)}
+        />
       </View>
     );
   }
@@ -1121,6 +1145,7 @@ export default function Today() {
       </View>
 
       {assistantDialog}
+      <RhythmNudgeDialog visible={nudgeDialogOpen} onClose={() => setNudgeDialogOpen(false)} />
     </View>
   );
 }
@@ -1183,7 +1208,11 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
       justifyContent: 'center',
       gap: 12,
-      paddingVertical: Spacing.xxxl,
+      // Content is vertically CENTERED inside a fixed height, so this padding
+      // only ever caps how much can fit — it isn't visible spacing. Kept modest
+      // so the caught-up card's stack (title + CTA + Rhythm Nudge row + the
+      // assistant block) still fits on a small phone / at larger text sizes.
+      paddingVertical: Spacing.xl,
       paddingHorizontal: Spacing.xl,
     },
     // Light-only lift so the caught-up / all-done card separates from the Today
@@ -1217,6 +1246,15 @@ const makeStyles = (c: Palette) =>
       textAlign: 'center',
       fontSize: 13,
       lineHeight: 20,
+    },
+    mergedNudgeBtn: {
+      // Match the CTAs around it: content-width and centered on both platforms.
+      // Tighter vertical padding than a standard Button so the extra row fits
+      // the fixed-height card alongside the primary CTA and the assistant block.
+      alignSelf: 'center',
+      width: 'auto',
+      marginTop: Spacing.xs,
+      paddingVertical: 8,
     },
     mergedSecondaryBtn: {
       // Match the primary CTA: content-width and centered on both platforms.

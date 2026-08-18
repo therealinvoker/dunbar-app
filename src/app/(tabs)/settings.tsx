@@ -84,7 +84,13 @@ import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { isBirthdayEnabled } from '@/lib/birthdays';
 import { clearPairedDesktop } from '@/lib/paired-desktop';
 import { syncDailyNudge } from '@/lib/notifications';
-import { isRhythmNudgeOn, pausedValueForRhythmNudge, RHYTHM_NUDGE_SETTING } from '@/lib/rhythm-nudge';
+import {
+  isRhythmNudgeOn,
+  pausedValueForRhythmNudge,
+  RHYTHM_NUDGE_DESCRIPTION,
+  RHYTHM_NUDGE_LABEL,
+  RHYTHM_NUDGE_SETTING,
+} from '@/lib/rhythm-nudge';
 // TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
 // the span since the last tab press. No-op when `UNDO_DEBUG` is off.
 import { noteScreenMount } from '@/lib/undo-debug';
@@ -264,12 +270,14 @@ function NotificationsCard({
               governs. Reads/writes the same shared `paused` flag as before. */}
           <View style={[styles.row, styles.divider]}>
             <View style={styles.rowText}>
-              <Title style={styles.rowTitle}>Rhythm Nudge</Title>
-              <Muted style={styles.rowSub}>
-                A daily nudge when someone&apos;s due — mute it anytime
-              </Muted>
+              <Title style={styles.rowTitle}>{RHYTHM_NUDGE_LABEL}</Title>
+              <Muted style={styles.rowSub}>{RHYTHM_NUDGE_DESCRIPTION}</Muted>
             </View>
-            <Toggle value={nudgeOn} onValueChange={setNudgeOn} accessibilityLabel="Rhythm Nudge" />
+            <Toggle
+              value={nudgeOn}
+              onValueChange={setNudgeOn}
+              accessibilityLabel={RHYTHM_NUDGE_LABEL}
+            />
           </View>
           {circles.map((circle) => {
             const key = circle.key;

@@ -1,5 +1,11 @@
 /// <reference types="jest" />
-import { isRhythmNudgeOn, pausedValueForRhythmNudge, RHYTHM_NUDGE_SETTING } from './rhythm-nudge';
+import {
+  isRhythmNudgeOn,
+  pausedValueForRhythmNudge,
+  RHYTHM_NUDGE_DESCRIPTION,
+  RHYTHM_NUDGE_LABEL,
+  RHYTHM_NUDGE_SETTING,
+} from './rhythm-nudge';
 
 describe('isRhythmNudgeOn', () => {
   it('should default to ON when the paused flag is unset (fresh install)', () => {
@@ -40,5 +46,15 @@ describe('pausedValueForRhythmNudge', () => {
 describe('RHYTHM_NUDGE_SETTING', () => {
   it('should back onto the legacy paused key so existing paused state is preserved', () => {
     expect(RHYTHM_NUDGE_SETTING).toBe('paused');
+  });
+});
+
+// Settings ▸ Reach-out rhythm and the Today card's dialog both render these, so
+// pinning the strings here keeps the two entry points from drifting apart in
+// wording the way they can't drift apart in state.
+describe('Rhythm Nudge copy', () => {
+  it('should name the setting and describe it exactly once, for both entry points', () => {
+    expect(RHYTHM_NUDGE_LABEL).toBe('Rhythm Nudge');
+    expect(RHYTHM_NUDGE_DESCRIPTION).toBe("A daily nudge when someone's due — mute it anytime");
   });
 });

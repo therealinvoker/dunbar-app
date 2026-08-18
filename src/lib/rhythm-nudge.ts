@@ -14,6 +14,15 @@
 /** Stored setting key backing the Rhythm Nudge toggle (legacy "paused" flag). */
 export const RHYTHM_NUDGE_SETTING = 'paused';
 
+/**
+ * User-facing copy for the setting. Both entry points — Settings ▸ Reach-out
+ * rhythm and the Today "up to date" card's dialog — render these constants, so
+ * the two surfaces can no more disagree on wording than they can on the stored
+ * key above.
+ */
+export const RHYTHM_NUDGE_LABEL = 'Rhythm Nudge';
+export const RHYTHM_NUDGE_DESCRIPTION = "A daily nudge when someone's due — mute it anytime";
+
 /** Rhythm Nudge is ON unless the stored paused flag is explicitly '1'. */
 export function isRhythmNudgeOn(pausedRaw: string | undefined | null): boolean {
   return pausedRaw !== '1';

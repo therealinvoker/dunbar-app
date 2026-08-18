@@ -9,6 +9,7 @@ import { TODAY_CARD_HEIGHT } from '@/components/TodayConnectCard';
 import { Spacing } from '@/constants/theme';
 import { ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { BIRTHDAY_ENABLED_SETTING, BIRTHDAY_SCOPE_SETTING } from '@/lib/birthdays';
+import { RHYTHM_NUDGE_DESCRIPTION, RHYTHM_NUDGE_LABEL } from '@/lib/rhythm-nudge';
 import type { Person } from '@/data/types';
 import { setThemePref } from '@/hooks/use-theme';
 
@@ -69,12 +70,19 @@ jest.mock('@/hooks/use-assistant', () => ({
   useAssistant: () => ({ startAssistant: mockStartAssistant, dialog: null }),
 }));
 
+// Persisting settings is I/O; capture the writes so the caught-up card's Rhythm
+// Nudge dialog can be shown to write the SAME stored `paused` flag Settings does.
+const mockSetSetting = jest.fn();
 jest.mock('@/data/repository', () => ({
   recordSkip: jest.fn(),
   // Consumed by use-theme when it resolves the active palette.
   getSettingSync: () => undefined,
-  setSetting: jest.fn(),
+  setSetting: (...args: unknown[]) => mockSetSetting(...args),
 }));
+
+// Rescheduling the daily nudge after a mute is native I/O; keep it a no-op so
+// the dialog's write path doesn't reach expo-notifications.
+jest.mock('@/lib/notifications', () => ({ syncDailyNudgeFromSettings: jest.fn() }));
 
 let mockNudges: Person[] = [];
 let mockPeople: Person[] = [];
@@ -185,6 +193,33 @@ function findButtonByLabel(
   };
   const buttons = tree.root.findAll((node) => node.props.accessibilityRole === 'button');
   return buttons.find(containsLabel);
+}
+
+/** The button whose accessible NAME is exactly `label` (an unambiguous match). */
+function buttonNamed(
+  tree: TestRenderer.ReactTestRenderer,
+  label: string,
+): TestRenderer.ReactTestInstance | undefined {
+  return tree.root.findAll(
+    (node) =>
+      node.props.accessibilityRole === 'button' && node.props.accessibilityLabel === label,
+  )[0];
+}
+
+/** The switch whose accessible NAME is exactly `label`. */
+function switchNamed(
+  tree: TestRenderer.ReactTestRenderer,
+  label: string,
+): TestRenderer.ReactTestInstance | undefined {
+  return tree.root.findAll(
+    (node) =>
+      node.props.accessibilityRole === 'switch' && node.props.accessibilityLabel === label,
+  )[0];
+}
+
+/** Whether any rendered node's text content is exactly `text`. */
+function hasText(tree: TestRenderer.ReactTestRenderer, text: string): boolean {
+  return tree.root.findAll((node) => node.props.children === text).length > 0;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -452,6 +487,97 @@ describe('Today ▸ deck assembly', () => {
       // The primary CTA jumps to the first reconnect card (index 1). The active
       // dot must now track that feed page rather than staying on the caught-up dot.
       expect(activeIndex).toBeGreaterThan(0);
+    });
+
+    // The caught-up card's Rhythm Nudge row is a SECOND entry point to the
+    // switch in Settings ▸ Reach-out rhythm, not a second setting: it renders
+    // the shared copy constants and writes the shared stored `paused` flag.
+    describe('Rhythm Nudge row', () => {
+      beforeEach(() => {
+        mockSetSetting.mockClear();
+      });
+
+      const openDialog = (tree: TestRenderer.ReactTestRenderer): void => {
+        act(() => {
+          buttonNamed(tree, RHYTHM_NUDGE_LABEL)?.props.onPress();
+        });
+      };
+
+      it('should offer the Rhythm Nudge row on the up-to-date card', () => {
+        const tree = render();
+
+        const row = buttonNamed(tree, RHYTHM_NUDGE_LABEL);
+
+        expect(row).toBeDefined();
+      });
+
+      it('should keep the dialog closed until the row is tapped', () => {
+        const tree = render();
+
+        const nudge = switchNamed(tree, RHYTHM_NUDGE_LABEL);
+
+        expect(nudge).toBeUndefined();
+      });
+
+      it('should open a dialog showing the same description Settings shows', () => {
+        const tree = render();
+
+        openDialog(tree);
+
+        expect(switchNamed(tree, RHYTHM_NUDGE_LABEL)).toBeDefined();
+        expect(hasText(tree, RHYTHM_NUDGE_DESCRIPTION)).toBe(true);
+      });
+
+      it('should mute by writing the same stored paused flag Settings writes', async () => {
+        const tree = render();
+        openDialog(tree);
+
+        await act(async () => {
+          switchNamed(tree, RHYTHM_NUDGE_LABEL)?.props.onPress();
+        });
+
+        expect(mockSetSetting).toHaveBeenCalledWith('paused', '1');
+      });
+
+      it('should open showing Off for a user already muted from Settings', () => {
+        mockSettings.paused = '1';
+        const tree = render();
+
+        openDialog(tree);
+
+        expect(switchNamed(tree, RHYTHM_NUDGE_LABEL)?.props.accessibilityState.checked).toBe(
+          false,
+        );
+      });
+
+      it('should dismiss the dialog when Done is pressed', () => {
+        const tree = render();
+        openDialog(tree);
+
+        act(() => {
+          buttonNamed(tree, 'Done')?.props.onPress();
+        });
+
+        expect(switchNamed(tree, RHYTHM_NUDGE_LABEL)).toBeUndefined();
+      });
+
+      // A11y: this repo has no jest-axe (react-test-renderer produces no DOM),
+      // so the accessibility contract is asserted structurally — the row is a
+      // button whose accessible name is the setting (the decorative → glyph is
+      // not spoken), and the dialog it opens exposes a named switch reporting
+      // its own state.
+      it('should expose the row and the dialog control with accessible roles + labels', () => {
+        const tree = render();
+
+        const row = buttonNamed(tree, RHYTHM_NUDGE_LABEL);
+        openDialog(tree);
+        const nudge = switchNamed(tree, RHYTHM_NUDGE_LABEL);
+
+        expect(row?.props.accessibilityRole).toBe('button');
+        expect(row?.props.accessibilityLabel).toBe(RHYTHM_NUDGE_LABEL);
+        expect(nudge?.props.accessibilityRole).toBe('switch');
+        expect(nudge?.props.accessibilityState).toEqual({ checked: true, disabled: false });
+      });
     });
   });
 
@@ -1086,6 +1212,19 @@ describe('Today ▸ desktop web (rail carousel)', () => {
     expect(advanceButton).toBeDefined();
     expect(swipeButton).toBeUndefined();
     expect(assistantButton).toBeDefined();
+  });
+
+  // The same source ships as the desktop app's Expo Web export, so the row has
+  // to survive the carousel branch too (the dialog it opens swaps the native
+  // Modal for the web `Dialog` primitive there).
+  it('should carry the Rhythm Nudge row on the caught-up card in the carousel', () => {
+    seedFeed();
+
+    const tree = render();
+
+    const row = buttonNamed(tree, RHYTHM_NUDGE_LABEL);
+
+    expect(row?.props.accessibilityRole).toBe('button');
   });
 
   it('should disable Prev on the first item and enable Next', () => {
