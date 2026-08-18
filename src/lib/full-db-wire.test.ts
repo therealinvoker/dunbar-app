@@ -501,7 +501,7 @@ describe('full-db-wire — snapshot digest (unchanged-payload short-circuit)', (
 });
 
 // The digest is a CROSS-REPO CONTRACT: this device compares a digest the Mac computed with one it computed
-// itself and concludes "identical body, skip the ~17.7MB transfer". If the two implementations drift the
+// itself and concludes "identical body, skip the ~23.9MB transfer". If the two implementations drift the
 // optimisation silently stops working, so both suites pin the algorithm against the SAME vectors — this
 // array and `DIGEST_VECTORS` in dunbar-desktop's `test/snapshotDigest.test.js`. Keep them identical: add a
 // vector here, add it there.

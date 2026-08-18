@@ -40,10 +40,21 @@ import { readUserDataVersionTrace } from '@/lib/user-data-version-record';
  */
 export const SYNC_DEBUG_HEADER = 'X-Dunbar-Sync-Debug';
 
-/** `gate=` value when the phone offered its memoized digest, so a probe WAS sent. */
+/**
+ * `gate=` value when the phone offered its memoized digest, so a probe WAS sent.
+ *
+ * Note this no longer implies the pass was idle. The digest is offered whenever one exists, because it
+ * answers a question purely about the REMOTE; whether the phone also owes an UPLOAD is a separate fact,
+ * read off `v=` versus `merged=` (unequal means a local edit is still owed, and that pass skips the
+ * download but pushes). See the gate in `paired-callhome.ts`.
+ */
 export const GATE_ARMED = 'armed';
 
-/** `gate=` value when a local write since the last merge withheld the digest, forcing a full pass. */
+/**
+ * `gate=` value when no digest was offered at all, so the pass had to pull the whole body blind. Since the
+ * digest stopped being withheld for local edits, this means the memo was genuinely COLD: a first-ever
+ * pairing, or a relaunch with nothing persisted.
+ */
 export const GATE_WITHHELD = 'withheld';
 
 /** The facts the header renders, kept separate from the recording so the rendering stays pure. */

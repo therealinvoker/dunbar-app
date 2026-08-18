@@ -135,7 +135,7 @@ describe('setSetting / getSetting', () => {
     // `ON CONFLICT DO UPDATE` rewrites the row even for an unchanged value, and SQLite counts that as a
     // row change — which fires the native update hook and so advances the store's USER-DATA counter, the
     // signal the paired call-home reads to decide whether it may offer its cheap `/sync-digest.json`
-    // probe instead of re-pulling the whole ~17.7MB snapshot. Foreground routines re-assert unchanged
+    // probe instead of re-pulling the whole ~23.9MB snapshot. Foreground routines re-assert unchanged
     // settings on every pass (most expensively `syncNewContacts`, re-serializing the same ~167KB
     // `contact_snapshot_ids`), so an identical rewrite here dirtied that gate on every single pass.
     await setSetting(KEY, '1');

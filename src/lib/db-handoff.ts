@@ -279,7 +279,7 @@ class SyncUnreachableError extends Error {
 
 /**
  * One attempt to pull a peer's JSON snapshot BODY from a specific host. Deliberately returns the raw
- * text unparsed: parsing a ~17MB body costs real time on the JS thread, and the caller may be able to
+ * text unparsed: parsing a ~23.9MB body costs real time on the JS thread, and the caller may be able to
  * skip it entirely once the body's digest proves it is one we already merged (see
  * {@link computeDeviceSyncCached}). Parsing is therefore deferred to {@link parsePulledSnapshot}.
  *
@@ -288,7 +288,7 @@ class SyncUnreachableError extends Error {
  * always did — just a few lines later.
  *
  * THE DEADLINE COVERS THE BODY, NOT JUST THE HEADERS. This is the pass's one multi-MB transfer — the
- * ~17.7MB snapshot — and the headers land in milliseconds while the body takes seconds. Disarming the
+ * ~23.9MB snapshot — and the headers land in milliseconds while the body takes seconds. Disarming the
  * abort as soon as `fetch` resolved therefore left the expensive part of the transfer with NO deadline
  * at all: a stall after the status line (a Wi-Fi handover, the Mac's event loop blocking mid-write, a
  * half-open socket) left `res.text()` pending forever, and with it the whole call-home pass. That pass
@@ -694,13 +694,13 @@ export type SnapshotDigestProbe = typeof fetchRemoteSnapshotDigest;
  *
  * The phone calls home on every foreground. When the Mac's database hasn't moved since the last pass,
  * the pulled body is byte-for-byte what we merged last time, and the whole pipeline below the fetch —
- * parse a ~17MB JSON, read the entire local DB into row arrays, run the union merge, diff it against
+ * parse a ~23.9MB JSON, read the entire local DB into row arrays, run the union merge, diff it against
  * local — is provably wasted: it can only conclude "no delta". `opts.knownDigest` lets the caller name
  * the payload it last merged; when the digest matches we return immediately.
  *
  * TWO ways that match can be established, cheapest first:
  *   1. PROBE ({@link fetchRemoteSnapshotDigest}) — ask the Mac to NAME the digest of the snapshot it would serve. A
- *      ~90-byte round trip, so an unchanged pass never touches the ~17.7MB body at all. Best-effort: a
+ *      ~90-byte round trip, so an unchanged pass never touches the ~23.9MB body at all. Best-effort: a
  *      desktop without the route, an unreachable host, or a Mac that would have to serialize to answer all
  *      yield nothing and we continue to (2). This is the whole point of the probe — its failure mode is
  *      the pre-probe behaviour, so it can only ever cost one wasted round trip.
@@ -1161,7 +1161,7 @@ function restoreRelayRegistry(snapshot: RegistrySnapshot): void {
   // Reopen ONLY when there's something to preserve — the common (no shared circles) path never pays
   // for a reopen. Contributions count too: a device can hold pooled rows even without a registry row. So do
   // per-device settings, which every device that has ever launched holds at least one of (`app_run_count`),
-  // so in practice this now always reopens — cheap next to the ~17MB write that just happened.
+  // so in practice this now always reopens — cheap next to the ~23.9MB write that just happened.
   if (!hasRegistry && !hasContribs && !hasDeviceLocal) return;
   try {
     const { openDatabaseSync } = require('@/data/native-sqlite') as typeof import('@/data/native-sqlite');
@@ -1344,7 +1344,7 @@ function upsertRelayRowLww(
  * {@link startFullDbServer}), and both run AFTER `applyMergedSnapshot` has closed its own
  * `runWhileApplyingSyncSnapshot` scope — so without this wrapper every pass ended by bumping
  * `getUserDataVersion()` past the value the paired call-home had just paired its digest with, the
- * `lastMergedVersion === versionBefore` gate never held again, and the phone re-pulled the whole ~17MB
+ * `lastMergedVersion === versionBefore` gate never held again, and the phone re-pulled the whole ~23.9MB
  * snapshot forever instead of probing `/sync-digest.json`. A genuine LOCAL contribution edit is made
  * outside this scope and still counts. UI notifications are NOT suppressed, so screens still refresh.
  */

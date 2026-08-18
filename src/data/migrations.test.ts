@@ -271,7 +271,7 @@ describe('BACKFILL_CONTACT_POINTS_SQL — people.phone/email → contact_points'
     // an identity merge carries an absorbed person's points onto the survivor under their original
     // ids. The desktop re-runs this backfill on every `/sync-push` hydrate, so each duplicate came
     // straight back, and because `hasSnapshotDelta` keys contact points by row id those extra ids
-    // made every idle pass a non-empty delta → auto-apply → 17MB push → hydrate → re-mint.
+    // made every idle pass a non-empty delta → auto-apply → 20.6MB push → hydrate → re-mint.
     addPersonContact('p1', null, 'ada@example.com');
     client.runSync(
       `INSERT INTO contact_points (id, person_id, kind, value, normalized_key, is_primary, label, created_at)

@@ -65,37 +65,51 @@ export type CallHomeOutcome =
   | { status: 'unreachable' }
   /** The Mac served a payload we already merged and nothing changed locally — no work was done. */
   | { status: 'unchanged' }
+  /**
+   * The Mac served a payload we already merged, but we DID have local edits it hasn't seen. So nothing
+   * was downloaded and the union was never recomputed — we only ran the return-leg push. See the
+   * `synced.unchanged` branch of {@link runPairedCallHome}.
+   */
+  | { status: 'pushed-only' }
   | { status: 'decided'; decision: SyncDecision };
 
 /**
  * UNCHANGED-PAYLOAD SHORT-CIRCUIT state (see {@link computeDeviceSyncCached}).
  *
  * The phone calls home on every foreground, and the Mac is usually idle between them: production logs
- * show consecutive syncs moving the whole ~17MB database and merging ~4,700 people + ~8,400
+ * show consecutive syncs moving the whole ~23.9MB database and merging ~4,700 people + ~8,400
  * touchpoints to reach the same row counts it started with. Remembering the digest of the payload we
  * last merged lets the next pass stop right after the fetch.
  *
- * Two conditions must BOTH hold, because an unchanged remote says nothing about local edits:
- *   - the Mac's payload digests to `lastMergedDigest` (the Mac hasn't moved), AND
- *   - the USER-DATA change counter still equals `lastMergedVersion` (nothing that a sync must carry was
- *     written locally since). We pair the digest with `getUserDataVersion()` — NOT the UI store version
- *     — precisely because this pass's own `updatePairedDesktopConnection` bookkeeping write (and its
- *     native change-listener echo) bump the UI version on EVERY pass; keying off that would re-dirty the
- *     signal every time and defeat the short-circuit entirely (the bug this replaces). The user-data
- *     counter excludes those bookkeeping tables, so only a real local edit withholds the digest.
+ * TWO INDEPENDENT FACTS, each gating a DIFFERENT half of the pass — they are not one condition:
+ *   - REMOTE: the Mac's payload digests to `lastMergedDigest`, so the body it would serve is one we have
+ *     already merged. This gates the DOWNLOAD (and everything below it: parse, local read, merge, diff).
+ *   - LOCAL: the USER-DATA change counter still equals `lastMergedVersion`, so nothing a sync must carry
+ *     was written here since. This gates the UPLOAD. We pair the digest with `getUserDataVersion()` — NOT
+ *     the UI store version — precisely because this pass's own `updatePairedDesktopConnection` bookkeeping
+ *     write (and its native change-listener echo) bump the UI version on EVERY pass; keying off that would
+ *     re-dirty the signal every time and defeat the short-circuit entirely (the bug this replaces). The
+ *     user-data counter excludes those bookkeeping tables, so only a real local edit moves it.
  *
- * The FIRST condition is established without downloading anything when the Mac is new enough to answer
- * the `/sync-digest.json` probe (see {@link computeDeviceSyncCached}) — that's what takes an unchanged
- * pass from moving ~17.7MB down to ~90 bytes. The SECOND is purely local and unaffected by the probe, so
- * the gate below is exactly the gate that shipped: the probe made the skipping passes cheaper, it did not
- * make more passes skip. That distinction is what guarantees skipping the DOWNLOAD never skips an UPLOAD —
- * a pass that would have pushed still has a bumped store version, still withholds the digest, and so
- * never reaches the probe at all.
+ * The REMOTE fact is established without downloading anything when the Mac is new enough to answer the
+ * `/sync-digest.json` probe (see {@link computeDeviceSyncCached}) — that's what takes an unchanged pass
+ * from moving ~23.9MB down to ~90 bytes.
  *
- * When both hold, the previous pass already drove local and remote to the same union, so re-deriving
- * it can only reproduce that state. Anything that could invalidate the assumption — a local write, a
- * changed payload, a pass that ended in a prompt rather than a settled union — clears the memo, so the
- * short-circuit can only ever skip provably-redundant work.
+ * So the three states a pass can be in, and what each skips:
+ *   1. REMOTE matches, LOCAL unmoved → nothing to do either way. The previous pass already drove both
+ *      sides to the same union, so re-deriving it can only reproduce that state: skip the whole pass.
+ *   2. REMOTE matches, LOCAL moved → the Mac has nothing to tell us (we already merged that exact body,
+ *      so the union of it and our database IS our database), but we have something to tell IT. Skip the
+ *      DOWNLOAD, still do the UPLOAD. Previously this state withheld the digest and re-pulled the whole
+ *      ~23.9MB body to re-learn rows it already held — measured at five of twenty-one pulls over a
+ *      21-hour window, ~120MB, about a quarter of all pull traffic.
+ *   3. REMOTE differs → pull, always. The memo is never trusted on its own: the skip in (1) and (2) is
+ *      adjudicated by the PEER in the current pass (it names its live digest), so a Mac that has moved
+ *      answers with a different digest and we take this branch. That is the invariant that makes a stale
+ *      memo harmless — it can withhold nothing, only fail to save work.
+ *
+ * Anything that could invalidate what the memo RECORDS — a changed payload, a pass that ended in a prompt
+ * rather than a settled union — clears it, so the short-circuit only ever skips provably-redundant work.
  *
  * An UNREACHABLE pass deliberately does NOT clear it. Nothing happened on such a pass (no fetch, no
  * merge, no apply, no local write), so what the memo records is still true; and because the memo is only
@@ -105,7 +119,7 @@ export type CallHomeOutcome =
  * once per session and so could never refill it.
  *
  * The in-memory memo is module-scoped and dies on every relaunch. To stop each cold JS start (app
- * launch / OTA reload / iOS having killed the app) from forcing a full ~17MB pull, the digest is ALSO
+ * launch / OTA reload / iOS having killed the app) from forcing a full ~23.9MB pull, the digest is ALSO
  * persisted on the (non-synced) paired-desktop record and re-hydrated on the first pass of a session,
  * paired with the launch-baseline user-data version — so a cold start can offer it to the probe and
  * skip when the Mac hasn't moved and nothing was written locally since launch.
@@ -144,6 +158,20 @@ const LAUNCH_USER_DATA_VERSION = INITIAL_USER_DATA_VERSION;
  * skipped one loses data.
  */
 let lastPushedRelayFingerprint: string | null = null;
+
+/**
+ * Record what a completed return leg proves about the relay rows. Only a push the desktop ACCEPTED shows
+ * it holds them, and only a fingerprint we could actually READ is worth recording (empty is
+ * `readRelayRowFingerprint`'s "couldn't read", which must never be mistaken for "nothing there"). A failed
+ * push, or the legacy pull fallback the desktop completes on its own schedule, leaves the watermark where
+ * it was so the next pass tries again.
+ *
+ * Shared by BOTH pushing paths (the auto-apply return leg and the skip-the-download upload) so the two can
+ * never drift into disagreeing about what the desktop has.
+ */
+function noteRelayRowsDelivered(pushed: boolean, fingerprint: string): void {
+  if (pushed && fingerprint !== '') lastPushedRelayFingerprint = fingerprint;
+}
 
 /** Have we tried to re-hydrate the persisted digest yet this session? (Reset by the test hook.) */
 let hydratedFromStore = false;
@@ -205,7 +233,7 @@ function rememberMergedPayload(digest: string | undefined, version: number): voi
  * which is only the right watermark if the pass's own apply moved the counter by exactly zero. That is
  * what the suppression scopes in `store.ts` are for, but the whole class of bug this guards against is
  * one of them failing to cover a write: the device has spent days at `version now 48409, last merged at
- * 24205`, a gap of exactly one apply's worth of rows, re-pulling ~17MB every foreground because the
+ * 24205`, a gap of exactly one apply's worth of rows, re-pulling ~23.9MB every foreground because the
  * watermark sat permanently one apply behind and nothing ever closed it. Suppression working is now the
  * FAST path, not the only path: whatever the counter ends up at, the digest still describes the DB state
  * the pass converged on, so pairing it with the settled value is correct and the gate self-heals within
@@ -223,7 +251,7 @@ function rememberMergedPayload(digest: string | undefined, version: number): voi
  *    repairs (an import-touchpoint reconcile + backfill — ~6 rows) run outside every suppression scope,
  *    correctly advance the counter, and are correctly pushed up by the pass they force. But the memo was
  *    re-paired with `versionBefore`, the value from BEFORE those writes, so the very next pass compared
- *    `version 6` against `last merged 0`, withheld the digest, and re-pulled ~17MB to carry up rows the
+ *    `version 6` against `last merged 0`, withheld the digest, and re-pulled ~23.9MB to carry up rows the
  *    previous pass had already delivered — then re-paired with the stale value again, forever. The device
  *    log shows exactly that: `withheld (version now 6, last merged at 0)` with a suppressed-row total of
  *    1, a watermark pinned at 0 with no way back.
@@ -265,7 +293,7 @@ async function reseatMergedWatermark(
  * Seed the unchanged-payload memo + persisted digest from a FRESH PAIR's first successful merge+apply
  * (the QR/review flow in `import.tsx`). A brand-new pairing otherwise leaves
  * `paired_desktop.last_merged_digest` NULL, so the FIRST automatic call-home can't probe (its gate
- * needs a known digest) and must do one full ~17.7MB seeding pull before the probe can ever fire. This
+ * needs a known digest) and must do one full ~23.9MB seeding pull before the probe can ever fire. This
  * primes both halves at once so the very next call-home — including the first after a cold start — can
  * offer the digest to `/sync-digest.json` and skip that pull when the Mac hasn't moved.
  *
@@ -527,7 +555,13 @@ async function closeLoop(
   deps: Required<Pick<CallHomeDeps, 'startServer' | 'requestConverge'>> &
     Pick<
       CallHomeDeps,
-      'scheduleServerStop' | 'keepAwake' | 'releaseWake' | 'onConvergeServing' | 'pushDb' | 'yield'
+      | 'scheduleServerStop'
+      | 'keepAwake'
+      | 'releaseWake'
+      | 'onConvergeServing'
+      | 'pushDb'
+      | 'yield'
+      | 'getUserDataVersion'
     >,
   desktop: ReviewCoords,
 ): Promise<{ carriedVersion: number | null; pushed: boolean }> {
@@ -546,7 +580,13 @@ async function closeLoop(
     // Sampled BEFORE the push reads the DB, so it can only UNDER-state what the pushed bytes contain.
     // A write that lands mid-read may or may not make it into them; claiming the lower value costs at
     // most one extra pull next pass, while claiming the higher one could strand that write.
-    const carrying = getUserDataVersion();
+    //
+    // Read through the SAME injectable reader the pass's gate uses, so "the version we carried" and "the
+    // version we compared against" can never come from two different clocks. Identical in production
+    // (both are `getUserDataVersion`); it matters because the skip-the-download path re-baselines the
+    // memo onto this value, and a watermark from a different reader than the gate's would either loop or
+    // falsely settle.
+    const carrying = (deps.getUserDataVersion ?? getUserDataVersion)();
     // Hand the push the same yield seam the rest of the pass uses, so its VACUUM → read → upload phases
     // release the thread between each other instead of serializing the whole database as one block.
     const pushed = await pushDb(desktop, { yield: deps.yield });
@@ -655,20 +695,22 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
     // reachability gate so the backoff can consult the same pending-edits signal.
     hydratePersistedDigest(paired.lastMergedDigest);
 
-    // Offer the digest of the payload we last merged ONLY while nothing that a sync must carry has been
-    // written locally since (the user-data counter, unmoved by this pass's own last-synced bookkeeping
-    // write). A local edit makes the union genuinely different even against an identical remote, so in
-    // that case we withhold the digest and force the full pass.
+    // Offer the digest of the payload we last merged WHENEVER we have one. It answers a question purely
+    // about the REMOTE — "would the Mac serve a body we've already merged?" — so a local edit is no reason
+    // to withhold it. Withholding on a moved counter is what forced five of twenty-one pulls in a measured
+    // 21-hour window to re-download ~23.9MB the phone already held: a matching digest is itself the proof
+    // that the body was merged, so re-pulling it can only reproduce our own database. The local counter
+    // still gates the UPLOAD, separately, below.
     const versionBefore = readVersion();
     // Baseline for the attribution bound in {@link reseatMergedWatermark}: rows this pass writes inside
     // a suppression scope are the only movement it is allowed to forgive itself for.
     const suppressedRowsBefore = getSuppressedRowTotal();
-    const knownDigest =
-      lastMergedDigest !== null && lastMergedVersion === versionBefore ? lastMergedDigest : undefined;
-    // Record the comparison that just decided whether a probe goes out at all, so the sync-debug header
-    // carries the REASON to the desktop log (see `sync-debug-header.ts`). This is the one fact no
-    // desktop-side observation can recover: when the digest is withheld the phone simply doesn't ask, and
-    // "no probe arrived" looks identical to "the probe missed". Debug-gated inside the recorder.
+    const knownDigest = lastMergedDigest ?? undefined;
+    // Record the comparison the gate just made, so the sync-debug header carries it to the desktop log
+    // (see `sync-debug-header.ts`). `offered` is now false only for a genuinely cold memo, so the fact
+    // worth reading here is the VERSION GAP: `versionBefore` vs `lastMergedVersion` is what separates
+    // "skip the pass" from "skip the download, still push", and no desktop-side observation can recover
+    // it (both look like a probe arriving). Debug-gated inside the recorder.
     recordProbeDecision({
       versionBefore,
       lastMergedVersion,
@@ -678,10 +720,13 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
 
     // PENDING LOCAL EDITS escape hatch (mirrors `foregroundDueForSync`): the user-data version has moved
     // past the last successful merge, so this pass has something to push and must always attempt — even
-    // inside the dormant backoff. `knownDigest === undefined` captures exactly that (the version differs
-    // from `lastMergedVersion`, OR there is no memo yet), which is the same signal that withholds the
-    // digest from the probe.
-    const hasPendingLocalEdits = knownDigest === undefined;
+    // inside the dormant backoff. No memo at all counts as pending: we can't prove anything is delivered.
+    //
+    // Read straight off the watermark rather than from `knownDigest`, which used to encode both facts at
+    // once. Now that the digest is offered regardless, this is the ONLY carrier of "we owe the Mac an
+    // upload" — and it is what turns a matching digest into "skip the download, still do the upload"
+    // instead of "skip the pass".
+    const hasPendingLocalEdits = lastMergedDigest === null || lastMergedVersion !== versionBefore;
 
     // DORMANT BACKOFF: after a recent unreachable pass, an idle foreground with nothing to push
     // short-circuits BEFORE probing (and before the chip) — a normally-off Mac stops costing even the
@@ -716,7 +761,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       // KEEP THE MEMO: this pass did nothing, so "the payload we last merged digested to D at user-data
       // version V" is exactly as true as before, and the memo is only ever a hint the peer adjudicates.
       // Clearing it was a session-long regression (`hydratePersistedDigest` re-seeds at most once per
-      // session), so a nulled memo re-pulled the whole ~17.7MB snapshot on every later pass.
+      // session), so a nulled memo re-pulled the whole ~23.9MB snapshot on every later pass.
       lastUnreachableAt = now();
       onUnreachable();
       return { status: 'unreachable' };
@@ -748,7 +793,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       );
     } catch {
       // The probe reached a server but the full pull then failed at the network level (a slow/stalled
-      // Mac timing out on the ~17.7MB body, an interface that dropped between probe and pull). Treat it
+      // Mac timing out on the ~23.9MB body, an interface that dropped between probe and pull). Treat it
       // exactly like an absent desktop: arm the backoff, surface the honest notice, and KEEP THE MEMO
       // (see the null-probe branch above — the same reasoning applies).
       lastUnreachableAt = now();
@@ -765,20 +810,73 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
     lastUnreachableNoticeAt = 0;
 
     if (synced.unchanged) {
-      // The Mac holds exactly what we merged last time and nothing was written locally in between, so the
-      // union is already in place. Nothing was parsed, read, merged, committed or pushed — and when the
-      // digest came from the probe, nothing was even downloaded. Logged so the production sync trace shows
-      // WHICH of the two short-circuits fired (the whole point of the endpoint is that it's the first one).
+      // The Mac would serve a body we have ALREADY merged. Nothing was parsed, read, merged or committed —
+      // and when the digest came from the probe, nothing was even downloaded. Logged so the production sync
+      // trace shows WHICH of the two short-circuits fired (the whole point of the endpoint is that it's the
+      // first one).
       console.log(
         `[sync] call-home unchanged — ${synced.skippedTransfer ? 'skipped the snapshot transfer (digest probe)' : 'fetched then matched the digest'}`,
       );
-      // Re-record against the PRE-bookkeeping version so the skip can REPEAT: nothing was written this
-      // pass, so `versionBefore` is still the live user-data version, and pairing the digest with it lets
-      // the next idle pass short-circuit again (and re-persists it for the next cold start). Recording a
-      // post-bookkeeping `readVersion()` here would be identical now that bookkeeping no longer moves the
-      // counter, but `versionBefore` states the intent directly.
-      rememberMergedPayload(synced.digest, versionBefore);
-      return { status: 'unchanged' };
+
+      if (!hasPendingLocalEdits) {
+        // Converged both ways: the Mac has nothing for us and we have nothing for it. Re-record against
+        // the PRE-bookkeeping version so the skip can REPEAT — nothing was written this pass, so
+        // `versionBefore` is still the live user-data version, and pairing the digest with it lets the
+        // next idle pass short-circuit again (and re-persists it for the next cold start). Recording a
+        // post-bookkeeping `readVersion()` here would be identical now that bookkeeping no longer moves
+        // the counter, but `versionBefore` states the intent directly.
+        rememberMergedPayload(synced.digest, versionBefore);
+        return { status: 'unchanged' };
+      }
+
+      // SKIP THE DOWNLOAD, STILL DO THE UPLOAD. The digest match proves the Mac holds nothing we haven't
+      // merged, so there is no delta to compute and no reason to spend ~23.9MB re-learning our own rows —
+      // but the moved counter says we hold something IT hasn't seen, and only a push can carry that. This
+      // is deliberately unconditional rather than gated on `peerNeedsOurSnapshot`: that predicate needs
+      // the remote body to compare against, which is exactly what we just declined to download. It would
+      // also be redundant — a body we already merged, plus a counter that has moved since, IS the
+      // definition of "the Mac is behind us".
+      console.log('[sync] call-home has local edits the Mac lacks — pushing without pulling');
+      notePerf('sync pull skipped (digest matched), pushing local edits');
+      // Sampled BEFORE the push so it can only OVER-state what is owed (see the auto-apply gate).
+      const relayFingerprint = readRelayFingerprint();
+      const closed = await closeLoop(
+        {
+          startServer,
+          requestConverge,
+          scheduleServerStop: deps.scheduleServerStop,
+          keepAwake: deps.keepAwake,
+          releaseWake: deps.releaseWake,
+          onConvergeServing: deps.onConvergeServing,
+          pushDb: deps.pushDb,
+          getUserDataVersion: readVersion,
+          yield: deps.yield,
+        },
+        { host: resolved.host, port: resolved.port, token: paired.token },
+      );
+      noteRelayRowsDelivered(closed.pushed, relayFingerprint);
+
+      // TERMINATION. Re-baseline the watermark onto the version the push demonstrably CARRIED, so this
+      // state cannot repeat for the same edit. Without it, the case where the Mac's digest does NOT move
+      // after hydrating us (its post-hydrate repair was a no-op, or our edit isn't visible in the served
+      // snapshot at all) would find a matching digest and a still-moved counter on the very next
+      // foreground, and push the whole database again, forever. With it, that pass reads
+      // `lastMergedVersion === versionBefore` and takes the skip-everything branch above.
+      //
+      // Sound, not a relaxation: a successful push means the Mac has hydrated our whole database as of
+      // `carriedVersion`, and it serves `synced.digest`, which we have merged — so "merged that body, at
+      // that version" is simply true. It is the same argument `reseatMergedWatermark` makes for reason 2,
+      // stated against what the desktop actually received. A push that FAILED (or fell back to the legacy
+      // pull, which the desktop completes on its own schedule) carries nothing we can claim, so the memo
+      // is left alone and the next pass retries the upload.
+      //
+      // `reseatMergedWatermark` is deliberately NOT run here. It exists to forgive counter movement caused
+      // by a pass's own apply, and this pass applied nothing — so there is no leak to attribute, and it
+      // could only move the watermark somewhere less provable than the value the push just established.
+      if (closed.pushed && closed.carriedVersion !== null) {
+        rememberMergedPayload(synced.digest, closed.carriedVersion);
+      }
+      return { status: 'pushed-only' };
     }
 
     const { result, local } = synced;
@@ -851,16 +949,13 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
             releaseWake: deps.releaseWake,
             onConvergeServing: deps.onConvergeServing,
             pushDb: deps.pushDb,
+            getUserDataVersion: readVersion,
             yield: deps.yield,
           },
           { host: resolved.host, port: resolved.port, token: paired.token },
         );
         carriedVersion = closed.carriedVersion;
-        // Only a push the desktop ACCEPTED proves it holds these rows, and only a fingerprint we could
-        // actually read is worth recording. A failed push, the pull fallback (which the desktop completes
-        // on its own schedule), or an unreadable fingerprint all leave the watermark where it was, so the
-        // next pass tries again.
-        if (closed.pushed && relayFingerprint !== '') lastPushedRelayFingerprint = relayFingerprint;
+        noteRelayRowsDelivered(closed.pushed, relayFingerprint);
       } else {
         // Nothing to carry up. The desktop's own copy already IS the union — we adopted its changes and
         // it has our relay rows — so this pass converged both sides with a download alone.

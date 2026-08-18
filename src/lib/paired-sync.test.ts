@@ -219,7 +219,7 @@ describe('hasSnapshotDelta — does applying the merge change anything locally',
     // keys out of the snapshot they serve, so each side receives a `settings` list that lacks rows it holds
     // itself. As long as the merge preserves those local-only rows (it does — `unionByKey` ADDS local rows
     // rather than only preferring them on collision, proven against the real merge in `sync-devices.test.ts`)
-    // the delta must read empty. If it didn't, every pass would auto-apply and push ~17MB forever: the exact
+    // the delta must read empty. If it didn't, every pass would auto-apply and push ~23.9MB forever: the exact
     // shape of the `contact_points` re-mint bug, arrived at from the other direction.
     const settings = [
       { key: 'theme_pref', value: 'dark' },

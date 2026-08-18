@@ -370,7 +370,7 @@ export function applyMergedSnapshot(merged: DbSnapshot): void {
   // NOT advance the store's user-data version: bracketing the transaction with
   // `runWhileApplyingSyncSnapshot` keeps `getUserDataVersion()` stable across the apply, which is what
   // lets the paired call-home re-arm its digest probe on the very next pass instead of re-pulling the
-  // whole ~17MB snapshot forever (see store.ts / paired-callhome.ts). Genuine user edits happen outside
+  // whole ~23.9MB snapshot forever (see store.ts / paired-callhome.ts). Genuine user edits happen outside
   // this scope and still count. The scope covers this apply whether iOS delivers those thousands of
   // events inline or a tick after the transaction returns — it credits the rows it wrote, so a late
   // event spends a credit instead of counting as an edit (see `suppressionCredit` in store.ts).

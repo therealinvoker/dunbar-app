@@ -7,7 +7,7 @@
  * closed, and inline + deferred (24,202) matched the row count the snapshot apply rewrites. iOS delivers
  * expo-sqlite change events on a later tick, and a synchronous depth counter structurally cannot cover
  * an event that fires after its `finally` has run. So the sync's own apply dirtied the gate every pass,
- * `knownDigest` was never offered, and the phone re-pulled ~17MB forever.
+ * `knownDigest` was never offered, and the phone re-pulled ~23.9MB forever.
  *
  * Every earlier round survived because the offline harness fires events synchronously — it could only
  * ever exercise the half that already worked. These tests deliver the apply's events on a LATER

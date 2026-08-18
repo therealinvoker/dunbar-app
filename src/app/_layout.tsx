@@ -202,7 +202,7 @@ export default function RootLayout() {
       InteractionManager.runAfterInteractions(() => {
         // Every job below is wrapped in `traceUserDataVersion`, which under `DUNBAR_DEBUG` reports how
         // much that job advanced the USER-DATA version — the counter the paired call-home reads to decide
-        // whether it may offer its cheap `/sync-digest.json` probe instead of re-pulling the whole ~17MB
+        // whether it may offer its cheap `/sync-digest.json` probe instead of re-pulling the whole ~23.9MB
         // snapshot. This battery runs on the SAME background→active transition as the call-home, so a job
         // that writes on a foreground where the user changed nothing withholds the probe on every single
         // foreground, and the only symptom is that sync stays expensive. With the flag OFF the wrapper

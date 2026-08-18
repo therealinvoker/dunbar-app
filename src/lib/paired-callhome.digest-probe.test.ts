@@ -16,8 +16,12 @@
  * bug and proves the fix:
  *
  *   pass 1 — cold: a full pull whose auto-apply rewrites user-data rows (the churn source);
- *   pass 2 — no local edit: MUST re-use the digest via the probe and skip the ~17MB transfer;
- *   pass 3 — a real local edit: MUST withhold the digest and force a full verifying pull.
+ *   pass 2 — no local edit: MUST re-use the digest via the probe and skip the ~23.9MB transfer;
+ *   pass 3 — a real local edit: MUST carry it up. Note the MECHANISM here changed: the pass used to
+ *     withhold the digest and do a full verifying pull, and now offers the digest, skips the download on a
+ *     match (the matching digest is itself proof the body was already merged) and pushes instead. What the
+ *     controls in this suite assert is the DELIVERY, which is what they were always for; a control that
+ *     asserted the pull as such would be pinning the old mechanism rather than the guarantee.
  *
  * Before the fix, pass 1's apply advanced the user-data counter, so pass 2 withheld the digest and
  * re-pulled — this test fails on `pass 2` (and on the direct "apply must not advance the counter"
@@ -417,7 +421,7 @@ function servingDigestWithProbe(digest: string) {
  * Every other case in this file models the desktop as `servingDigestWithProbe('D')` — a peer whose digest
  * never moves. That is exactly the assumption production violated: the phone's gate armed correctly and
  * offered the right digest, but the desktop's digest had drifted, so the pass missed on a MISMATCH instead of
- * on the gate and pulled ~17.7MB anyway. A constant digest cannot see that class of bug at all.
+ * on the gate and pulled ~23.9MB anyway. A constant digest cannot see that class of bug at all.
  *
  * So this peer builds a real body from its own `settings` (through the same exclusion both ends apply) and
  * hashes it with the real {@link snapshotDigest} on every request. Advancing one of ITS per-device cursors
@@ -536,7 +540,7 @@ describe('paired call-home digest probe — real store + real apply (production 
     expect(versionAfterApply).toBe(versionBeforeApply);
   });
 
-  it('re-arms the probe after its own apply, skips an idle converged pass, and forces a full pull after a real local edit', async () => {
+  it('re-arms the probe after its own apply, skips an idle converged pass, and PUSHES after a real local edit', async () => {
     writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
     resetUnchangedMemoForTests();
     const { computeSync, transfers } = servingDigestWithProbe('D');
@@ -549,7 +553,7 @@ describe('paired call-home digest probe — real store + real apply (production 
 
     // PASS 2 — no local edit: the user-data version is unchanged since the merge, so the memo re-arms and
     // the pass settles on the digest probe alone. This is the assertion that fails before the fix (the
-    // apply's churn withheld the digest and re-pulled the ~17MB body every idle pass).
+    // apply's churn withheld the digest and re-pulled the ~23.9MB body every idle pass).
     const second = await runPairedCallHome(makeDeps(computeSync));
     expect(second).toEqual({ status: 'unchanged' });
     expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
@@ -561,12 +565,13 @@ describe('paired call-home digest probe — real store + real apply (production 
       ['p3', 'p3', 'P3', 'inner', 'monthly', 0, 0],
     );
 
-    // PASS 3 — after the edit: the digest is withheld and a full verifying pull happens (never a false
-    // skip that would strand the local edit on this device).
+    // PASS 3 — after the edit: the digest is still offered (it answers a question about the REMOTE, which
+    // has not moved), so the body is not re-downloaded — but the pass must still PUSH, or the edit would be
+    // stranded on this device. Skip the download, never the upload.
     const third = await runPairedCallHome(makeDeps(computeSync));
-    expect(computeSync.mock.calls[2][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(third).toEqual({ status: 'decided', decision: 'auto-apply' });
-    expect(transfers.count).toBe(2);
+    expect(computeSync.mock.calls[2][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(third).toEqual({ status: 'pushed-only' });
+    expect(transfers.count).toBe(1);
   });
 
   it('re-arms the probe when the apply delivers its change events ASYNCHRONOUSLY (the iOS path)', async () => {
@@ -574,7 +579,7 @@ describe('paired call-home digest probe — real store + real apply (production 
     // half that always worked. A device reported `fg=6790; def=17412` on a plain foreground: 17,412 bumps
     // landed after the apply's synchronous scope had closed, inline + deferred matching the row count the
     // apply rewrites. So the sync's own apply dirtied its own gate, `knownDigest` was withheld forever,
-    // and every pass re-pulled ~17MB. Here the apply's events are released only AFTER the pass returns —
+    // and every pass re-pulled ~23.9MB. Here the apply's events are released only AFTER the pass returns —
     // the depth counter is long since back to zero — and the gate must still arm.
     useDeferredChangeDelivery();
     writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
@@ -597,7 +602,7 @@ describe('paired call-home digest probe — real store + real apply (production 
     expect(transfers.count).toBe(1);
   });
 
-  it('still forces a full pull when a real user edit lands while the apply events are draining', async () => {
+  it('still carries up a real user edit that lands while the apply events are draining', async () => {
     // The guard that matters most. Absorbing the apply's own churn must not also absorb a genuine edit
     // made in the same window — that would let the phone skip the pass and strand the edit locally. The
     // edit's row is not in the apply's row count, so its event finds no credit to spend.
@@ -616,16 +621,16 @@ describe('paired call-home digest probe — real store + real apply (production 
 
     const second = await runPairedCallHome(makeDeps(computeSync));
 
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(second).toEqual({ status: 'decided', decision: 'auto-apply' });
-    expect(transfers.count).toBe(2);
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'pushed-only' });
+    expect(transfers.count).toBe(1);
   });
 
   it('reseats the merged watermark to the SETTLED version when the apply leaks past suppression', async () => {
     // THE GAP THE DEVICE IS STUCK IN. `rememberMergedPayload` pairs the digest with the PRE-apply
     // version, which is only the right watermark if the apply moved the counter by exactly zero. When
     // anything leaks, the watermark sits one apply behind forever — `version now 48409, last merged at
-    // 24205` — and nothing self-heals it, so every foreground re-pulls ~17MB. Suppression is now the
+    // 24205` — and nothing self-heals it, so every foreground re-pulls ~23.9MB. Suppression is now the
     // fast path, not the only path: once the events settle the watermark is re-paired with whatever the
     // counter actually reached, and the NEXT pass arms.
     useLeakyChangeDelivery();
@@ -651,8 +656,8 @@ describe('paired call-home digest probe — real store + real apply (production 
 
   it('does NOT reseat the watermark when a real edit moved the counter past the apply', async () => {
     // The bound that keeps the reseat honest. An edit made outside any suppression scope is not in the
-    // pass's row budget, so the watermark is left behind and the next pass does the full pull that
-    // carries the edit up. Reseating here would silently strand it on the phone.
+    // pass's row budget, so the watermark is left behind and the next pass is the one that carries the edit
+    // up. Reseating here would silently strand it on the phone.
     useLeakyChangeDelivery();
     writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
     resetUnchangedMemoForTests();
@@ -671,8 +676,8 @@ describe('paired call-home digest probe — real store + real apply (production 
 
     await runPairedCallHome(makeDeps(computeSync));
 
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(transfers.count).toBe(2);
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(transfers.count).toBe(1);
   });
 
   it('stays armed across TWO consecutive idle foregrounds while the calendar import writes its diagnostic', async () => {
@@ -721,7 +726,7 @@ describe('paired call-home digest probe — real store + real apply (production 
     // The case the constant-digest peer above cannot see, and the one that was still failing on the device
     // after the gate was provably correct. The phone's gate armed (`version now 7, last merged at 7`) and it
     // offered the right digest — but the desktop's digest had MOVED, so the pass missed on a MISMATCH and
-    // pulled ~17.7MB regardless. The cause was the same rows, one step further along: they rode the snapshot
+    // pulled ~23.9MB regardless. The cause was the same rows, one step further along: they rode the snapshot
     // body, `hydrateFromBytes` replaced `settings` wholesale, and so every push handed the desktop the
     // phone's `info_requests_last_pull` — which advances on EVERY foreground, so the desktop's digest was
     // dirtied again before each pass and could never settle.
@@ -781,10 +786,10 @@ describe('paired call-home digest probe — real store + real apply (production 
     expect(afterSharedEdit).not.toBe(before);
   });
 
-  it('still forces a full pull when a foreground writes a genuinely SHARED setting', async () => {
+  it('still carries up a genuinely SHARED setting written during a foreground', async () => {
     // The control for the case above, and the reason the allowlist is per-key rather than per-table:
     // `settings` carries the user's theme, name order and profile, which a peer legitimately reads. A write
-    // there has to withhold the digest so the pass that follows carries it up — suppressing the whole table
+    // there has to be carried up by the pass that follows — suppressing the whole table
     // to quiet the calendar diagnostic would strand every one of those edits on this device.
     useDeferredChangeDelivery();
     writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
@@ -800,9 +805,9 @@ describe('paired call-home digest probe — real store + real apply (production 
 
     const second = await runPairedCallHome(makeDeps(computeSync));
 
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(second).toEqual({ status: 'decided', decision: 'auto-apply' });
-    expect(transfers.count).toBe(2);
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'pushed-only' });
+    expect(transfers.count).toBe(1);
   });
 
   it('does not advance the user-data version when a return leg applies peer-returned contribution rows', async () => {
@@ -823,7 +828,7 @@ describe('paired call-home digest probe — real store + real apply (production 
     // `shared_circle_contributions` is genuine user data (deliberately NOT a bookkeeping table), so
     // before the fix that return-leg write advanced the user-data counter AFTER the digest was
     // remembered: every pass invalidated its own gate, `knownDigest` was withheld forever, and the phone
-    // re-pulled the whole ~17.7MB snapshot on every idle foreground.
+    // re-pulled the whole ~23.9MB snapshot on every idle foreground.
     writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
     resetUnchangedMemoForTests();
     const { computeSync, transfers } = servingDigestWithProbe('D');
@@ -857,10 +862,9 @@ describe('paired call-home digest probe — real store + real apply (production 
     expect(transfers.count).toBe(1);
   });
 
-  it('still forces a full pull when the USER edits a contribution between passes (the gate is not weakened)', async () => {
+  it('still carries up a contribution the USER edits between passes (the gate is not weakened)', async () => {
     // The control. Suppression is scoped to the sync's OWN return-leg writes — a contribution the USER
-    // changes locally is a real edit the next sync must carry, so it must still withhold the digest and
-    // force the verifying pull. (This is why `shared_circle_contributions` stays OUT of the bookkeeping
+    // changes locally is a real edit the next sync must carry, so the pass must still push it up. (This is why `shared_circle_contributions` stays OUT of the bookkeeping
     // table set: the table is user data; only a sync-applied write to it is exempt.)
     writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
     resetUnchangedMemoForTests();
@@ -875,15 +879,15 @@ describe('paired call-home digest probe — real store + real apply (production 
     );
     const second = await runPairedCallHome(makeDeps(computeSync, { pushAck }));
 
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(second).toEqual({ status: 'decided', decision: 'auto-apply' });
-    expect(transfers.count).toBe(2);
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'pushed-only' });
+    expect(transfers.count).toBe(1);
   });
 
   it('lets the FIRST call-home after a fresh pairing probe (no full seeding pull) from the seeded digest', async () => {
     // THE FRESH-PAIR GAP. A brand-new pairing (import.tsx's QR/review flow) writes the pairing record but
     // leaves `last_merged_digest` NULL, so without a seed the first automatic call-home cannot probe
-    // (`knownDigest` is undefined) and must do one full ~17.7MB seeding pull before the fast path can ever
+    // (`knownDigest` is undefined) and must do one full ~23.9MB seeding pull before the fast path can ever
     // engage. import.tsx now seeds the digest of the EXACT body it just merged via
     // `seedMergedDigestForFreshPair`, priming BOTH the persisted column (for a later cold start) and the
     // in-memory memo (for this same launch) with the same value a later `/sync-digest.json` reports.
@@ -916,7 +920,7 @@ describe('paired call-home digest probe — real store + real apply (production 
     // call-home, and `syncNewContacts` re-serializes the same ~167KB `contact_snapshot_ids` list on every
     // pass whenever the address book hasn't changed. Its write lands AFTER the pass paired its digest with
     // `versionBefore`, so the next pass saw a moved counter, withheld the digest and re-pulled the whole
-    // ~17.7MB snapshot — self-perpetuating, exactly the observed "zero digest probes across seven
+    // ~23.9MB snapshot — self-perpetuating, exactly the observed "zero digest probes across seven
     // consecutive passes" against a verifiably quiet desktop.
     writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
     resetUnchangedMemoForTests();
@@ -944,9 +948,9 @@ describe('paired call-home digest probe — real store + real apply (production 
     expect(transfers.count).toBe(1);
   });
 
-  it('still forces a full pull when a SHARED setting genuinely CHANGES between passes', async () => {
+  it('still carries up a SHARED setting that genuinely CHANGES between passes', async () => {
     // The control. Only an identical re-assert is exempt — a real change to a SHARED settings key rides
-    // the sync snapshot and must still withhold the digest so the desktop actually receives it. Uses the
+    // the sync snapshot and must still be pushed so the desktop actually receives it. Uses the
     // display name deliberately: it is one of the keys `post-sync-refresh.ts` re-reads after a merge,
     // i.e. documented as something a peer can legitimately change. (Per-device keys like `app_run_count`
     // and the throttle cursors are exempt by design — see `data/device-local-settings.ts`.)
@@ -960,9 +964,9 @@ describe('paired call-home digest probe — real store + real apply (production 
     await setSetting('user_display_name', 'Ryan H');
     const second = await runPairedCallHome(makeDeps(computeSync));
 
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(second).toEqual({ status: 'decided', decision: 'auto-apply' });
-    expect(transfers.count).toBe(2);
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(second).toEqual({ status: 'pushed-only' });
+    expect(transfers.count).toBe(1);
   });
 
   it('keeps the memo across an UNREACHABLE pass, so one blip does not degrade the rest of the session', async () => {
@@ -970,7 +974,7 @@ describe('paired call-home digest probe — real store + real apply (production 
     // the in-memory digest. Because `hydratePersistedDigest` re-seeds from the persisted column at most
     // ONCE per session, nothing could ever refill it — so a single transient blip (sleeping Wi-Fi radio,
     // brief cellular fallback, failed mDNS resolution) withheld `knownDigest` from EVERY later pass and
-    // each one re-pulled the whole ~17.7MB snapshot until the next app launch.
+    // each one re-pulled the whole ~23.9MB snapshot until the next app launch.
     //
     // Keeping the memo is also the correct semantics: an unreachable pass fetched nothing, merged
     // nothing, applied nothing and wrote nothing, so "we last merged D at version V" is still true. The
@@ -1007,10 +1011,10 @@ describe('paired call-home digest probe — real store + real apply (production 
     expect(transfers.count).toBe(1);
   });
 
-  it('still forces a full pull when a local edit happens during an unreachable stretch', async () => {
+  it('still carries up a local edit made during an unreachable stretch', async () => {
     // The control for the fix above: keeping the memo must not weaken the LOCAL half of the gate. A user
     // edit made while the Mac was unreachable is a change the next reachable pass has to carry, so the
-    // digest must still be withheld — the memo's version no longer matches `versionBefore`.
+    // pass must still push — the memo's version no longer matches `versionBefore`.
     writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
     resetUnchangedMemoForTests();
     const { computeSync, transfers } = servingDigestWithProbe('D');
@@ -1030,9 +1034,9 @@ describe('paired call-home digest probe — real store + real apply (production 
 
     const afterEdit = await runPairedCallHome(makeDeps(computeSync));
 
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(afterEdit).toEqual({ status: 'decided', decision: 'auto-apply' });
-    expect(transfers.count).toBe(2);
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(afterEdit).toEqual({ status: 'pushed-only' });
+    expect(transfers.count).toBe(1);
   });
 
   it('leaves last_synced_at unstamped on an unreachable pass (the only phone-side trace one leaves)', async () => {
@@ -1063,7 +1067,7 @@ describe('paired call-home digest probe — real store + real apply (production 
     // for, and it asked SQLite for that number. On the device SQLite answered 1 — for the whole session,
     // across an apply of ~24k rows — so the budget was ~0, every reseat bailed, and the watermark stayed
     // at 0 while the counter climbed: `withheld (version now 6, last merged at 0)` on every pass, each
-    // one re-pulling ~17MB. Offline this never reproduced, because sql.js counts honestly.
+    // one re-pulling ~23.9MB. Offline this never reproduced, because sql.js counts honestly.
     //
     // The scope now takes the count from the CALLER, which knows it exactly (the merged snapshot's array
     // lengths), and only lets the platform counter raise that floor. So the budget is the same number on
@@ -1089,7 +1093,7 @@ describe('paired call-home digest probe — real store + real apply (production 
     expect(transfers.count).toBe(1);
   });
 
-  it('still withholds after a real edit when total_changes() is blind (the budget is not just widened)', async () => {
+  it('still leaves the watermark BEHIND after a real edit when total_changes() is blind (the budget is not just widened)', async () => {
     // The control for the fix above. With the platform counter useless, the temptation is to let the
     // reseat always advance — which would swallow exactly the edit the next pass exists to carry. The
     // declared count is a REAL bound, so an edit made outside every scope is still not in it.
@@ -1122,15 +1126,15 @@ describe('paired call-home digest probe — real store + real apply (production 
 
     await runPairedCallHome(makeDeps(computeSync));
 
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(transfers.count).toBe(2);
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(transfers.count).toBe(1);
   });
 
   it('escapes the pinned watermark when a post-apply heal writes outside every suppression scope', async () => {
     // THE TRAP STATE. `rememberMergedPayload` pairs the digest with `versionBefore`, so any write the pass
     // makes AFTER that point leaves the watermark exactly one pass behind — and the next pass repeats the
     // trick, so the gap never closes. The device sat at `withheld (version now 6, last merged at 0)` doing
-    // this on every foreground: withhold, pull ~17MB, apply, move the counter again, re-pair with the stale
+    // this on every foreground: withhold, pull ~23.9MB, apply, move the counter again, re-pair with the stale
     // value. The row budget structurally cannot rescue it, because these writes are correctly OUTSIDE the
     // sync's scopes (`pruneOrphanedSharedContributions` fires right after the apply's scope closes, and a
     // cold start's `initDatabaseSync()` repairs are the same shape) and that bound must reject them.
@@ -1200,8 +1204,8 @@ describe('paired call-home digest probe — real store + real apply (production 
 
     await runPairedCallHome(makeDeps(computeSync));
 
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(transfers.count).toBe(2);
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(transfers.count).toBe(1);
   });
 
   it('finishes the pass when startServer() never resolves', async () => {

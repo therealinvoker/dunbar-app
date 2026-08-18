@@ -592,7 +592,7 @@ export const pairedDesktop = sqliteTable('paired_desktop', {
   /**
    * Digest of the last snapshot the paired call-home fully merged. Persisted here (on the non-synced
    * pairing record) so a COLD JS start can offer it to the `/sync-digest.json` probe and skip the full
-   * ~17MB pull when the Mac is unchanged; null until the first converged sync. Never synced.
+   * ~23.9MB pull when the Mac is unchanged; null until the first converged sync. Never synced.
    */
   lastMergedDigest: text('last_merged_digest'),
 });
@@ -758,7 +758,7 @@ export const sharedCircleOutbox = sqliteTable('shared_circle_outbox', {
  * to the paired desktop (each device keeps its own). It USED to be an `op_cursor` COLUMN on the synced
  * `shared_circles` table, so every poll's write fired the native change hook and advanced the user-data
  * counter the paired call-home reads to gate its cheap `/sync-digest.json` probe — the "phantom +N on an
- * idle foreground" that re-pulled the whole ~17MB snapshot. Bracketing that write in
+ * idle foreground" that re-pulled the whole ~23.9MB snapshot. Bracketing that write in
  * `runWhileApplyingSyncSnapshot` (commit eb0de81) suppressed it ONLY when the native change event was
  * delivered inline or within the suppression-credit's grace window; on iOS the event lands a tick (or
  * more) late, and once the credit had drained the write advanced the counter anyway. A DEDICATED

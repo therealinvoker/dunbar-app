@@ -5677,7 +5677,7 @@ export async function bulkAddPeople(
   // writes that change nothing (measured: 3,409 rows rewritten with 0 actually needing the flag). SQLite's
   // update hook fires per row regardless of whether the value changed, and that hook is what advances the
   // USER-DATA counter the paired call-home reads to decide whether it may offer its cheap
-  // `/sync-digest.json` probe. So the redundant sweep silently withheld the probe and forced a full ~17.7MB
+  // `/sync-digest.json` probe. So the redundant sweep silently withheld the probe and forced a full ~23.9MB
   // snapshot pull on the next pass — note that the `bumpVersion()` below is already carefully guarded on
   // `added || refreshed`, but guarding the REACTIVE store does nothing for the native change hook, which
   // only sees rows touched. `importContacts` runs on every foreground while any contact photo is still an
@@ -9362,7 +9362,7 @@ export async function setSetting(key: string, value: string): Promise<void> {
   // expensively `syncNewContacts`, which re-serializes the same ~167KB `contact_snapshot_ids` list
   // whenever the address book hasn't changed. That runs off the same `AppState` → active event as the
   // call-home, so its write lands AFTER the pass paired its digest with `versionBefore`: the next pass
-  // saw a moved counter, withheld the digest, and re-pulled the whole ~17.7MB snapshot instead of
+  // saw a moved counter, withheld the digest, and re-pulled the whole ~23.9MB snapshot instead of
   // probing `/sync-digest.json` — self-perpetuating, so the probe could never fire. This is a
   // read-compare on the primary key, far cheaper than the write (and the WAL churn) it avoids.
   const existing = db.select().from(schema.settings).where(eq(schema.settings.key, key)).get();

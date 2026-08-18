@@ -45,7 +45,7 @@ const AVATARS_MARKER = '/contact-avatars/';
  * That was not theoretical: it put 9 duplicate primary emails on the desktop,
  * which re-mints them on EVERY `/sync-push` hydrate (`createSchema` runs from
  * `hydrateFromBytes`). Because `hasSnapshotDelta` keys contact points by row id,
- * those 9 ids made every idle pass a non-empty delta → auto-apply → 17MB push →
+ * those 9 ids made every idle pass a non-empty delta → auto-apply → 20.6MB push →
  * hydrate → re-mint. A self-sustaining ~35MB-per-idle-sync loop from a guard on
  * the wrong column. See DEDUPE_CONTACT_POINTS_SQL for clearing the ones already
  * written.

@@ -198,7 +198,7 @@ export default function ImportFromMac() {
 
   // Prime the paired call-home DIGEST PROBE right after a fresh pairing's first merge+apply. Without
   // this, a brand-new pairing leaves `paired_desktop.last_merged_digest` NULL, so the FIRST automatic
-  // call-home can't probe and must do a full ~17.7MB seeding pull before the fast-path can ever engage.
+  // call-home can't probe and must do a full ~23.9MB seeding pull before the fast-path can ever engage.
   // Seeds the digest of the EXACT body we just pulled (`syncData.current.digest`) — the same value
   // `/sync-digest.json` reports — into both the in-memory memo and the persisted pairing column, so the
   // very next call-home (including the first after a cold start) can skip the pull when the Mac hasn't

@@ -279,7 +279,7 @@ describe('ImportFromMac route', () => {
 
   it('should seed the call-home digest probe from the pulled body after a fresh-pair sync', async () => {
     // A completed pairing must prime the digest probe so the FIRST automatic call-home can skip the full
-    // ~17.7MB seeding pull. The screen seeds the digest of the EXACT body it just merged (the same value
+    // ~23.9MB seeding pull. The screen seeds the digest of the EXACT body it just merged (the same value
     // `/sync-digest.json` reports) via `seedMergedDigestForFreshPair`.
     mockParams = { host: '10.0.0.2', port: '5555', token: 'tok', mode: 'syncdevices' };
     mockComputeDeviceSync.mockResolvedValue({

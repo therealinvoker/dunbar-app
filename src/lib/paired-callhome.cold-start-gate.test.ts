@@ -12,7 +12,7 @@
  * user data, and one routine broke it: `initDatabaseSync()` calls `incrementAppRunCount()`, which persists
  * `app_run_count` through `setSetting`. `settings` is a synced table, so that write advanced the counter
  * past the launch baseline BEFORE the first call-home ran — making the first pass after EVERY cold start
- * withhold `knownDigest` and re-pull the whole ~17.7MB snapshot, by construction, no matter how quiet the
+ * withhold `knownDigest` and re-pull the whole ~23.9MB snapshot, by construction, no matter how quiet the
  * desktop was. Combined with iOS silently terminating a backgrounded app (every apparent foreground return
  * is then a cold start), that alone was enough to keep the probe from ever firing.
  *
@@ -322,7 +322,7 @@ describe('paired call-home cold-start gate — startup must not withhold the dig
     expect(versionAfterStartup).toBe(0);
 
     // So the very first pass re-hydrates 'D', offers it, and settles on the ~90-byte probe — no
-    // ~17.7MB transfer. Before the fix `knownDigest` was `undefined` here and `transfers` was 1.
+    // ~23.9MB transfer. Before the fix `knownDigest` was `undefined` here and `transfers` was 1.
     const first = await runPairedCallHome(makeDeps(computeSync));
 
     expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
@@ -349,10 +349,15 @@ describe('paired call-home cold-start gate — startup must not withhold the dig
     expect(second?.value).toBe('2');
   });
 
-  it('still withholds the digest when a genuine local edit happens before the first pass', async () => {
-    // The control. Exempting per-device keys must not blunt the gate for real user data written during or
-    // after startup — the one-time repair routines in `initDatabaseSync()` do exactly that, and their
-    // writes must still force a verifying pull so the desktop receives them.
+  it('still CARRIES UP a genuine local edit made before the first pass — without re-pulling the body', async () => {
+    // The control, and the case the skip-the-download path exists for. Exempting per-device keys must not
+    // blunt the gate for real user data written during or after startup — the one-time repair routines in
+    // `initDatabaseSync()` do exactly that, and their writes must reach the desktop.
+    //
+    // What changed is the MECHANISM, not the guarantee. This used to withhold the digest and pull the whole
+    // ~23.9MB body to carry up a handful of repair rows: a full download on the first foreground of every
+    // launch, spent re-learning rows the phone already held. The persisted digest still matches, which is
+    // proof the Mac holds nothing new for us, so the pass skips the download and pushes instead.
     writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
     writePairedDesktopMergedDigest('D');
     resetUnchangedMemoForTests();
@@ -365,10 +370,14 @@ describe('paired call-home cold-start gate — startup must not withhold the dig
       ['p7', 'p7', 'P7', 'inner', 'monthly', 0, 0],
     );
 
-    const first = await runPairedCallHome(makeDeps(computeSync));
+    const deps = makeDeps(computeSync);
+    const first = await runPairedCallHome(deps);
 
-    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(first).toEqual({ status: 'decided', decision: 'auto-apply' });
-    expect(transfers.count).toBe(1);
+    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(first).toEqual({ status: 'pushed-only' });
+    // The edit went up…
+    expect((deps as unknown as { pushDb: jest.Mock }).pushDb).toHaveBeenCalled();
+    // …and the body never came down.
+    expect(transfers.count).toBe(0);
   });
 });

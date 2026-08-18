@@ -1,7 +1,7 @@
 /**
  * `DUNBAR_DEBUG`-gated tracing of who advances the USER-DATA version — the counter the paired call-home
  * reads to decide whether it may offer its cheap `/sync-digest.json` probe instead of pulling the whole
- * ~17MB snapshot (see `getUserDataVersion` in `data/store.ts` and `paired-callhome.ts`).
+ * ~23.9MB snapshot (see `getUserDataVersion` in `data/store.ts` and `paired-callhome.ts`).
  *
  * WHY THIS EXISTS. The probe decision is made on the phone BEFORE it touches the network: the call-home
  * only offers `knownDigest` while `lastMergedVersion === getUserDataVersion()`. So any write to a

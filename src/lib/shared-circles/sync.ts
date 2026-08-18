@@ -84,7 +84,7 @@ export const SHARED_CIRCLE_PULL_THROTTLE_MS = 3 * 60 * 1000;
  * call-home's cheap `/sync-digest.json` probe. And this particular write is unavoidable churn — it stores
  * a FRESH `Date.now()` each time the window opens, so unlike a re-asserted flag the identical-value guard
  * in `setSetting` can never absorb it. Every foreground more than three minutes after the last one
- * therefore dirtied the gate and cost the next pass a full ~17MB snapshot pull instead of a 51-byte probe.
+ * therefore dirtied the gate and cost the next pass a full ~23.9MB snapshot pull instead of a 51-byte probe.
  *
  * It was briefly addressed by CLASSIFYING the key as device-local so the change listener would ignore the
  * write (`data/device-local-settings.ts`). That classification is a SYNCHRONOUS depth counter,
@@ -448,7 +448,7 @@ export type RosterDiff = {
  * is a SYNCED table, so every write to it fires the native change listener and
  * advances the user-data counter that gates the paired call-home's cheap
  * `/sync-digest.json` probe. Re-asserting the same roster on every poll would
- * dirty that gate on a cadence and put the ~17MB snapshot pull back on a
+ * dirty that gate on a cadence and put the ~23.9MB snapshot pull back on a
  * treadmill — the exact regression the op-cursor split (`shared_circle_op_cursors`)
  * was made to kill. Hence also the care with `joinedAt`: the relay may omit it,
  * and defaulting an absent value to `now` would differ on every single refresh

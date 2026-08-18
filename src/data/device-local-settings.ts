@@ -12,7 +12,7 @@
  *
  * WHY (2) IS NEEDED AT ALL, given (1). Excluding these keys from the gate left the phone's gate correctly
  * ARMED (`version now 7, last merged at 7`) while the desktop still served a digest that never matched, so
- * every idle pass pulled ~17.7MB anyway. The reason is that the rows still travelled: the desktop's digest
+ * every idle pass pulled ~23.9MB anyway. The reason is that the rows still travelled: the desktop's digest
  * hashes its whole snapshot body, `hydrateFromBytes` replaces `settings` wholesale from the phone's bytes,
  * and `info_requests_last_pull` advances on EVERY foreground. So each push moved the desktop's digest away
  * from the value the phone had just memoized, and the next pass missed on a digest MISMATCH rather than on

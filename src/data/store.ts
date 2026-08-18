@@ -13,7 +13,7 @@ const listeners = new Set<() => void>();
  * it must not advance {@link userDataVersion}. This is load-bearing for the paired call-home digest
  * short-circuit: `updatePairedDesktopConnection` stamps `last_synced_at` on EVERY pass (and the native
  * change listener fires on that same row), so if those writes moved the user-data signal the phone
- * would re-pull the whole ~17MB snapshot every idle sync instead of skipping it (see `paired-callhome.ts`).
+ * would re-pull the whole ~23.9MB snapshot every idle sync instead of skipping it (see `paired-callhome.ts`).
  */
 const BOOKKEEPING_TABLES = new Set([
   'paired_desktop',
@@ -87,7 +87,7 @@ export const INITIAL_USER_DATA_VERSION = 0;
  * synchronously; on iOS the SQLite `update_hook` runs inline on the JS thread during the `*Sync`
  * writes), so WITHOUT this guard every idle sync advances `userDataVersion`, the call-home's
  * `lastMergedVersion === versionBefore` gate never holds again, `knownDigest` stays `undefined`, and the
- * phone re-pulls the whole ~17MB snapshot forever instead of issuing the cheap `/sync-digest.json`
+ * phone re-pulls the whole ~23.9MB snapshot forever instead of issuing the cheap `/sync-digest.json`
  * probe. Bracketing the apply's synchronous transaction with this depth suppresses exactly its own
  * churn while leaving genuine user edits (which happen OUTSIDE the scope) counted.
  */
@@ -108,7 +108,7 @@ let deviceLocalSettingWriteDepth = 0;
  * device reported `fg=6790; def=17412` for one plain foreground — 17,412 bumps landed AFTER the apply's
  * scope had closed, and inline + deferred (24,202) matched the row count the snapshot apply rewrites. A
  * depth counter structurally cannot cover an event delivered on a later tick, so every sync's own apply
- * dirtied the gate, `knownDigest` was withheld forever, and the phone re-pulled ~17MB every pass.
+ * dirtied the gate, `knownDigest` was withheld forever, and the phone re-pulled ~23.9MB every pass.
  *
  * So instead of trying to be open at the right MOMENT, a scope now leaves behind a CREDIT: the number of
  * rows it wrote whose events it did not already see. A later non-bookkeeping event spends a credit

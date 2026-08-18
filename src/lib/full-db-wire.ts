@@ -47,7 +47,7 @@ export const SYNC_SNAPSHOT_PATH = '/sync-snapshot.json';
  * answering "what is the digest of the snapshot you would serve right now?".
  *
  * The phone calls home on every foreground and, when nothing moved on either side, already throws the
- * whole ~17.7MB body away after digesting it (see {@link snapshotDigest} and `computeDeviceSyncCached`).
+ * whole ~23.9MB body away after digesting it (see {@link snapshotDigest} and `computeDeviceSyncCached`).
  * Learning the digest FIRST — from a ~90-byte response — lets it skip the transfer entirely.
  *
  * Body shape: `{ dv: number, v: number, digest: string | null }` (see {@link parseSnapshotDigest}), where
@@ -780,7 +780,7 @@ export function base64ToBytes(b64: string): Uint8Array {
  * not a cryptographic hash — this guards a performance short-circuit against accidental collision, not
  * an adversary (the payload already arrived over the trusted, token-guarded LAN channel). A 64-bit
  * space makes a false "unchanged" (which would skip a real update until the next genuine change)
- * vanishingly unlikely, while costing ~16ms on a 17MB body: less than the merge + delta scan it avoids.
+ * vanishingly unlikely, while costing ~16ms on a 23.9MB body: less than the merge + delta scan it avoids.
  *
  * `Math.imul` keeps the multiply in 32-bit integer space under Hermes instead of drifting into floats.
  */

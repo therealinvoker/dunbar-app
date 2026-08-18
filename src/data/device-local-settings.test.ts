@@ -10,7 +10,7 @@
  * import this TS. Both suites pin the SAME sorted vector, so adding a key on one side without the other
  * fails that side's suite — which matters because an ASYMMETRIC exclusion is worse than no exclusion: the
  * side that keeps sending a row the other omits produces a difference `hasSnapshotDelta` can never resolve,
- * so every pass auto-applies and pushes ~17MB forever. That is the same failure shape as the `contact_points`
+ * so every pass auto-applies and pushes ~23.9MB forever. That is the same failure shape as the `contact_points`
  * re-mint bug, and it is invisible in normal use — the sync still "works", it just never rests.
  *
  * If you are here because this test failed after you added a key: add it to the desktop mirror and its

@@ -42,7 +42,7 @@ export type PairedDesktop = {
   /**
    * Digest of the last snapshot the paired call-home fully merged, or null until the first converged
    * sync. Persisted here (never synced) so a COLD JS start can offer it to the digest probe and skip
-   * the full ~17MB pull on the first foreground when the Mac hasn't moved (see `paired-callhome.ts`).
+   * the full ~23.9MB pull on the first foreground when the Mac hasn't moved (see `paired-callhome.ts`).
    */
   lastMergedDigest: string | null;
 };
@@ -159,7 +159,7 @@ export function updatePairedDesktopConnection(coords: {
 /**
  * Persist the digest of the snapshot the paired call-home just fully merged onto the (non-synced)
  * pairing record, so a COLD JS start can offer it to the `/sync-digest.json` probe and skip the full
- * ~17MB pull when the Mac is unchanged (see `paired-callhome.ts`). No-op when the phone isn't paired
+ * ~23.9MB pull when the Mac is unchanged (see `paired-callhome.ts`). No-op when the phone isn't paired
  * (never resurrects a forgotten pairing) or no DB is open. This is a bookkeeping write to a
  * non-synced table, so it does NOT advance the user-data change signal the short-circuit relies on
  * (see `data/store.ts` `BOOKKEEPING_TABLES`).

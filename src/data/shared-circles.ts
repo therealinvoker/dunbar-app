@@ -344,7 +344,7 @@ export async function getOpCursor(sharedCircleId: string): Promise<number> {
  * `shared_circles` column write in `runWhileApplyingSyncSnapshot` (commit eb0de81), but that relied on the
  * async-delivery suppression CREDIT, which a late-delivered event outlasted once the credit's grace had
  * drained — so every ~3-minute poll still bumped the counter by N (one per joined circle) and re-pulled the
- * whole ~17MB snapshot. A GENUINE shared-circle edit — a rename, a membership change — is written to the
+ * whole ~23.9MB snapshot. A GENUINE shared-circle edit — a rename, a membership change — is written to the
  * `shared_circles` / `shared_circle_members` tables, which are NOT bookkeeping, and still counts.
  */
 export async function setOpCursor(sharedCircleId: string, seq: number): Promise<void> {

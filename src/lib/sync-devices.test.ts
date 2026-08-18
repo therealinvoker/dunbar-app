@@ -440,7 +440,7 @@ describe('per-device settings survive a body that omits them', () => {
    * filter them out of what they SERVE, each side receives a `settings` list missing rows it holds itself.
    * `mergeSettings` must therefore ADD local-only keys, not merely prefer them on a collision — otherwise
    * the merge would delete this device's own cursors and `hasSnapshotDelta` would report a difference on
-   * every pass, re-pulling ~17MB forever.
+   * every pass, re-pulling ~23.9MB forever.
    */
   const wireBody = (settings: { key: string; value: string }[]): DbSnapshot =>
     parseSnapshotPayload(

@@ -11,7 +11,7 @@
  * `people` / `circles` / `settings` — synced tables — outside any suppression scope, so any one of them
  * that writes on a foreground where the user changed NOTHING advances the user-data counter the call-home
  * reads to decide whether it may offer its cheap `/sync-digest.json` probe. The probe is then withheld and
- * the pass re-pulls the whole ~17.7MB snapshot. Because both listeners fire on the same transition, the
+ * the pass re-pulls the whole ~23.9MB snapshot. Because both listeners fire on the same transition, the
  * ordering is irrelevant: a writer that runs BEFORE the sync withholds the probe on this pass, and one that
  * runs after withholds it on the next.
  *
@@ -430,10 +430,14 @@ describe('paired call-home clean-foreground gate — converged maintenance must 
     expect(stored?.value).toBe('1785968807155');
   });
 
-  it('CONTROL: still forces the pull when the import finds a row genuinely needing the flag', async () => {
+  it('CONTROL: still carries the edit up when the import finds a row genuinely needing the flag', async () => {
     // The guard must not disable the repair it guards. A row predating the column still gets backfilled,
     // that is real syncable data, and it MUST advance the counter so the pass carries it to the desktop —
     // this is why suppression would have been the wrong tool for these writers.
+    //
+    // The counter is what these CONTROLs are really about, so they assert the DELIVERY rather than the
+    // download that used to accompany it: with the Mac's digest matching, the pass now skips the body and
+    // pushes. `transfers.count === 0` is the point, not a regression.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { bulkAddPeople } = require('@/data/repository') as typeof import('@/data/repository');
     const { computeSync, transfers } = await pairedHavingMerged('D', [
@@ -451,13 +455,15 @@ describe('paired call-home clean-foreground gate — converged maintenance must 
       ['contact_legacy'],
     );
 
-    const pass = await runPairedCallHome(makeDeps(computeSync));
+    const deps = makeDeps(computeSync);
+    const pass = await runPairedCallHome(deps);
 
     expect(repaired?.in_contacts).toBe(1);
     expect(versionAfterMaintenance).toBeGreaterThan(versionBefore);
-    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(pass).toEqual({ status: 'decided', decision: 'auto-apply' });
-    expect(transfers.count).toBe(1);
+    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(pass).toEqual({ status: 'pushed-only' });
+    expect((deps as unknown as { pushDb: jest.Mock }).pushDb).toHaveBeenCalled();
+    expect(transfers.count).toBe(0);
   });
 
   it('CONTROL: still forces the pull after a real user edit during the foreground', async () => {
@@ -470,12 +476,14 @@ describe('paired call-home clean-foreground gate — converged maintenance must 
     );
     const versionAfterEdit = getUserDataVersion();
 
-    const pass = await runPairedCallHome(makeDeps(computeSync));
+    const deps = makeDeps(computeSync);
+    const pass = await runPairedCallHome(deps);
 
     expect(versionAfterEdit).toBeGreaterThan(versionBefore);
-    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(pass).toEqual({ status: 'decided', decision: 'auto-apply' });
-    expect(transfers.count).toBe(1);
+    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(pass).toEqual({ status: 'pushed-only' });
+    expect((deps as unknown as { pushDb: jest.Mock }).pushDb).toHaveBeenCalled();
+    expect(transfers.count).toBe(0);
   });
 
   it('CONTROL: still forces the pull when a genuinely SHARED setting changes', async () => {
@@ -489,12 +497,14 @@ describe('paired call-home clean-foreground gate — converged maintenance must 
     await setSetting('user_display_name', 'Ryan Holmes');
     const versionAfterChange = getUserDataVersion();
 
-    const pass = await runPairedCallHome(makeDeps(computeSync));
+    const deps = makeDeps(computeSync);
+    const pass = await runPairedCallHome(deps);
 
     expect(versionAfterChange).toBeGreaterThan(versionBefore);
-    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(pass).toEqual({ status: 'decided', decision: 'auto-apply' });
-    expect(transfers.count).toBe(1);
+    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(pass).toEqual({ status: 'pushed-only' });
+    expect((deps as unknown as { pushDb: jest.Mock }).pushDb).toHaveBeenCalled();
+    expect(transfers.count).toBe(0);
   });
 
   it('leaves the counter untouched when the shared-circle relay poll advances its op cursor', async () => {
@@ -506,7 +516,7 @@ describe('paired call-home clean-foreground gate — converged maintenance must 
     // of an `op_cursor` COLUMN on the SYNCED `shared_circles` table, and before the fix each ~3-minute poll
     // advanced the counter by one PER circle. Two joined circles is the exact "phantom +2 on an idle
     // foreground, attributed to no job" the device reported: the gate withheld the digest and re-pulled the
-    // whole ~17.7MB snapshot every other pass. (Here events fire inline; the credit-expiry timing that made
+    // whole ~23.9MB snapshot every other pass. (Here events fire inline; the credit-expiry timing that made
     // the earlier column-plus-scope fix insufficient is covered by `shared-circles/op-cursor-gate.test.ts`.)
     seedSharedCircle('sc-book-club');
     seedSharedCircle('sc-family');
@@ -570,11 +580,13 @@ describe('paired call-home clean-foreground gate — converged maintenance must 
     ]);
     const versionAfterRename = getUserDataVersion();
 
-    const pass = await runPairedCallHome(makeDeps(computeSync));
+    const deps = makeDeps(computeSync);
+    const pass = await runPairedCallHome(deps);
 
     expect(versionAfterRename).toBeGreaterThan(versionBefore);
-    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(pass).toEqual({ status: 'decided', decision: 'auto-apply' });
-    expect(transfers.count).toBe(1);
+    expect(computeSync.mock.calls[0][1]).toEqual({ knownDigest: 'D', yield: expect.any(Function) });
+    expect(pass).toEqual({ status: 'pushed-only' });
+    expect((deps as unknown as { pushDb: jest.Mock }).pushDb).toHaveBeenCalled();
+    expect(transfers.count).toBe(0);
   });
 });

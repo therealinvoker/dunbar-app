@@ -219,7 +219,7 @@ function servingDigest(digest: string, result?: Partial<Pick<MergeResult, 'merge
 /**
  * As {@link servingDigest}, but modelling a desktop that DOES answer the `/sync-digest.json` probe: a
  * `knownDigest` match is settled from the probe alone, so `transfers` never advances. `transfers` counts
- * every pass that actually pulled the ~17.7MB body, which is the cost this endpoint exists to remove.
+ * every pass that actually pulled the ~23.9MB body, which is the cost this endpoint exists to remove.
  */
 function servingDigestWithProbe(digest: string, result?: Partial<Pick<MergeResult, 'merged' | 'conflicts'>>) {
   const transfers = { count: 0 };
@@ -252,7 +252,7 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
   });
 
   it('should skip the merge entirely when the Mac re-serves a payload we already merged', async () => {
-    // The phone calls home on every foreground; an idle Mac serves the identical ~17MB body each time.
+    // The phone calls home on every foreground; an idle Mac serves the identical ~23.9MB body each time.
     // The second pass must recognise it and stop right after the fetch.
     const computeSync = servingDigest('digest-A');
 
@@ -274,18 +274,23 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
     expect(outcome).toEqual({ status: 'decided', decision: 'noop' });
   });
 
-  it('should NOT short-circuit when something was written locally since the last pass', async () => {
-    // An unchanged REMOTE says nothing about local edits — the union genuinely differs, so the digest
-    // alone must never be enough to skip the pass.
+  it('should NOT settle the pass as converged when something was written locally since the last pass', async () => {
+    // An unchanged REMOTE says nothing about local edits, so a matching digest alone must never settle the
+    // pass. It DOES settle the download half — the digest we offered is proof we already merged that body,
+    // so re-pulling it could only reproduce our own database — but the upload half must still run.
     const computeSync = servingDigest('digest-A');
     const version = jest.fn<number, []>().mockReturnValue(7);
 
     await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
     version.mockReturnValue(8); // a local write advanced the user-data counter
-    const outcome = await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
+    const deps = makeDeps({ computeSync, getUserDataVersion: version, pushDb: jest.fn().mockResolvedValue(true) });
+    const outcome = await runPairedCallHome(deps);
 
-    expect(outcome).toEqual({ status: 'decided', decision: 'noop' });
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
+    expect(outcome).toEqual({ status: 'pushed-only' });
+    // The digest is offered regardless of the local counter: it asks a question purely about the REMOTE.
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'digest-A', yield: expect.any(Function) });
+    // …and the local write still went up.
+    expect(deps.pushDb).toHaveBeenCalled();
   });
 
   it('should KEEP the memo when the Mac becomes unreachable, so one blip does not cost the session', async () => {
@@ -294,7 +299,7 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
     // while unreachable answers with a different digest and the full pass runs). Forgetting it here used
     // to cost the WHOLE SESSION: `hydratePersistedDigest` re-seeds from the persisted column at most once
     // per session, so a nulled memo could never be refilled before the next launch, and every later pass
-    // re-pulled the entire ~17.7MB snapshot.
+    // re-pulled the entire ~23.9MB snapshot.
     const computeSync = servingDigest('digest-A');
     await runPairedCallHome(makeDeps({ computeSync, now: () => 5_000 }));
 
@@ -360,7 +365,7 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
     expect(paired?.lastSyncedAt).toBe(9999);
   });
 
-  it('should skip the ~17MB TRANSFER, not just the merge, once the desktop can answer the digest probe', async () => {
+  it('should skip the ~23.9MB TRANSFER, not just the merge, once the desktop can answer the digest probe', async () => {
     const { computeSync, transfers } = servingDigestWithProbe('digest-A');
 
     const first = await runPairedCallHome(makeDeps({ computeSync }));
@@ -388,9 +393,10 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
   });
 
   it('should still PUSH local changes when the remote has not moved — skipping a download never skips an upload', async () => {
-    // The load-bearing safety property. A local write advances the user-data counter, which withholds
-    // `knownDigest`, which means the probe is never even reachable on that pass — so the full pull, merge
-    // and push all still happen and this device's changes reach the Mac.
+    // THE LOAD-BEARING SAFETY PROPERTY, and the shape of the fix. A local write advances the user-data
+    // counter. The Mac's digest still matches, which proves it holds nothing we haven't merged — so there
+    // is no delta to compute and the ~23.9MB download is pure waste — but we hold something IT lacks, so
+    // the upload must still go. Skip the download, still do the upload.
     const { computeSync, transfers } = servingDigestWithProbe('digest-A', {
       merged: { ...emptySnapshot(), people: [person('p1')] },
     });
@@ -398,35 +404,76 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
     await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
 
     version.mockReturnValue(8); // a local edit landed since the last pass
-    const deps = makeDeps({ computeSync, getUserDataVersion: version });
+    const deps = makeDeps({ computeSync, getUserDataVersion: version, pushDb: jest.fn().mockResolvedValue(true) });
     const outcome = await runPairedCallHome(deps);
 
-    expect(outcome).toEqual({ status: 'decided', decision: 'auto-apply' });
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
+    expect(outcome).toEqual({ status: 'pushed-only' });
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'digest-A', yield: expect.any(Function) });
+    // The upload happened…
     expect(deps.pushDb).toHaveBeenCalled();
-    expect(transfers.count).toBe(2);
+    // …and the body was never re-downloaded. This is the ~23.9MB (five of twenty-one pulls in a measured
+    // 21-hour window) the old gate spent re-learning rows the phone already held.
+    expect(transfers.count).toBe(1);
+    // Nothing was merged or committed, because nothing was pulled to merge.
+    expect(deps.commit).not.toHaveBeenCalled();
   });
 
-  it('should resume skipping on the pass AFTER a local change has been pushed', async () => {
-    // Once the local write is settled the user-data counter is re-paired with the digest, so idle passes
-    // go back to costing ~nothing — the optimisation self-heals rather than being lost for the session.
+  it('should resume skipping ENTIRELY on the pass after the local change was pushed — no ping-pong', async () => {
+    // TERMINATION. The push re-baselines the watermark onto the version it demonstrably carried, so the
+    // very next pass reads "converged both ways" and skips everything. Without that, an idle Mac whose
+    // digest does NOT move after hydrating us (its post-hydrate repair was a no-op) would find a matching
+    // digest and a still-moved counter on every later foreground and push the whole database again, forever.
     const { computeSync, transfers } = servingDigestWithProbe('digest-A');
     const version = jest.fn<number, []>().mockReturnValue(7);
     await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
 
     version.mockReturnValue(8);
-    await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
-    const afterSettling = await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
+    const pushing = makeDeps({ computeSync, getUserDataVersion: version, pushDb: jest.fn().mockResolvedValue(true) });
+    const pushed = await runPairedCallHome(pushing);
 
-    expect(afterSettling).toEqual({ status: 'unchanged' });
-    expect(transfers.count).toBe(2);
+    // Three more foregrounds with nothing new: each must settle on the ~90-byte probe alone.
+    const later = makeDeps({ computeSync, getUserDataVersion: version, pushDb: jest.fn().mockResolvedValue(true) });
+    const afterSettling = [
+      await runPairedCallHome(later),
+      await runPairedCallHome(later),
+      await runPairedCallHome(later),
+    ];
+
+    expect(pushed).toEqual({ status: 'pushed-only' });
+    expect(afterSettling).toEqual([{ status: 'unchanged' }, { status: 'unchanged' }, { status: 'unchanged' }]);
+    // Exactly ONE push for the one edit — the sequence cannot oscillate.
+    expect(pushing.pushDb).toHaveBeenCalledTimes(1);
+    expect(later.pushDb).not.toHaveBeenCalled();
+    // And only the cold first pass ever moved the body.
+    expect(transfers.count).toBe(1);
+  });
+
+  it('should keep retrying the upload — and keep skipping the download — while the push keeps FAILING', async () => {
+    // The watermark is only re-baselined by a push the desktop ACCEPTED, so a legacy desktop with no
+    // `/sync-push` route (or a transient failure) leaves the edit owed and the next pass tries again. The
+    // retry is deliberately cheap: the digest still matches, so it costs a ~90-byte probe rather than a
+    // fresh ~23.9MB body. Erring toward a wasted upload is correct here; the alternative is claiming
+    // delivery we can't prove and stranding the edit.
+    const { computeSync, transfers } = servingDigestWithProbe('digest-A');
+    const version = jest.fn<number, []>().mockReturnValue(7);
+    await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
+
+    version.mockReturnValue(8);
+    const failing = makeDeps({ computeSync, getUserDataVersion: version, pushDb: jest.fn().mockResolvedValue(false) });
+    const first = await runPairedCallHome(failing);
+    const second = await runPairedCallHome(failing);
+
+    expect(first).toEqual({ status: 'pushed-only' });
+    expect(second).toEqual({ status: 'pushed-only' });
+    expect(failing.pushDb).toHaveBeenCalledTimes(2);
+    expect(transfers.count).toBe(1);
   });
 
   it('should keep skipping across idle passes even though the pairing bookkeeping write churns the UI store version', async () => {
     // DEFECT B regression guard. `updatePairedDesktopConnection` writes `paired_desktop` + bumps the UI
     // store version on EVERY pass (and on a device the native change listener echoes that same row write).
     // The digest short-circuit must key off the USER-DATA counter — which those bookkeeping writes do NOT
-    // move — or every idle pass re-pulls the whole ~17MB body (the bug). No `getUserDataVersion` override
+    // move — or every idle pass re-pulls the whole ~23.9MB body (the bug). No `getUserDataVersion` override
     // here: the real (mocked) store is exercised, so the churn is live.
     const { computeSync, transfers } = servingDigestWithProbe('digest-A');
 
@@ -463,20 +510,24 @@ describe('runPairedCallHome — unchanged-payload short-circuit', () => {
     expect(transfers.count).toBe(1);
   });
 
-  it('should NOT skip after a relaunch when a local edit landed before the first foreground sync', async () => {
-    // The persisted digest is only safe to offer while nothing was written locally since launch. A local
-    // edit moves the user-data counter past the launch baseline, so the stale digest must be withheld and
-    // the pass must fall through to a full verifying pull — never a false skip that strands an upload.
+  it('should PUSH, not silently settle, after a relaunch when a local edit landed before the first sync', async () => {
+    // COLD START. The persisted digest still answers the remote question — the Mac would serve a body this
+    // device merged last session — so it is offered and the download is skipped. What it does NOT answer is
+    // whether the edit made since launch has been delivered, so the pass must push. Never a false settle
+    // that strands the upload. (This is the cold-start repair treadmill: a handful of rows written by
+    // `initDatabaseSync` used to cost a full ~23.9MB pull on the first foreground of every launch.)
     const { computeSync, transfers } = servingDigestWithProbe('digest-A');
     await runPairedCallHome(makeDeps({ computeSync })); // session 1 persists digest-A
 
     resetUnchangedMemoForTests(); // relaunch
     mockStore.userDataVersion = 1; // a local edit landed before the first sync this session
-    const afterRelaunch = await runPairedCallHome(makeDeps({ computeSync }));
+    const deps = makeDeps({ computeSync, pushDb: jest.fn().mockResolvedValue(true) });
+    const afterRelaunch = await runPairedCallHome(deps);
 
-    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: undefined, yield: expect.any(Function) });
-    expect(afterRelaunch).not.toEqual({ status: 'unchanged' });
-    expect(transfers.count).toBe(2);
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'digest-A', yield: expect.any(Function) });
+    expect(afterRelaunch).toEqual({ status: 'pushed-only' });
+    expect(deps.pushDb).toHaveBeenCalled();
+    expect(transfers.count).toBe(1);
   });
 });
 
@@ -493,7 +544,7 @@ describe('runPairedCallHome — reachability gate + dormant backoff', () => {
     const memoBefore = readUnchangedMemoForTests();
 
     // Now the probe finds no desktop: the full sync must never run, and the memo must survive untouched
-    // (clearing it re-pulls the whole ~17MB body on every later pass — the regression this guards).
+    // (clearing it re-pulls the whole ~23.9MB body on every later pass — the regression this guards).
     const absentCompute = jest.fn();
     const deps = makeDeps({ computeSync: absentCompute, probe: jest.fn().mockResolvedValue(null), now: () => 2_000 });
     const outcome = await runPairedCallHome(deps);
@@ -1536,12 +1587,19 @@ describe('runPairedCallHome — return-leg push GATE (don’t upload what the de
     expect(deps.pushDb).toHaveBeenCalledTimes(1);
   });
 
-  it('documents the PRE-EXISTING gap: a phone-only change decides `noop` and never reaches the push gate', async () => {
+  it('documents the REMAINING gap: a phone-only change that had to PULL decides `noop` and never reaches the push gate', async () => {
     // NOT introduced by the gate, and NOT changed by it: `decideSyncAction` returns `noop` whenever the
-    // union changes nothing LOCALLY, which is exactly the shape of a phone-only edit (merged === local).
-    // The pass therefore ends before the return leg, and the local edit reaches the desktop only on a
-    // later pass where the desktop ALSO moved (which its own post-sync repair pass usually causes). Pinned
-    // here so the behaviour is visible rather than inferred, and so it is not mistaken for gate fallout.
+    // union changes nothing LOCALLY, which is exactly the shape of a phone-only edit (merged === local), so
+    // the pass ends before the return leg.
+    //
+    // SCOPE, since the skip-the-download path narrowed this a lot: it now only bites on a pass that actually
+    // pulled — i.e. one where the Mac's digest did NOT match the memo (a cold memo, as here, or a Mac that
+    // genuinely moved). When the digest DOES match, the pass never reaches `decideSyncAction` at all; it
+    // takes the "skip the download, still do the upload" branch and the edit goes up. What is left is the
+    // case where the Mac moved too, and there the phone's edit waits for a pass whose union differs from
+    // local. On a fully static Mac the driver is its own self-update poll (~20 min), NOT its post-hydrate
+    // repair — that only exists after a push has already happened. Pinned so the behaviour is visible
+    // rather than inferred, and so it is not mistaken for gate fallout.
     const local = { ...emptySnapshot(), people: [p1, p2] };
     const deps = makeDeps({
       computeSync: jest.fn().mockResolvedValue({
@@ -1558,5 +1616,206 @@ describe('runPairedCallHome — return-leg push GATE (don’t upload what the de
 
     expect(outcome).toEqual({ status: 'decided', decision: 'noop' });
     expect(deps.pushDb).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A desktop whose digest can MOVE between passes, which is what makes the skip safe to reason about: the
+ * phone's memo is never trusted on its own — the peer names its live digest in the current pass and that
+ * is what decides. `hydrate` models the Mac's post-hydrate repair pass, which rewrites its own database
+ * after accepting a push and so changes the body it would serve next.
+ */
+function peerWithMovingDigest(initialDigest: string) {
+  const transfers = { count: 0 };
+  const state = { digest: initialDigest };
+  const computeSync = jest.fn(async (_params: unknown, opts?: { knownDigest?: string }) => {
+    if (opts?.knownDigest === state.digest) {
+      return {
+        unchanged: true as const,
+        digest: state.digest,
+        resolved: { host: 'h', port: 1, token: 'tok' },
+        skippedTransfer: true,
+      };
+    }
+    transfers.count += 1;
+    return {
+      unchanged: false as const,
+      digest: state.digest,
+      resolved: { host: 'h', port: 1, token: 'tok' },
+      result: { merged: emptySnapshot(), conflicts: [], stats: emptyStats },
+      remote: emptySnapshot(),
+      local: emptySnapshot(),
+    };
+  });
+  return { computeSync, transfers, serve: (digest: string) => (state.digest = digest) };
+}
+
+describe('runPairedCallHome — skip the DOWNLOAD, never the UPLOAD (pull short-circuit)', () => {
+  beforeEach(() => {
+    resetUnchangedMemoForTests();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+  });
+
+  it('should ALWAYS pull when the remote digest CHANGED, even with a local edit pending', async () => {
+    // The property that keeps this from becoming "trust the memo". The skip is adjudicated by the PEER in
+    // the current pass, not by local state: it names its live digest, and any difference means we pull. So
+    // a desktop change can never be skipped, which is the failure mode that would silently diverge.
+    const { computeSync, transfers, serve } = peerWithMovingDigest('digest-A');
+    const version = jest.fn<number, []>().mockReturnValue(7);
+    await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
+
+    version.mockReturnValue(8); // a local edit AND…
+    serve('digest-B'); // …the Mac moved too
+    const deps = makeDeps({ computeSync, getUserDataVersion: version, pushDb: jest.fn().mockResolvedValue(true) });
+    const outcome = await runPairedCallHome(deps);
+
+    // The memo was offered and MISSED, so the whole pass ran: body pulled, union merged, decision taken.
+    expect(computeSync.mock.calls[1][1]).toEqual({ knownDigest: 'digest-A', yield: expect.any(Function) });
+    expect(outcome).toEqual({ status: 'decided', decision: 'noop' });
+    expect(transfers.count).toBe(2);
+  });
+
+  it('should re-pull as soon as the Mac moves AFTER a pass that skipped the download', async () => {
+    // A skip must never be able to wedge the phone into never re-pulling. Nothing about skipping persists:
+    // the next pass asks again, and the moment the Mac's answer differs the body comes down.
+    const { computeSync, transfers, serve } = peerWithMovingDigest('digest-A');
+    const version = jest.fn<number, []>().mockReturnValue(7);
+    await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
+
+    version.mockReturnValue(8);
+    const skipping = makeDeps({ computeSync, getUserDataVersion: version, pushDb: jest.fn().mockResolvedValue(true) });
+    expect(await runPairedCallHome(skipping)).toEqual({ status: 'pushed-only' });
+    expect(transfers.count).toBe(1);
+
+    serve('digest-B'); // the Mac's own work moved its body
+    const pulling = makeDeps({ computeSync, getUserDataVersion: version, pushDb: jest.fn().mockResolvedValue(true) });
+    expect(await runPairedCallHome(pulling)).toEqual({ status: 'decided', decision: 'noop' });
+    expect(transfers.count).toBe(2);
+  });
+
+  it('should NOT ping-pong when the Mac’s post-hydrate repair moves its own digest', async () => {
+    // THE OSCILLATION QUESTION. Accepting a push makes the Mac run a repair pass that rewrites its database,
+    // so the body it would serve next is DIFFERENT from the one the phone had memoized. The sequence has to
+    // terminate: push → Mac repairs → phone pulls the repaired body once → converged and quiet.
+    const { computeSync, transfers, serve } = peerWithMovingDigest('digest-A');
+    const version = jest.fn<number, []>().mockReturnValue(7);
+    await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
+
+    // A local edit. The pass skips the download and pushes; the Mac then hydrates and repairs.
+    version.mockReturnValue(8);
+    const pushing = makeDeps({
+      computeSync,
+      getUserDataVersion: version,
+      pushDb: jest.fn(async () => {
+        serve('digest-A-repaired');
+        return true;
+      }),
+    });
+    const pushed = await runPairedCallHome(pushing);
+
+    // Pass 3 sees the repaired digest, pulls it ONCE, and settles.
+    const repairPass = makeDeps({ computeSync, getUserDataVersion: version, pushDb: jest.fn().mockResolvedValue(true) });
+    const afterRepair = await runPairedCallHome(repairPass);
+
+    // Pass 4 onward: nothing moved on either side, so every later foreground is a ~90-byte probe.
+    const idle = makeDeps({ computeSync, getUserDataVersion: version, pushDb: jest.fn().mockResolvedValue(true) });
+    const quiet = [await runPairedCallHome(idle), await runPairedCallHome(idle)];
+
+    expect(pushed).toEqual({ status: 'pushed-only' });
+    expect(afterRepair).toEqual({ status: 'decided', decision: 'noop' });
+    expect(quiet).toEqual([{ status: 'unchanged' }, { status: 'unchanged' }]);
+    // ONE push for the one edit, and no further upload provoked by the repair.
+    expect(pushing.pushDb).toHaveBeenCalledTimes(1);
+    expect(repairPass.pushDb).not.toHaveBeenCalled();
+    expect(idle.pushDb).not.toHaveBeenCalled();
+    // Two bodies total: the cold seeding pull and the one repaired body. Never the skipped one.
+    expect(transfers.count).toBe(2);
+  });
+
+  it('should treat a Mac that changed and changed BACK as nothing to learn', async () => {
+    // The digest describes the BODY, not the history. If the Mac's current body is byte-identical to one we
+    // merged, there is nothing in it we don't have, however many states it passed through in between. This
+    // is the SAME reliance the existing skip-the-whole-pass short-circuit already places on the digest
+    // (`snapshotDigest`: two 32-bit accumulators plus the body length), so the change adds no new exposure
+    // to a collision — it reuses the same comparison to answer the same question.
+    const { computeSync, transfers, serve } = peerWithMovingDigest('digest-A');
+    const version = jest.fn<number, []>().mockReturnValue(7);
+    await runPairedCallHome(makeDeps({ computeSync, getUserDataVersion: version }));
+
+    serve('digest-B'); // the Mac moved…
+    serve('digest-A'); // …and moved back, so its body is again the one we merged
+    version.mockReturnValue(8);
+    const deps = makeDeps({ computeSync, getUserDataVersion: version, pushDb: jest.fn().mockResolvedValue(true) });
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'pushed-only' });
+    expect(transfers.count).toBe(1);
+  });
+
+  it('should still deliver shared-circle contributions on a pass that skips the download', async () => {
+    // The relay tables ride NO snapshot, so the whole-DB push is the only way they cross. The skip path
+    // pushes unconditionally, so they travel — and the fingerprint it records is the same watermark the
+    // auto-apply gate consults, so the two paths can't disagree about what the desktop holds.
+    const { computeSync } = servingDigestWithProbe('digest-A');
+    const version = jest.fn<number, []>().mockReturnValue(7);
+    await runPairedCallHome(
+      makeDeps({ computeSync, getUserDataVersion: version, readRelayFingerprint: () => 'relay-A' }),
+    );
+
+    version.mockReturnValue(8);
+    const deps = makeDeps({
+      computeSync,
+      getUserDataVersion: version,
+      pushDb: jest.fn().mockResolvedValue(true),
+      readRelayFingerprint: () => 'relay-A',
+    });
+    await runPairedCallHome(deps);
+
+    expect(deps.pushDb).toHaveBeenCalledWith(
+      { host: 'h', port: 1, token: 'tok' },
+      { yield: expect.any(Function) },
+    );
+  });
+
+  it('should record the delivered relay fingerprint, so a later auto-apply pass can skip its push', async () => {
+    // The bookkeeping half of the case above: a push from the skip path is a real delivery, so the shared
+    // watermark must learn from it exactly as the auto-apply return leg does.
+    const { computeSync } = servingDigestWithProbe('digest-A');
+    const version = jest.fn<number, []>().mockReturnValue(7);
+    await runPairedCallHome(
+      makeDeps({
+        computeSync,
+        getUserDataVersion: version,
+        pushDb: jest.fn().mockResolvedValue(false), // nothing proven yet
+        readRelayFingerprint: () => 'relay-A',
+      }),
+    );
+
+    version.mockReturnValue(8);
+    await runPairedCallHome(
+      makeDeps({
+        computeSync,
+        getUserDataVersion: version,
+        pushDb: jest.fn().mockResolvedValue(true), // the skip path delivers relay-A
+        readRelayFingerprint: () => 'relay-A',
+      }),
+    );
+
+    // A desktop-only pass now finds the desktop provably current on the relay rows, so it skips its push.
+    version.mockReturnValue(9);
+    const desktopOnlyPass = makeDeps({
+      computeSync: jest.fn().mockResolvedValue({
+        digest: 'digest-C',
+        result: { merged: { ...emptySnapshot(), people: [person('p1')] }, conflicts: [], stats: emptyStats },
+        remote: { ...emptySnapshot(), people: [person('p1')] },
+        local: emptySnapshot(),
+        resolved: { host: 'h', port: 1, token: 'tok' },
+      }),
+      pushDb: jest.fn().mockResolvedValue(true),
+      readRelayFingerprint: () => 'relay-A',
+    });
+    await runPairedCallHome(desktopOnlyPass);
+
+    expect(desktopOnlyPass.pushDb).not.toHaveBeenCalled();
   });
 });

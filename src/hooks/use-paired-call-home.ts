@@ -9,7 +9,7 @@ import { markSyncSuccess, withinPostSyncGraceAndSettled } from '@/lib/sync-recen
 
 /**
  * MINIMUM interval between FOREGROUND-triggered syncs. The design is "sync on load and on foreground",
- * but with the desktop's digest server not yet live, every foreground still pulls the full ~17MB
+ * but with the desktop's digest server not yet live, every foreground still pulls the full ~23.9MB
  * snapshot and flashes "Syncing…" — so a quick blur/return (pulling the notification shade, an
  * app-switcher glance, a permission prompt: all of which fire iOS `inactive` → `active`) re-syncs
  * needlessly. Two minutes is long enough that those seconds-long cycles collapse to no sync, yet short
@@ -94,8 +94,13 @@ export function usePairedCallHome(ready: boolean): void {
           // The pending-local-edits escape hatch is preserved by `lastSyncVersion`: `foregroundDueForSync`
           // still forces an attempt within the window when the user-data version has moved, so an
           // offline stretch can never swallow an upload — it only collapses idle re-entries.
+          // `pushed-only` belongs here for the same reason `decided` does — it REACHED the Mac and settled
+          // the pass. Omitting it would be a throttle leak with teeth: that outcome only happens while the
+          // user-data version has moved, so `pendingLocalEdits` would keep forcing a pass on every single
+          // foreground with nothing left to deliver.
           if (
             outcome.status === 'unchanged' ||
+            outcome.status === 'pushed-only' ||
             outcome.status === 'decided' ||
             outcome.status === 'unreachable'
           ) {

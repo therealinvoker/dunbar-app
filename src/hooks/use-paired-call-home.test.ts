@@ -321,6 +321,28 @@ describe('usePairedCallHome', () => {
       expect(callCount).toBe(2);
     });
 
+    it('should ARM the throttle after a `pushed-only` pass, so the delivered edit stops forcing re-entry', async () => {
+      // A `pushed-only` pass is the pull short-circuit: the Mac's digest matched, so nothing was downloaded,
+      // but a local edit was pushed. It REACHED the Mac and settled the pass, so it must arm the window
+      // exactly like `decided` does. Leaving it out would be a throttle leak with teeth — that outcome only
+      // occurs while the user-data version has moved, so `pendingLocalEdits` would keep beating the window
+      // on every single foreground with nothing left to deliver.
+      mockRunPairedCallHome.mockResolvedValue({ status: 'pushed-only' });
+      mockGetUserDataVersion.mockReturnValue(1); // the edit that provoked the push
+      jest.useFakeTimers();
+      jest.setSystemTime(0);
+      mountHost(true);
+      await flushSync();
+
+      // The pass delivered it; the counter does not move again. A glance back inside the window must not
+      // re-run anything.
+      jest.setSystemTime(5_000);
+      foreground();
+      await flushSync();
+
+      expect(mockRunPairedCallHome.mock.calls.length).toBe(1);
+    });
+
     it('should HOLD the throttle when only the UI store version moved (routine bookkeeping, no user edit)', async () => {
       // THE LEAKY THROTTLE. The gate used to read the UI store version, which this pass's OWN bookkeeping
       // moves before the next foreground ever reads it: `updatePairedDesktopConnection` stamps

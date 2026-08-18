@@ -515,7 +515,7 @@ describe('db-handoff — mDNS reachability fallback (fetchRemoteSnapshot)', () =
   });
 
   it('should enforce the deadline across the BODY read, not just the headers', async () => {
-    // The regression: the abort was disarmed the instant the status line landed, leaving the ~17.7MB
+    // The regression: the abort was disarmed the instant the status line landed, leaving the ~23.9MB
     // body — the slow part — with no deadline. A stall there left this promise pending forever, and with
     // it the whole call-home pass, which holds the "Syncing…" chip AND the re-entry guard: the phone span
     // its sync pill indefinitely and every later foreground bailed on `already-running`. Modelled with a
@@ -564,7 +564,7 @@ describe('db-handoff — mDNS reachability fallback (fetchRemoteSnapshot)', () =
 });
 
 // UNCHANGED-SYNC PROBE. The phone calls home on every foreground and, when nothing moved on either side,
-// used to download the whole ~17.7MB snapshot just to digest it and conclude "identical". `GET
+// used to download the whole ~23.9MB snapshot just to digest it and conclude "identical". `GET
 // /sync-digest.json` lets it ask for the digest first. The correctness bar here is the whole point: a false
 // "unchanged" silently drops a real sync, so EVERY doubtful case must fall back to the full transfer that
 // shipped before this endpoint existed. These tests are mostly about proving that fallback, not the happy
@@ -670,7 +670,7 @@ describe('db-handoff — digest probe (skip the transfer on an unchanged sync)',
       { knownDigest: emptySnapshotDigest, probe },
     );
 
-    // THE win: no snapshot request was made at all, so the ~17.7MB body never crossed the LAN.
+    // THE win: no snapshot request was made at all, so the ~23.9MB body never crossed the LAN.
     expect(fetchMock).not.toHaveBeenCalled();
     expect(synced).toEqual({
       unchanged: true,
@@ -1028,7 +1028,7 @@ describe('db-handoff — relay-only registry preservation across a full-DB repla
   it('should NOT reopen the DB when there is nothing at all to preserve (the empty-DB path)', () => {
     // Default getAllSync → [] for every read: no registry, no contributions, and no per-device settings
     // either. A real device holds at least `app_run_count`, so in practice the reopen does happen — it is
-    // cheap next to the ~17MB write that precedes it — but nothing should be reopened for an empty DB.
+    // cheap next to the ~23.9MB write that precedes it — but nothing should be reopened for an empty DB.
     installDatabaseBytes(sqliteBytes());
 
     expect(mockOpenDatabaseSync).not.toHaveBeenCalled();

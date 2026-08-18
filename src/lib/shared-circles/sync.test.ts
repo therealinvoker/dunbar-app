@@ -530,7 +530,7 @@ describe('diffRoster', () => {
   it('should write NOTHING when the relay roster matches what we already hold', () => {
     // Load-bearing: `shared_circle_members` is a SYNCED table, so an unconditional
     // re-assert on every poll would dirty the device-sync gate on a cadence and put
-    // the ~17MB snapshot pull back on a treadmill.
+    // the ~23.9MB snapshot pull back on a treadmill.
     const diff = diffRoster(
       [base],
       [{ participantId: 'p-alice', publicKey: 'key-alice', displayName: 'Alice', role: 'owner', joinedAt: 10 }],
