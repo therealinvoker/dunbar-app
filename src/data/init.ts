@@ -25,6 +25,7 @@ import { loadCircleThemeSync, loadThemePrefSync } from '@/hooks/use-theme';
 import { loadUserDisplayNameSync } from '@/hooks/use-user-display-name';
 import { loadUserProfileSync } from '@/hooks/use-user-profile';
 import { clearImessageCircles, clearImessageContacts } from '@/lib/imessage-bridge';
+import { noteLocalDatabaseReplaced } from '@/lib/local-db-generation';
 import { beginUserDataVersionSpan } from '@/lib/user-data-version-trace';
 
 let initialized = false;
@@ -143,8 +144,15 @@ export function initDatabaseSync(): void {
 /**
  * Wipe the database back to a first-launch state: drop all tables, recreate the
  * schema, and re-seed the sample data (which resets `onboarding_complete` to 0).
+ *
+ * Runs IN PLACE — no JS reload — so anything cached in module scope from the old
+ * database is still live afterwards. The sync layer caches exactly such a fact
+ * ("this database is the merge of the Mac's body"), and acting on it after a wipe
+ * pushes the emptied database to the Mac. Announce the replacement first, so the
+ * invalidation stands even if a later step here throws.
  */
 export function resetDatabaseSync(): void {
+  noteLocalDatabaseReplaced();
   dropAllTables();
   // Clear the App Group snapshots so a wiped install doesn't leave a stale
   // contact/circle list in the iMessage extension. Best-effort + native-only.

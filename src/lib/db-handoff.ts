@@ -9,6 +9,7 @@ import { notePerf } from '@/lib/undo-debug';
 
 import type { FullDbServerHandle } from './full-db-server.native';
 import { clientIdentityHeaders } from './client-identity';
+import { noteLocalDatabaseReplaced } from './local-db-generation';
 import { syncDebugHeaders } from './sync-debug-header';
 import { mergeDatabases, type CircleResolution, type DbSnapshot, type MergeResult } from './db-merge';
 import {
@@ -1377,10 +1378,21 @@ export function applyIncomingSharedContributions(rows: PushAckContributionRow[])
  * Preserves the relay-only registry (`shared_circles`/`shared_circle_members`) across the swap so a
  * genuinely-shared circle keeps its registry + `circleKey`, and prunes any stale `shared_circle_for:*`
  * mapping — see {@link RELAY_REGISTRY_TABLES}. The registry snapshot is read BEFORE the handle closes.
+ *
+ * Announces the swap through {@link noteLocalDatabaseReplaced} so module-scoped caches keyed to the OLD
+ * database are void from here on. In practice {@link ingestFullDbFromLan} reloads the bundle immediately
+ * after, which would clear them anyway — but that is a property of the caller, not of this function: a
+ * reload that fails or is injected (tests, a deferred restart) leaves this process holding a swapped
+ * database and live caches describing the previous one. Stating it here makes the guarantee belong to
+ * the swap itself.
+ *
+ * Ordered after the two validation guards, which throw without touching anything, and before the first
+ * irreversible step — so the announcement covers every path that actually modifies the file.
  */
 export function installDatabaseBytes(bytes: Uint8Array): void {
   if (Platform.OS === 'web') throw new Error('Full-DB ingest is a native-only operation.');
   if (!looksLikeSqlite(bytes)) throw new Error('Refusing to install non-SQLite bytes as the database.');
+  noteLocalDatabaseReplaced();
   const registrySnapshot = snapshotRelayRegistry();
   try {
     (expoDb as { closeSync?: () => void } | null)?.closeSync?.();

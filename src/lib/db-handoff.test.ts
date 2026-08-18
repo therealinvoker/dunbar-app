@@ -24,6 +24,7 @@ import {
   startFullDbServer,
 } from './db-handoff';
 import { SNAPSHOT_DIGEST_VERSION, snapshotDigest, SYNC_CONVERGE_PATH } from './full-db-wire';
+import { readLocalDbGeneration } from './local-db-generation';
 
 // The native LAN server module `startFullDbServer` (db-handoff.ts) dynamically requires — mocked so
 // this test can inspect exactly what it's wired up with (host/port/token are irrelevant here; the
@@ -338,6 +339,31 @@ describe('db-handoff — full-DB ingest (pull a peer DB onto this device)', () =
     const install = () => installDatabaseBytes(new TextEncoder().encode('garbage'));
 
     expect(install).toThrow(/non-SQLite/i);
+  });
+
+  it('should ANNOUNCE the swap, so module-scoped caches keyed to the old database are void', () => {
+    // Swapping the database file invalidates every cross-session fact derived from the old one — most
+    // sharply the paired call-home's "this database is the merge of the Mac's body" memo, which decides
+    // whether a foreground may skip the pull and push straight to the Mac. In practice
+    // `ingestFullDbFromLan` reloads the bundle right after this, which would clear such caches anyway,
+    // but that is the CALLER's behaviour: an injected reload (the tests below), a deferred one, or a
+    // failed `Updates.reloadAsync()` all leave this process on the new database with caches describing
+    // the old. The announcement makes the guarantee belong to the swap.
+    const before = readLocalDbGeneration();
+
+    installDatabaseBytes(sqliteBytes());
+
+    expect(readLocalDbGeneration()).not.toBe(before);
+  });
+
+  it('should NOT announce a swap it refused to perform', () => {
+    // The validation guards throw before touching the file, so nothing was replaced and a cache about
+    // the live database is still perfectly true. Bumping here would cost a needless ~23.9MB pull.
+    const before = readLocalDbGeneration();
+
+    expect(() => installDatabaseBytes(new TextEncoder().encode('garbage'))).toThrow();
+
+    expect(readLocalDbGeneration()).toBe(before);
   });
 
   it('should fetch, install, and reload end-to-end, returning the byte count', async () => {

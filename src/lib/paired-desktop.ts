@@ -111,6 +111,14 @@ export function isPaired(): boolean {
  * succeeds (no separate opt-in) — pairing IS the connect. Idempotent upsert on the constant id, so
  * re-pairing just refreshes the record. Bumps the reactive store so the Settings status row updates.
  * No-op without a DB.
+ *
+ * A re-pair CLEARS `last_merged_digest`, because that column means "the body this pairing last merged"
+ * and a new pairing has merged nothing yet. Without the reset the upsert carried the previous pairing's
+ * digest forward — harmless in itself (the peer adjudicates every probe, so a Mac serving a different
+ * body always answers with a different digest), but it left a value on disk whose provenance no longer
+ * matched its meaning, which is precisely the kind of stale claim the in-memory memo's scope check in
+ * `paired-callhome.ts` exists to stop. The QR/review flow re-seeds the correct digest immediately after
+ * this call (`seedMergedDigestForFreshPair`), so the reset costs at most one full pull.
  */
 export function writePairedDesktop(input: PairInput): void {
   if (!expoDb) return;
@@ -120,7 +128,7 @@ export function writePairedDesktop(input: PairInput): void {
       'VALUES (?, ?, ?, ?, ?, ?, ?) ' +
       'ON CONFLICT(id) DO UPDATE SET last_known_host = excluded.last_known_host, ' +
       'last_known_port = excluded.last_known_port, token = excluded.token, peer_label = excluded.peer_label, ' +
-      'paired_at = excluded.paired_at, last_synced_at = excluded.last_synced_at',
+      'paired_at = excluded.paired_at, last_synced_at = excluded.last_synced_at, last_merged_digest = NULL',
     [
       PAIRED_DESKTOP_ID,
       input.host ?? null,

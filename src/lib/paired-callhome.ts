@@ -39,7 +39,9 @@ import { beginSyncStatus, endSyncStatus } from '@/hooks/use-sync-status';
 import { showInfoPill } from '@/hooks/use-success-toast';
 
 import type { FullDbServerHandle } from './full-db-server.native';
+import { readLocalDbGeneration } from './local-db-generation';
 import {
+  type PairedDesktop,
   readPairedDesktop,
   updatePairedDesktopConnection,
   writePairedDesktopMergedDigest,
@@ -128,6 +130,44 @@ let lastMergedDigest: string | null = null;
 let lastMergedVersion: number | null = null;
 
 /**
+ * WHAT THE MEMO IS ABOUT — the (local database × pairing) its claim is scoped to, or null when there is
+ * no memo. Compared at the top of every pass; a mismatch throws the memo away.
+ *
+ * The memo above does not say "digest D exists". It says THIS DATABASE is the merge of the body that
+ * digests to D, as agreed with THIS MAC. Both halves can be falsified without a single line of this
+ * module running, because both live outside it:
+ *
+ *   - `resetDatabaseSync()` (Settings ▸ Reset app) and `installDatabaseBytes()` (the `mode=fulldb`
+ *     mirror) replace the database wholesale. The pairing record goes with it, but module state does
+ *     not, and neither call reloads the JS bundle on its own.
+ *   - `clearPairedDesktop()` (Settings ▸ Unpair) forgets the peer, and the user may then pair to the
+ *     same Mac again, or to a different one.
+ *
+ * Left unscoped, the memo outlived the database it described, and the consequence was not a wasted pull
+ * but LOST DATA ON THE MAC: erase-then-re-pair leaves a window before `import.tsx` reaches
+ * {@link seedMergedDigestForFreshPair} in which a foreground call-home finds the stale memo matching the
+ * Mac's unchanged digest, skips the pull on the strength of a merge that no longer exists, sees the
+ * counter moved by the re-seed, and takes the `pushed-only` branch — handing the Mac an EMPTY database
+ * that `hydrateFromBytes` applies wholesale.
+ *
+ * Scoping it is self-enforcing, which is the whole point: erase, unpair→re-pair to the SAME Mac, and
+ * pairing to a DIFFERENT Mac all move the scope on their own, so a future wipe route or a future call
+ * site cannot reintroduce the hole by forgetting to clear anything. It also only ever costs work — a
+ * changed scope forces one full pull — so being wrong here is wasteful, never destructive.
+ *
+ * `pairedAt` is load-bearing rather than decorative: the LAN token is the desktop's and is stable across
+ * a re-pair to the same Mac, so the pairing timestamp is the only field that distinguishes "still the
+ * pairing we merged under" from "paired again since". The database generation covers the erase itself,
+ * independently of whatever the re-pair happens to write.
+ */
+let lastMergedScope: string | null = null;
+
+/** The scope {@link lastMergedScope} records — see there for why each component is present. */
+function memoScope(paired: PairedDesktop): string {
+  return `${readLocalDbGeneration()}\u0000${paired.pairedAt}\u0000${paired.token}`;
+}
+
+/**
  * The user-data version at JS launch. A persisted digest is only trustworthy for a cold-start skip
  * while NOTHING has been written locally since launch, so the re-hydrated memo is paired with this
  * baseline: any local write before the first foreground moves the counter past it and withholds the
@@ -183,6 +223,33 @@ let persistedDigest: string | null = null;
 function invalidateUnchangedMemo(): void {
   lastMergedDigest = null;
   lastMergedVersion = null;
+  lastMergedScope = null;
+}
+
+/**
+ * Throw away every cross-pass fact that was about a DIFFERENT database or a DIFFERENT pairing than the
+ * one this pass is running against. See {@link lastMergedScope} for what a changed scope means and why
+ * this is the mechanism rather than clearing state from the erase/unpair call sites.
+ *
+ * A cold scope (`null`) is not a mismatch — there is no claim to invalidate, and the first pass of a
+ * session legitimately adopts whatever scope it finds.
+ *
+ * The memo is the one that loses data, but it is not the only fact here that was learned under the old
+ * scope, and each of the others only ever suppresses work:
+ *   - the persisted-digest MIRROR would otherwise still name the previous pairing's digest and swallow
+ *     the write that persists the new one, leaving the record's column stale for the next cold start;
+ *   - the relay-row WATERMARK claims the desktop already holds our pooled contributions, which a
+ *     newly-paired Mac certainly does not;
+ *   - the unreachable BACKOFF suppresses probes for two minutes on the strength of a different Mac
+ *     being asleep.
+ * All three re-earn themselves within a pass or two, so forgetting them is cheap and one-directional.
+ */
+function discardMemoOutsideScope(scope: string, storedDigest: string | null): void {
+  if (lastMergedScope === null || lastMergedScope === scope) return;
+  invalidateUnchangedMemo();
+  persistedDigest = storedDigest;
+  lastPushedRelayFingerprint = null;
+  lastUnreachableAt = 0;
 }
 
 /**
@@ -190,14 +257,18 @@ function invalidateUnchangedMemo(): void {
  * (on the non-synced paired-desktop record), paired with the launch baseline. Idempotent per session.
  * Only seeds when the in-memory memo is genuinely cold, so it never clobbers a memo an earlier pass
  * already established.
+ *
+ * Scoped to the pairing the digest was READ FROM, so the re-hydrated claim carries the same binding a
+ * freshly-merged one would and a later re-pair invalidates it identically.
  */
-function hydratePersistedDigest(storedDigest: string | null): void {
+function hydratePersistedDigest(storedDigest: string | null, scope: string): void {
   if (hydratedFromStore) return;
   hydratedFromStore = true;
   persistedDigest = storedDigest;
   if (lastMergedDigest === null && storedDigest !== null) {
     lastMergedDigest = storedDigest;
     lastMergedVersion = LAUNCH_USER_DATA_VERSION;
+    lastMergedScope = scope;
   }
 }
 
@@ -208,14 +279,20 @@ function hydratePersistedDigest(storedDigest: string | null): void {
  * A pull that reports no digest (an injected/legacy `computeSync`) simply CLEARS the memo rather than
  * recording an unusable one — the short-circuit is an optimisation, so "don't know" must degrade to
  * "do the full pass", never to a false match.
+ *
+ * `scope` binds the claim to the database + pairing it was established under (see
+ * {@link lastMergedScope}). It is a parameter rather than something this function derives so the memo
+ * can only ever be stamped with the scope the CALLER actually observed — a pass stamps the record it
+ * read at the top, not one that may have been replaced underneath it while the pull was in flight.
  */
-function rememberMergedPayload(digest: string | undefined, version: number): void {
+function rememberMergedPayload(digest: string | undefined, version: number, scope: string): void {
   if (!digest) {
     invalidateUnchangedMemo();
     return;
   }
   lastMergedDigest = digest;
   lastMergedVersion = version;
+  lastMergedScope = scope;
   // Persist so a cold start can offer this digest to the probe. Only write when it actually changed —
   // an idle Mac re-records the SAME digest every pass, and re-writing it each time would be a wasted
   // SQLite write + change-listener churn. A bookkeeping write, so it never dirties the user-data signal.
@@ -267,13 +344,15 @@ function rememberMergedPayload(digest: string | undefined, version: number): voi
  */
 async function reseatMergedWatermark(
   digest: string,
+  scope: string,
   versionBefore: number,
   suppressedRowsBefore: number,
   carriedVersion: number | null,
 ): Promise<void> {
   await whenChangeEventsSettle();
-  // The memo moved on (a later pass, or an unreachable blip) — that pass owns the watermark now.
-  if (lastMergedDigest !== digest || lastMergedVersion === null) return;
+  // The memo moved on (a later pass, an unreachable blip, or a wipe/re-pair that changed the scope out
+  // from under this pass) — whoever owns the memo now owns its watermark too.
+  if (lastMergedDigest !== digest || lastMergedScope !== scope || lastMergedVersion === null) return;
   const settled = getUserDataVersion();
   // Nothing leaked: suppression held and the watermark this pass recorded is already the settled one.
   if (settled <= lastMergedVersion) return;
@@ -306,9 +385,19 @@ async function reseatMergedWatermark(
  * pass with no user edit find `lastMergedVersion === versionBefore` and probe. Persistence relies on
  * `writePairedDesktopMergedDigest`'s `isPaired()` guard (the caller writes the pairing first), so it's a
  * no-op when unpaired.
+ *
+ * The same `isPaired()` ordering is what lets the seeded memo be SCOPED (see {@link lastMergedScope}):
+ * the pairing this claim is about is the one on disk right now. Called with no pairing at all, there is
+ * nothing to bind the claim to — so rather than leave an unscoped memo (exactly the hazard the scope
+ * exists to close), it clears the memo and lets the next pass do a full pull.
  */
 export function seedMergedDigestForFreshPair(digest: string): void {
-  rememberMergedPayload(digest, getUserDataVersion());
+  const paired = readPairedDesktop();
+  if (!paired) {
+    invalidateUnchangedMemo();
+    return;
+  }
+  rememberMergedPayload(digest, getUserDataVersion(), memoScope(paired));
 }
 
 /**
@@ -689,11 +778,19 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
   };
 
   try {
+    // WHOSE DATABASE, WHICH PAIRING? Everything below is a claim about the pair of them, so establish
+    // the scope FIRST and throw away anything learned under a different one — a wipe, an unpair, or a
+    // re-pair. This is the guard that stops a memo from outliving the database it describes; without it
+    // the window between a re-pair and `seedMergedDigestForFreshPair` can push a wiped database to the
+    // Mac. See {@link lastMergedScope}.
+    const scope = memoScope(paired);
+    discardMemoOutsideScope(scope, paired.lastMergedDigest);
+
     // On the first pass of a session, re-hydrate the digest persisted last session so a COLD start can
     // still offer it to the probe (the in-memory memo died on relaunch). Seeded against the launch
     // baseline, so a local write since launch withholds it below. Cheap + chip-free — done before the
     // reachability gate so the backoff can consult the same pending-edits signal.
-    hydratePersistedDigest(paired.lastMergedDigest);
+    hydratePersistedDigest(paired.lastMergedDigest, scope);
 
     // Offer the digest of the payload we last merged WHENEVER we have one. It answers a question purely
     // about the REMOTE — "would the Mac serve a body we've already merged?" — so a local edit is no reason
@@ -825,7 +922,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
         // next idle pass short-circuit again (and re-persists it for the next cold start). Recording a
         // post-bookkeeping `readVersion()` here would be identical now that bookkeeping no longer moves
         // the counter, but `versionBefore` states the intent directly.
-        rememberMergedPayload(synced.digest, versionBefore);
+        rememberMergedPayload(synced.digest, versionBefore, scope);
         return { status: 'unchanged' };
       }
 
@@ -874,7 +971,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       // by a pass's own apply, and this pass applied nothing — so there is no leak to attribute, and it
       // could only move the watermark somewhere less provable than the value the push just established.
       if (closed.pushed && closed.carriedVersion !== null) {
-        rememberMergedPayload(synced.digest, closed.carriedVersion);
+        rememberMergedPayload(synced.digest, closed.carriedVersion, scope);
       }
       return { status: 'pushed-only' };
     }
@@ -910,7 +1007,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       // late events spend the credit rather than advancing the counter past this value. If any of that
       // still leaks, `reseatMergedWatermark` below closes the gap once the events settle rather than
       // leaving the watermark permanently one apply behind.
-      rememberMergedPayload(synced.digest, versionBefore);
+      rememberMergedPayload(synced.digest, versionBefore, scope);
 
       // Release the thread again before the return leg. Without this the apply above and the push's
       // VACUUM + ~20MB read run back-to-back as one block, which is what a foreground return felt like.
@@ -968,7 +1065,13 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
       // and blocking the pass on that would hold the "Syncing…" chip and the wake lock open for seconds
       // after the work is done. It only ever moves an in-memory watermark, and re-checks that the memo
       // is still the one it started with, so it is safe to finish after the pass returns.
-      void reseatMergedWatermark(synced.digest, versionBefore, suppressedRowsBefore, carriedVersion);
+      void reseatMergedWatermark(
+        synced.digest,
+        scope,
+        versionBefore,
+        suppressedRowsBefore,
+        carriedVersion,
+      );
     } else if (decision === 'prompt-conflicts' || decision === 'prompt-enrichment') {
       // Hand the human-decision cases to the EXISTING review surface (import.tsx re-pulls + shows the
       // CircleConflictResolver / summary, then applies + converges on confirm).
@@ -978,7 +1081,7 @@ export async function runPairedCallHome(deps: CallHomeDeps): Promise<CallHomeOut
     } else if (decision === 'noop') {
       // Already identical — the merge changed nothing (no local write this pass), so pair the digest
       // with the pre-bookkeeping `versionBefore` and a repeat of it can be short-circuited.
-      rememberMergedPayload(synced.digest, versionBefore);
+      rememberMergedPayload(synced.digest, versionBefore, scope);
     } else {
       // 'full-preview' can't occur here (paired === true), but never leave a stale memo behind.
       invalidateUnchangedMemo();

@@ -15,8 +15,14 @@ import { DDL } from '@/data/ddl';
 import * as schema from '@/data/schema';
 import { createSqlJsClient, type SqlJsClient } from '@/data/sqljs-driver';
 import type { DbSnapshot, MergeResult } from './db-merge';
-import { readPairedDesktop, writePairedDesktop } from './paired-desktop';
-import { readUnchangedMemoForTests, resetUnchangedMemoForTests, runPairedCallHome } from './paired-callhome';
+import { clearPairedDesktop, readPairedDesktop, writePairedDesktop } from './paired-desktop';
+import { noteLocalDatabaseReplaced, resetLocalDbGenerationForTests } from './local-db-generation';
+import {
+  readUnchangedMemoForTests,
+  resetUnchangedMemoForTests,
+  runPairedCallHome,
+  seedMergedDigestForFreshPair,
+} from './paired-callhome';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const initSqlJs = require('sql.js/dist/sql-asm.js') as (config?: unknown) => Promise<SqlJsStatic>;
@@ -1817,5 +1823,187 @@ describe('runPairedCallHome — skip the DOWNLOAD, never the UPLOAD (pull short-
     await runPairedCallHome(desktopOnlyPass);
 
     expect(desktopOnlyPass.pushDb).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * THE MEMO IS SCOPED TO THE DATABASE AND PAIRING IT DESCRIBES — the data-loss regression.
+ *
+ * The unchanged-payload memo does not say "digest D exists". It says THIS DATABASE is the merge of the
+ * body that digests to D, as agreed with THIS MAC. It is module-scoped, so it survives anything short of
+ * a JS reload — and two routine user actions falsify it without one:
+ *
+ *   - Settings ▸ Reset app (`resetDatabaseSync`) wipes every table, the pairing record included;
+ *   - Settings ▸ Unpair (`clearPairedDesktop`) deletes the pairing record.
+ *
+ * Neither can reach module state and neither reloads the bundle. So the user erases their data (or
+ * unpairs), pairs to the same Mac again, and a foreground call-home fires in the window BEFORE
+ * `import.tsx` reaches `seedMergedDigestForFreshPair`. The stale memo matches the Mac's unchanged
+ * digest, the pull is skipped on the strength of a merge that no longer exists, the re-seed's writes
+ * have moved the local counter — and the pass takes the `pushed-only` branch, handing the Mac the
+ * WIPED database, which `hydrateFromBytes` applies wholesale. The Mac's data is gone.
+ *
+ * The pull short-circuit that reaches this branch is correct and worth keeping: a matching digest really
+ * does prove the Mac holds nothing we have not merged. What was missing is that the proof is only about
+ * the database that did the merging. Binding the memo to the (local database × pairing) it was
+ * established under is self-enforcing — erase, unpair, re-pair and pair-to-a-different-Mac each move the
+ * scope on their own — where clearing the memo from each call site would have to be remembered by every
+ * future one.
+ *
+ * The last case below is the load-bearing control: the optimisation must survive the fix.
+ */
+describe('runPairedCallHome — the memo is scoped to the database and pairing it describes', () => {
+  beforeEach(() => {
+    resetUnchangedMemoForTests();
+    resetLocalDbGenerationForTests();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 1 });
+  });
+
+  /** A converged first pass: pulls the body once and leaves the memo naming digest `D`. */
+  async function establishMemo(computeSync: jest.Mock): Promise<void> {
+    await runPairedCallHome(makeDeps({ computeSync }));
+    expect(readUnchangedMemoForTests().digest).toBe('D');
+  }
+
+  it('does NOT skip the pull after an ERASE and re-pair in the same JS session', async () => {
+    // The data-loss case. Before the fix this pass returned `pushed-only` and uploaded the wiped
+    // database to a Mac that had not changed at all.
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+    await establishMemo(computeSync);
+
+    // Settings ▸ Reset app, as this module can observe it: the database is replaced (`resetDatabaseSync`
+    // announces that through `noteLocalDatabaseReplaced`), the pairing record goes with every other table,
+    // and re-seeding first-launch sample data moves the user-data counter. No JS reload anywhere.
+    noteLocalDatabaseReplaced();
+    clearPairedDesktop();
+    mockStore.userDataVersion = 42;
+    // …and the user pairs to the SAME Mac again. The LAN token belongs to the desktop, so it is
+    // unchanged — only the pairing timestamp distinguishes this from the pairing that did the merging.
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 2 });
+
+    const deps = makeDeps({ computeSync });
+    const outcome = await runPairedCallHome(deps);
+
+    // The harm first: the wiped database must never be handed to the Mac.
+    expect(outcome).not.toEqual({ status: 'pushed-only' });
+    expect(deps.pushDb).not.toHaveBeenCalled();
+    // And the Mac's body came DOWN instead, so the phone re-learns what it just erased.
+    expect(transfers.count).toBe(2);
+  });
+
+  it('does NOT skip the pull after an UNPAIR and re-pair to the same Mac', async () => {
+    // Same hole, reached without destroying anything: unpairing deletes the record, so the pairing that
+    // vouched for the memo is gone even though the digest on the wire is unchanged. Driven through the
+    // REAL `clearPairedDesktop` / `writePairedDesktop` rather than a stand-in.
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+    await establishMemo(computeSync);
+
+    clearPairedDesktop();
+    mockStore.userDataVersion = 7;
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 2 });
+
+    const deps = makeDeps({ computeSync });
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).not.toEqual({ status: 'pushed-only' });
+    expect(transfers.count).toBe(2);
+  });
+
+  it('does NOT skip the pull when the phone pairs to a DIFFERENT Mac', async () => {
+    // No unpair at all — scanning another Mac's QR upserts straight over the record. Nothing the phone
+    // merged from the first Mac says anything about what the second one holds, so the memo cannot gate
+    // this pass.
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+    await establishMemo(computeSync);
+
+    mockStore.userDataVersion = 3;
+    writePairedDesktop({ host: 'other-mac', port: 2, token: 'other-token', pairedAt: 2 });
+
+    const deps = makeDeps({ computeSync });
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).not.toEqual({ status: 'pushed-only' });
+    expect(transfers.count).toBe(2);
+  });
+
+  it('does NOT skip the pull when the DATABASE is replaced under an unchanged pairing', async () => {
+    // The `mode=fulldb` shape (`installDatabaseBytes`), and the reason the database generation is a
+    // separate component of the scope. That path swaps the whole file — the peer's `paired_desktop` row
+    // included — and only its CALLER (`ingestFullDbFromLan`) reloads the bundle afterwards. A reload that
+    // fails, or an injected one, leaves this process holding a swapped database and a live memo about the
+    // previous one, with nothing in the pairing record necessarily different.
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+    await establishMemo(computeSync);
+
+    noteLocalDatabaseReplaced();
+    mockStore.userDataVersion = 11;
+
+    const deps = makeDeps({ computeSync });
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).not.toEqual({ status: 'pushed-only' });
+    expect(transfers.count).toBe(2);
+  });
+
+  it('re-arms as soon as the fresh pairing seeds its own digest, so a re-pair costs ONE pull', async () => {
+    // The fix must not degrade into "a re-pair permanently disables the fast path". `import.tsx` seeds
+    // the digest it just merged right after writing the pairing, and that seed is scoped to the NEW
+    // pairing — so the pass that follows probes and skips exactly as it did before the re-pair.
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+    await establishMemo(computeSync);
+
+    clearPairedDesktop();
+    writePairedDesktop({ host: 'h', port: 1, token: 'tok', pairedAt: 2 });
+    seedMergedDigestForFreshPair('D');
+
+    const outcome = await runPairedCallHome(makeDeps({ computeSync }));
+
+    expect(outcome).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(1); // no second body ever crossed the wire
+  });
+
+  it('refuses to arm a memo it cannot scope — a seed with no pairing on disk', async () => {
+    // `seedMergedDigestForFreshPair` is documented to run AFTER the pairing is written. Called the other
+    // way round there is nothing to bind the claim to, and an unscoped memo is the exact hazard here — so
+    // it clears the memo instead of recording one the next pass would trust.
+    const { computeSync } = servingDigestWithProbe('D');
+    await establishMemo(computeSync);
+
+    clearPairedDesktop();
+    seedMergedDigestForFreshPair('D');
+
+    expect(readUnchangedMemoForTests()).toEqual({ digest: null, version: null });
+  });
+
+  it('STILL skips the pull and still pushes for an ordinary local edit against the same Mac', async () => {
+    // THE CONTROL, and the reason this fix is a scope check rather than a retreat to "re-pull whenever
+    // the counter moved". The 1.4.24 optimisation is exactly this case — same database, same pairing, a
+    // real local edit, a Mac that has not moved — and it must keep skipping the ~23.9MB download while
+    // still carrying the edit up.
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+    await establishMemo(computeSync);
+
+    mockStore.userDataVersion = 5; // a genuine local edit, nothing else changed
+
+    const deps = makeDeps({ computeSync, pushDb: jest.fn().mockResolvedValue(true) });
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'pushed-only' });
+    expect(transfers.count).toBe(1); // the body was NOT re-downloaded
+    expect(deps.pushDb).toHaveBeenCalled(); // and the edit still went up
+  });
+
+  it('STILL skips the whole pass for an idle foreground against the same Mac', async () => {
+    // The other half of the optimisation: nothing local moved either, so the pass does no work at all.
+    // A scope check that fired spuriously would show up here first.
+    const { computeSync, transfers } = servingDigestWithProbe('D');
+    await establishMemo(computeSync);
+
+    const deps = makeDeps({ computeSync });
+    const outcome = await runPairedCallHome(deps);
+
+    expect(outcome).toEqual({ status: 'unchanged' });
+    expect(transfers.count).toBe(1);
+    expect(deps.pushDb).not.toHaveBeenCalled();
   });
 });
