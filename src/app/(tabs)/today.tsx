@@ -40,7 +40,7 @@ import {
 import { desktopRailInset } from '@/lib/desktop-shell';
 import { isReachedOutToday } from '@/lib/format';
 import { rhythmIntervalDays, selectFeedEligibleIds, selectReconnectFeed } from '@/lib/rhythm';
-import { RHYTHM_NUDGE_LABEL } from '@/lib/rhythm-nudge';
+import { MODIFY_REMINDERS_ROW_LABEL } from '@/lib/reach-out-rhythm';
 // TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
 // the span since the last tab press. No-op when `UNDO_DEBUG` is off.
 import { noteScreenMount } from '@/lib/undo-debug';
@@ -245,10 +245,10 @@ export default function Today() {
   // (it still records the intro as seen for the other surfaces).
   const { startAssistant, dialog: assistantDialog } = useAssistant();
 
-  // The caught-up card's Rhythm Nudge row opens this dialog. It lives at the
-  // screen root (like `assistantDialog`) rather than inside the card so it
-  // survives the deck's virtualization while it's open.
-  const [nudgeDialogOpen, setNudgeDialogOpen] = useState(false);
+  // The caught-up card's "Modify reminders by circle" row opens this dialog. It
+  // lives at the screen root (like `assistantDialog`) rather than inside the card
+  // so it survives the deck's virtualization while it's open.
+  const [remindersDialogOpen, setRemindersDialogOpen] = useState(false);
 
   // First-commit stamp for the tab-press → screen-mount span (diagnostic only).
   useEffect(() => {
@@ -966,17 +966,17 @@ export default function Today() {
             style={styles.mergedPrimaryBtn}
           />
           <Button
-            // A SECOND entry point to the Rhythm Nudge switch that lives in
-            // Settings ▸ Reach-out rhythm (same stored flag, same copy) — put
-            // here because a caught-up day is exactly when someone wonders how
-            // the daily nudge is set. Ghost so it reads as a quiet row under the
-            // primary CTA instead of competing with it, but keeps the same
-            // trailing → affordance.
-            label={RHYTHM_NUDGE_LABEL}
+            // A SECOND entry point to the Reach-out rhythm editor that lives in
+            // Settings ▸ Notifications (same stored flag, same circle registry,
+            // same rows) — put here because a caught-up day is exactly when
+            // someone wonders how their reminders are set. Ghost so it reads as a
+            // quiet row under the primary CTA instead of competing with it, but
+            // keeps the same trailing → affordance.
+            label={MODIFY_REMINDERS_ROW_LABEL}
             variant="ghost"
             trailingArrow
-            onPress={() => setNudgeDialogOpen(true)}
-            style={styles.mergedNudgeBtn}
+            onPress={() => setRemindersDialogOpen(true)}
+            style={styles.mergedRemindersBtn}
           />
           <Muted
             style={styles.mergedBirthdayHint}
@@ -1078,8 +1078,8 @@ export default function Today() {
 
         {assistantDialog}
         <RhythmNudgeDialog
-          visible={nudgeDialogOpen}
-          onClose={() => setNudgeDialogOpen(false)}
+          visible={remindersDialogOpen}
+          onClose={() => setRemindersDialogOpen(false)}
         />
       </View>
     );
@@ -1145,7 +1145,10 @@ export default function Today() {
       </View>
 
       {assistantDialog}
-      <RhythmNudgeDialog visible={nudgeDialogOpen} onClose={() => setNudgeDialogOpen(false)} />
+      <RhythmNudgeDialog
+        visible={remindersDialogOpen}
+        onClose={() => setRemindersDialogOpen(false)}
+      />
     </View>
   );
 }
@@ -1210,7 +1213,7 @@ const makeStyles = (c: Palette) =>
       gap: 12,
       // Content is vertically CENTERED inside a fixed height, so this padding
       // only ever caps how much can fit — it isn't visible spacing. Kept modest
-      // so the caught-up card's stack (title + CTA + Rhythm Nudge row + the
+      // so the caught-up card's stack (title + CTA + the reminders row + the
       // assistant block) still fits on a small phone / at larger text sizes.
       paddingVertical: Spacing.xl,
       paddingHorizontal: Spacing.xl,
@@ -1247,7 +1250,7 @@ const makeStyles = (c: Palette) =>
       fontSize: 13,
       lineHeight: 20,
     },
-    mergedNudgeBtn: {
+    mergedRemindersBtn: {
       // Match the CTAs around it: content-width and centered on both platforms.
       // Tighter vertical padding than a standard Button so the extra row fits
       // the fixed-height card alongside the primary CTA and the assistant block.

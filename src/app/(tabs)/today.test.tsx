@@ -9,7 +9,11 @@ import { TODAY_CARD_HEIGHT } from '@/components/TodayConnectCard';
 import { Spacing } from '@/constants/theme';
 import { ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { BIRTHDAY_ENABLED_SETTING, BIRTHDAY_SCOPE_SETTING } from '@/lib/birthdays';
-import { RHYTHM_NUDGE_DESCRIPTION, RHYTHM_NUDGE_LABEL } from '@/lib/rhythm-nudge';
+import {
+  MODIFY_REMINDERS_ROW_LABEL,
+  REACH_OUT_RHYTHM_DESCRIPTION,
+} from '@/lib/reach-out-rhythm';
+import { RHYTHM_NUDGE_LABEL } from '@/lib/rhythm-nudge';
 import type { Person } from '@/data/types';
 import { setThemePref } from '@/hooks/use-theme';
 
@@ -70,14 +74,17 @@ jest.mock('@/hooks/use-assistant', () => ({
   useAssistant: () => ({ startAssistant: mockStartAssistant, dialog: null }),
 }));
 
-// Persisting settings is I/O; capture the writes so the caught-up card's Rhythm
-// Nudge dialog can be shown to write the SAME stored `paused` flag Settings does.
+// Persisting settings / cadence is I/O; capture the writes so the caught-up
+// card's reminders dialog can be shown to write the SAME stored `paused` flag and
+// the SAME circle registry Settings does.
 const mockSetSetting = jest.fn();
+const mockSetCadenceDaysForCircle = jest.fn();
 jest.mock('@/data/repository', () => ({
   recordSkip: jest.fn(),
   // Consumed by use-theme when it resolves the active palette.
   getSettingSync: () => undefined,
   setSetting: (...args: unknown[]) => mockSetSetting(...args),
+  setCadenceDaysForCircle: (...args: unknown[]) => mockSetCadenceDaysForCircle(...args),
 }));
 
 // Rescheduling the daily nudge after a mute is native I/O; keep it a no-op so
@@ -90,10 +97,14 @@ let mockPeople: Person[] = [];
 // gate: enable flag + per-circle scope). Absent keys resolve to their defaults
 // (birthday reminders default ON), matching the real settings behaviour.
 let mockSettings: Record<string, string | undefined> = {};
+// Per-circle cadence for the reminders dialog's circle rows (the circle registry,
+// not the settings table).
+let mockCadenceDays: Record<string, number> = {};
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useTodayData: () => ({ nudges: mockNudges }),
   usePeople: () => mockPeople,
   useSetting: (key: string) => mockSettings[key],
+  useCadenceDays: () => mockCadenceDays,
 }));
 
 // Drive the deep-link focus param (`/(tabs)/today?focusPerson=<id>`) from tests.
@@ -195,7 +206,11 @@ function findButtonByLabel(
   return buttons.find(containsLabel);
 }
 
-/** The button whose accessible NAME is exactly `label` (an unambiguous match). */
+/**
+ * The button whose accessible NAME is exactly `label` (an unambiguous match).
+ * `deep: false` stops at the outermost match, so a Pressable and the host View it
+ * renders (which inherits the same accessibility props) count once, not twice.
+ */
 function buttonNamed(
   tree: TestRenderer.ReactTestRenderer,
   label: string,
@@ -203,6 +218,7 @@ function buttonNamed(
   return tree.root.findAll(
     (node) =>
       node.props.accessibilityRole === 'button' && node.props.accessibilityLabel === label,
+    { deep: false },
   )[0];
 }
 
@@ -214,6 +230,7 @@ function switchNamed(
   return tree.root.findAll(
     (node) =>
       node.props.accessibilityRole === 'switch' && node.props.accessibilityLabel === label,
+    { deep: false },
   )[0];
 }
 
@@ -489,24 +506,27 @@ describe('Today ▸ deck assembly', () => {
       expect(activeIndex).toBeGreaterThan(0);
     });
 
-    // The caught-up card's Rhythm Nudge row is a SECOND entry point to the
-    // switch in Settings ▸ Reach-out rhythm, not a second setting: it renders
-    // the shared copy constants and writes the shared stored `paused` flag.
-    describe('Rhythm Nudge row', () => {
+    // The caught-up card's "Modify reminders by circle" row is a SECOND entry
+    // point to the Reach-out rhythm editor in Settings, not a second set of
+    // settings: it opens the same master toggle (the stored `paused` flag) and
+    // the same per-circle cadence rows (the circle registry).
+    describe('Modify reminders by circle row', () => {
       beforeEach(() => {
         mockSetSetting.mockClear();
+        mockSetCadenceDaysForCircle.mockClear();
+        mockCadenceDays = {};
       });
 
       const openDialog = (tree: TestRenderer.ReactTestRenderer): void => {
         act(() => {
-          buttonNamed(tree, RHYTHM_NUDGE_LABEL)?.props.onPress();
+          buttonNamed(tree, MODIFY_REMINDERS_ROW_LABEL)?.props.onPress();
         });
       };
 
-      it('should offer the Rhythm Nudge row on the up-to-date card', () => {
+      it('should offer the reminders row on the up-to-date card', () => {
         const tree = render();
 
-        const row = buttonNamed(tree, RHYTHM_NUDGE_LABEL);
+        const row = buttonNamed(tree, MODIFY_REMINDERS_ROW_LABEL);
 
         expect(row).toBeDefined();
       });
@@ -519,13 +539,13 @@ describe('Today ▸ deck assembly', () => {
         expect(nudge).toBeUndefined();
       });
 
-      it('should open a dialog showing the same description Settings shows', () => {
+      it('should open the editor with the master toggle and the same description Settings shows', () => {
         const tree = render();
 
         openDialog(tree);
 
         expect(switchNamed(tree, RHYTHM_NUDGE_LABEL)).toBeDefined();
-        expect(hasText(tree, RHYTHM_NUDGE_DESCRIPTION)).toBe(true);
+        expect(hasText(tree, REACH_OUT_RHYTHM_DESCRIPTION)).toBe(true);
       });
 
       it('should mute by writing the same stored paused flag Settings writes', async () => {
@@ -550,6 +570,28 @@ describe('Today ▸ deck assembly', () => {
         );
       });
 
+      it('should carry the per-circle cadence rows, writing to the shared registry', () => {
+        const tree = render();
+        openDialog(tree);
+
+        act(() => {
+          buttonNamed(tree, 'Inner: every 14 days')?.props.onPress();
+        });
+
+        expect(mockSetCadenceDaysForCircle).toHaveBeenCalledWith('inner', 14);
+      });
+
+      it('should open showing the cadence a circle already has in Settings', () => {
+        mockCadenceDays = { inner: 90 };
+        const tree = render();
+
+        openDialog(tree);
+
+        expect(
+          buttonNamed(tree, 'Inner: every 90 days')?.props.accessibilityState.selected,
+        ).toBe(true);
+      });
+
       it('should dismiss the dialog when Done is pressed', () => {
         const tree = render();
         openDialog(tree);
@@ -563,20 +605,22 @@ describe('Today ▸ deck assembly', () => {
 
       // A11y: this repo has no jest-axe (react-test-renderer produces no DOM),
       // so the accessibility contract is asserted structurally — the row is a
-      // button whose accessible name is the setting (the decorative → glyph is
-      // not spoken), and the dialog it opens exposes a named switch reporting
-      // its own state.
-      it('should expose the row and the dialog control with accessible roles + labels', () => {
+      // button whose accessible name is the action it performs (the decorative →
+      // glyph is not spoken), and the editor it opens exposes a named switch and
+      // named cadence chips that report their own state.
+      it('should expose the row and the editor controls with accessible roles + labels', () => {
         const tree = render();
 
-        const row = buttonNamed(tree, RHYTHM_NUDGE_LABEL);
+        const row = buttonNamed(tree, MODIFY_REMINDERS_ROW_LABEL);
         openDialog(tree);
         const nudge = switchNamed(tree, RHYTHM_NUDGE_LABEL);
+        const chip = buttonNamed(tree, 'Inner: never');
 
         expect(row?.props.accessibilityRole).toBe('button');
-        expect(row?.props.accessibilityLabel).toBe(RHYTHM_NUDGE_LABEL);
+        expect(row?.props.accessibilityLabel).toBe(MODIFY_REMINDERS_ROW_LABEL);
         expect(nudge?.props.accessibilityRole).toBe('switch');
         expect(nudge?.props.accessibilityState).toEqual({ checked: true, disabled: false });
+        expect(chip?.props.accessibilityRole).toBe('button');
       });
     });
   });
@@ -1215,14 +1259,14 @@ describe('Today ▸ desktop web (rail carousel)', () => {
   });
 
   // The same source ships as the desktop app's Expo Web export, so the row has
-  // to survive the carousel branch too (the dialog it opens swaps the native
+  // to survive the carousel branch too (the editor it opens swaps the native
   // Modal for the web `Dialog` primitive there).
-  it('should carry the Rhythm Nudge row on the caught-up card in the carousel', () => {
+  it('should carry the reminders row on the caught-up card in the carousel', () => {
     seedFeed();
 
     const tree = render();
 
-    const row = buttonNamed(tree, RHYTHM_NUDGE_LABEL);
+    const row = buttonNamed(tree, MODIFY_REMINDERS_ROW_LABEL);
 
     expect(row?.props.accessibilityRole).toBe('button');
   });

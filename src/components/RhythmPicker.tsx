@@ -8,9 +8,12 @@ import { Body, Muted, Title } from '@/components/Text';
 import { type CircleKey, type Palette, Radius, Spacing } from '@/constants/theme';
 import { setCadenceDaysForCircle } from '@/data/repository';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
-
-/** Day presets offered in the picker (mirrors the Settings rhythm editor). */
-const RHYTHM_PRESETS = [3, 7, 14, 30, 60, 90, 180, 365] as const;
+import {
+  customRhythmPrompt,
+  parseCustomRhythmDays,
+  RHYTHM_PRESETS,
+  rhythmChipState,
+} from '@/lib/reach-out-rhythm';
 
 type Props = {
   visible: boolean;
@@ -48,16 +51,14 @@ export function RhythmPicker({ visible, circleKey, label, color, currentDays, on
 
   const submitCustom = (value: string) => {
     setCustomOpen(false);
-    const days = Math.round(Number(value));
-    if (circleKey && Number.isFinite(days) && days > 0) {
+    const days = parseCustomRhythmDays(value);
+    if (circleKey && days !== null) {
       void setCadenceDaysForCircle(circleKey, days);
     }
     onClose();
   };
 
-  const isNever = currentDays === 0;
-  const isPreset = (RHYTHM_PRESETS as readonly number[]).includes(currentDays);
-  const isCustom = !isNever && !isPreset;
+  const { isNever, isCustom } = rhythmChipState(currentDays);
 
   // Shared inner content — identical on native and web. Native wraps it in the
   // bottom-sheet chrome; web (desktop) renders it in a Popover near the trigger.
@@ -141,7 +142,7 @@ export function RhythmPicker({ visible, circleKey, label, color, currentDays, on
       <InputDialog
         visible={customOpen}
         title="Custom rhythm"
-        message={label ? `Days between reach-outs for ${label}.` : undefined}
+        message={label ? customRhythmPrompt(label) : undefined}
         placeholder="Days, e.g. 21"
         initialValue={currentDays > 0 ? String(currentDays) : ''}
         submitLabel="Save"
