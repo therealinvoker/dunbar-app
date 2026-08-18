@@ -10,7 +10,7 @@ import { Spacing } from '@/constants/theme';
 import { ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { BIRTHDAY_ENABLED_SETTING, BIRTHDAY_SCOPE_SETTING } from '@/lib/birthdays';
 import {
-  MODIFY_REMINDERS_ROW_LABEL,
+  CHANGE_NOTIFICATIONS_LABEL,
   REACH_OUT_RHYTHM_DESCRIPTION,
 } from '@/lib/reach-out-rhythm';
 import { RHYTHM_NUDGE_LABEL } from '@/lib/rhythm-nudge';
@@ -220,6 +220,30 @@ function buttonNamed(
       node.props.accessibilityRole === 'button' && node.props.accessibilityLabel === label,
     { deep: false },
   )[0];
+}
+
+/**
+ * Every button's name in render order — its accessible name when it has one, else
+ * its visible label. Lets a test assert where a button sits in the card's stack.
+ */
+function buttonNames(tree: TestRenderer.ReactTestRenderer): (string | undefined)[] {
+  return tree.root
+    .findAll((node) => node.props.accessibilityRole === 'button', { deep: false })
+    .map(
+      (node) =>
+        node.props.accessibilityLabel ??
+        node.findAll((child) => typeof child.props.children === 'string')[0]?.props.children,
+    );
+}
+
+/**
+ * A button's resolved style as one flat object. `Pressable` takes its style as a
+ * function of press state, so it has to be called before the array can be merged.
+ */
+function flatStyle(button: TestRenderer.ReactTestInstance | undefined): Record<string, unknown> {
+  const style = button?.props.style;
+  const resolved = typeof style === 'function' ? style({ pressed: false }) : style;
+  return Object.assign({}, ...[resolved].flat(Infinity).filter(Boolean)) as Record<string, unknown>;
 }
 
 /** The switch whose accessible NAME is exactly `label`. */
@@ -506,11 +530,11 @@ describe('Today ▸ deck assembly', () => {
       expect(activeIndex).toBeGreaterThan(0);
     });
 
-    // The caught-up card's "Modify reminders by circle" row is a SECOND entry
+    // The caught-up card's "Change notifications" footer button is a SECOND entry
     // point to the Reach-out rhythm editor in Settings, not a second set of
     // settings: it opens the same master toggle (the stored `paused` flag) and
     // the same per-circle cadence rows (the circle registry).
-    describe('Modify reminders by circle row', () => {
+    describe('Change notifications button', () => {
       beforeEach(() => {
         mockSetSetting.mockClear();
         mockSetCadenceDaysForCircle.mockClear();
@@ -519,19 +543,54 @@ describe('Today ▸ deck assembly', () => {
 
       const openDialog = (tree: TestRenderer.ReactTestRenderer): void => {
         act(() => {
-          buttonNamed(tree, MODIFY_REMINDERS_ROW_LABEL)?.props.onPress();
+          buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL)?.props.onPress();
         });
       };
 
-      it('should offer the reminders row on the up-to-date card', () => {
+      it('should offer the notifications button on the up-to-date card', () => {
         const tree = render();
 
-        const row = buttonNamed(tree, MODIFY_REMINDERS_ROW_LABEL);
+        const button = buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL);
 
-        expect(row).toBeDefined();
+        expect(button).toBeDefined();
       });
 
-      it('should keep the dialog closed until the row is tapped', () => {
+      it('should sit at the bottom of the card, below the Assistant CTA', () => {
+        const tree = render();
+
+        const names = buttonNames(tree);
+
+        expect(names).toContain('✦ Use Dunbar Assistant');
+        expect(names.indexOf(CHANGE_NOTIFICATIONS_LABEL)).toBeGreaterThan(
+          names.indexOf('✦ Use Dunbar Assistant'),
+        );
+      });
+
+      it('should hug the leading edge rather than centering like the CTAs above it', () => {
+        const tree = render();
+
+        const flat = flatStyle(buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL));
+
+        expect(flat.alignSelf).toBe('flex-start');
+        expect(flat.width).toBe('auto');
+      });
+
+      it('should carry the filled primary treatment, not the ghost one', () => {
+        const tree = render();
+
+        const flat = flatStyle(buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL));
+        const primaryCta = flatStyle(
+          buttonNamed(tree, 'Swipe to find more friends to connect with'),
+        );
+
+        // Same fill as the card's other primary CTA, and not the ghost variant's
+        // transparent one — asserted against a palette token, never a literal.
+        expect(typeof flat.backgroundColor).toBe('string');
+        expect(flat.backgroundColor).toBe(primaryCta.backgroundColor);
+        expect(flat.backgroundColor).not.toBe('transparent');
+      });
+
+      it('should keep the dialog closed until the button is tapped', () => {
         const tree = render();
 
         const nudge = switchNamed(tree, RHYTHM_NUDGE_LABEL);
@@ -604,20 +663,20 @@ describe('Today ▸ deck assembly', () => {
       });
 
       // A11y: this repo has no jest-axe (react-test-renderer produces no DOM),
-      // so the accessibility contract is asserted structurally — the row is a
-      // button whose accessible name is the action it performs (the decorative →
+      // so the accessibility contract is asserted structurally — the footer
+      // button's accessible name is the action it performs (the decorative →
       // glyph is not spoken), and the editor it opens exposes a named switch and
       // named cadence chips that report their own state.
-      it('should expose the row and the editor controls with accessible roles + labels', () => {
+      it('should expose the button and the editor controls with accessible roles + labels', () => {
         const tree = render();
 
-        const row = buttonNamed(tree, MODIFY_REMINDERS_ROW_LABEL);
+        const button = buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL);
         openDialog(tree);
         const nudge = switchNamed(tree, RHYTHM_NUDGE_LABEL);
         const chip = buttonNamed(tree, 'Inner: never');
 
-        expect(row?.props.accessibilityRole).toBe('button');
-        expect(row?.props.accessibilityLabel).toBe(MODIFY_REMINDERS_ROW_LABEL);
+        expect(button?.props.accessibilityRole).toBe('button');
+        expect(button?.props.accessibilityLabel).toBe(CHANGE_NOTIFICATIONS_LABEL);
         expect(nudge?.props.accessibilityRole).toBe('switch');
         expect(nudge?.props.accessibilityState).toEqual({ checked: true, disabled: false });
         expect(chip?.props.accessibilityRole).toBe('button');
@@ -1261,14 +1320,14 @@ describe('Today ▸ desktop web (rail carousel)', () => {
   // The same source ships as the desktop app's Expo Web export, so the row has
   // to survive the carousel branch too (the editor it opens swaps the native
   // Modal for the web `Dialog` primitive there).
-  it('should carry the reminders row on the caught-up card in the carousel', () => {
+  it('should carry the notifications button on the caught-up card in the carousel', () => {
     seedFeed();
 
     const tree = render();
 
-    const row = buttonNamed(tree, MODIFY_REMINDERS_ROW_LABEL);
+    const button = buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL);
 
-    expect(row?.props.accessibilityRole).toBe('button');
+    expect(button?.props.accessibilityRole).toBe('button');
   });
 
   it('should disable Prev on the first item and enable Next', () => {

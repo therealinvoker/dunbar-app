@@ -21,11 +21,12 @@ export const REACH_OUT_RHYTHM_LABEL = 'Reach-out rhythm';
 export const REACH_OUT_RHYTHM_DESCRIPTION = 'Days between reach-outs for each circle';
 
 /**
- * Label for the Today up-to-date card's row that opens the editor. Phrased as
+ * Label for the Today up-to-date card's button that opens the editor. Phrased as
  * the action it performs rather than the section's name, because on that card it
- * sits amongst other action rows ("Find more friends to connect with").
+ * sits amongst other action buttons ("Find more friends to connect with"), and
+ * kept short because it renders as a footer button rather than a full-width row.
  */
-export const MODIFY_REMINDERS_ROW_LABEL = 'Modify reminders by circle';
+export const CHANGE_NOTIFICATIONS_LABEL = 'Change notifications';
 
 /** Day presets offered as chips, in ascending order. */
 export const RHYTHM_PRESETS = [3, 7, 14, 30, 60, 90, 180, 365] as const;

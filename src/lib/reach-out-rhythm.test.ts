@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 import {
+  CHANGE_NOTIFICATIONS_LABEL,
   customRhythmPrompt,
-  MODIFY_REMINDERS_ROW_LABEL,
   parseCustomRhythmDays,
   REACH_OUT_RHYTHM_DESCRIPTION,
   REACH_OUT_RHYTHM_LABEL,
@@ -111,8 +111,8 @@ describe('Reach-out rhythm copy', () => {
     expect(REACH_OUT_RHYTHM_DESCRIPTION).toBe('Days between reach-outs for each circle');
   });
 
-  it('should label the Today card row as the action it performs', () => {
-    expect(MODIFY_REMINDERS_ROW_LABEL).toBe('Modify reminders by circle');
+  it('should label the Today card button as the action it performs', () => {
+    expect(CHANGE_NOTIFICATIONS_LABEL).toBe('Change notifications');
   });
 });
 

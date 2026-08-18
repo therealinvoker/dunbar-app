@@ -40,7 +40,7 @@ import {
 import { desktopRailInset } from '@/lib/desktop-shell';
 import { isReachedOutToday } from '@/lib/format';
 import { rhythmIntervalDays, selectFeedEligibleIds, selectReconnectFeed } from '@/lib/rhythm';
-import { MODIFY_REMINDERS_ROW_LABEL } from '@/lib/reach-out-rhythm';
+import { CHANGE_NOTIFICATIONS_LABEL } from '@/lib/reach-out-rhythm';
 // TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
 // the span since the last tab press. No-op when `UNDO_DEBUG` is off.
 import { noteScreenMount } from '@/lib/undo-debug';
@@ -245,9 +245,9 @@ export default function Today() {
   // (it still records the intro as seen for the other surfaces).
   const { startAssistant, dialog: assistantDialog } = useAssistant();
 
-  // The caught-up card's "Modify reminders by circle" row opens this dialog. It
-  // lives at the screen root (like `assistantDialog`) rather than inside the card
-  // so it survives the deck's virtualization while it's open.
+  // The caught-up card's "Change notifications" footer button opens this dialog.
+  // It lives at the screen root (like `assistantDialog`) rather than inside the
+  // card so it survives the deck's virtualization while it's open.
   const [remindersDialogOpen, setRemindersDialogOpen] = useState(false);
 
   // First-commit stamp for the tab-press → screen-mount span (diagnostic only).
@@ -965,19 +965,6 @@ export default function Today() {
             }}
             style={styles.mergedPrimaryBtn}
           />
-          <Button
-            // A SECOND entry point to the Reach-out rhythm editor that lives in
-            // Settings ▸ Notifications (same stored flag, same circle registry,
-            // same rows) — put here because a caught-up day is exactly when
-            // someone wonders how their reminders are set. Ghost so it reads as a
-            // quiet row under the primary CTA instead of competing with it, but
-            // keeps the same trailing → affordance.
-            label={MODIFY_REMINDERS_ROW_LABEL}
-            variant="ghost"
-            trailingArrow
-            onPress={() => setRemindersDialogOpen(true)}
-            style={styles.mergedRemindersBtn}
-          />
           <Muted
             style={styles.mergedBirthdayHint}
             accessibilityLabel="Missing a birthday, phone number or mailing address? Use Dunbar Assistant to reach out and fill in the blanks. It sends a secure link where they can share the missing details, then updates their contact for you automatically.">
@@ -992,6 +979,18 @@ export default function Today() {
             variant="outline"
             onPress={() => startAssistant({ skipIntro: true })}
             style={styles.mergedSecondaryBtn}
+          />
+          <Button
+            // A SECOND entry point to the Reach-out rhythm editor that lives in
+            // Settings ▸ Notifications (same stored flag, same circle registry,
+            // same rows) — put here because a caught-up day is exactly when
+            // someone wonders how their reminders are set. Sits last and
+            // left-aligned as the card's footer action, so it reads as a way OUT
+            // of the card rather than another thing to do inside it.
+            label={CHANGE_NOTIFICATIONS_LABEL}
+            trailingArrow
+            onPress={() => setRemindersDialogOpen(true)}
+            style={styles.mergedNotificationsBtn}
           />
         </Card>
       );
@@ -1212,10 +1211,12 @@ const makeStyles = (c: Palette) =>
       justifyContent: 'center',
       gap: 12,
       // Content is vertically CENTERED inside a fixed height, so this padding
-      // only ever caps how much can fit — it isn't visible spacing. Kept modest
-      // so the caught-up card's stack (title + CTA + the reminders row + the
-      // assistant block) still fits on a small phone / at larger text sizes.
-      paddingVertical: Spacing.xl,
+      // only ever caps how much can fit — it isn't visible spacing, which is why
+      // it's this small. The caught-up card's stack (2-line title + 2-line CTA +
+      // the 6-line assistant paragraph + two buttons) very nearly fills the fixed
+      // height at 375pt width, so every point of the cap is headroom the stack
+      // needs at larger text sizes.
+      paddingVertical: Spacing.sm,
       paddingHorizontal: Spacing.xl,
     },
     // Light-only lift so the caught-up / all-done card separates from the Today
@@ -1250,14 +1251,13 @@ const makeStyles = (c: Palette) =>
       fontSize: 13,
       lineHeight: 20,
     },
-    mergedRemindersBtn: {
-      // Match the CTAs around it: content-width and centered on both platforms.
-      // Tighter vertical padding than a standard Button so the extra row fits
-      // the fixed-height card alongside the primary CTA and the assistant block.
-      alignSelf: 'center',
+    mergedNotificationsBtn: {
+      // Bottom-LEFT footer action: last child of the card, hugged to the leading
+      // edge instead of centered like everything above it. `width: 'auto'` and the
+      // explicit `alignSelf` both override the Button's web-only full-width +
+      // centered cap, so it hugs its label and stays left on desktop too.
+      alignSelf: 'flex-start',
       width: 'auto',
-      marginTop: Spacing.xs,
-      paddingVertical: 8,
     },
     mergedSecondaryBtn: {
       // Match the primary CTA: content-width and centered on both platforms.
