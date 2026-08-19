@@ -181,12 +181,13 @@ unrelated features while `main` moves is how you end up reconciling a scary dive
 
 ## Release process
 
-**Version source of truth: `app.json` `expo.version`** (currently `1.4.17`). Both mobile and desktop
+**Version source of truth: `app.json` `expo.version`** (currently `1.5.0`). Both mobile and desktop
 ride one unified, monotonic version line — the desktop derives its version from this file. See
 [`docs/architecture.md`](docs/architecture.md) and
 [`../dunbar-desktop/docs/versioning.md`](../dunbar-desktop/docs/versioning.md). `runtimeVersion` is a
-PINNED LITERAL (currently `1.3.1`), deliberately decoupled from `expo.version` — it moves only when a
-native build ships.
+PINNED LITERAL (currently `1.5.0`), deliberately decoupled from `expo.version` — it moves only when a
+native build ships, at which point it is set to match. The 1.5.0 native build is one of those
+moments: it re-aligned the two after a long run at runtime `1.3.1`.
 
 ### Version sync (app ↔ desktop)
 
@@ -203,6 +204,25 @@ native build ships.
 - **Policy:** bump `expo.version` freely to cut a desktop release; that is the intended use of the
   decoupling. Ship JS-only mobile changes via OTA at the current pinned runtime. Keep `runtimeVersion`
   untouched until a native build ships, then move both together.
+
+#### Moving `runtimeVersion` strands the old binary — how to cover the gap
+
+Bumping `runtimeVersion` does **not** break installed apps, but it does stop them receiving anything
+new: EAS Update serves a device the newest update on its channel's branch **whose runtime matches
+the device's**, so once the tree says `1.5.0`, `npm run publish:ota` produces `1.5.0` updates that no
+`1.3.1` device will ever see. Those devices keep running the last `1.3.1` update, indefinitely.
+
+The channel is **not** the problem, and cannot be: `production` maps unconditionally to the
+`production` branch, and both the old and new binaries bake in that same channel. Old and new
+runtimes coexist on one branch; the runtime is what partitions them.
+
+So the old runtime CAN keep receiving OTAs during the transition, because
+`scripts/publish-ota.mjs` reads `expo.runtimeVersion` from **committed HEAD**, not from your working
+tree. Publish a fix for the old binary from a commit that still pins `1.3.1` — the
+`ota/fix-forward-1.3.1-safe` branch exists for exactly this — and it targets `1.3.1`. Publish from
+`main` after the bump and it targets `1.5.0`. Same command, same branch, same channel; the runtime
+follows the commit. Keep the `1.3.1` line alive until App Store adoption of the new binary is high
+enough, then let it go.
 
 Full policy + current snapshot:
 [`../dunbar-desktop/docs/versioning.md`](../dunbar-desktop/docs/versioning.md) ▸ "OTA runtime vs

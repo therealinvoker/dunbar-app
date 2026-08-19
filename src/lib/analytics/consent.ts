@@ -30,9 +30,21 @@
  * first cold-start funnel events from being silently dropped in the tick before the
  * async settings read resolves. An opted-out user is switched OFF the moment
  * {@link loadAnalyticsConsent} resolves at startup.
+ *
+ * WHY THIS MODULE OWNS THE POSTHOG CLIENT'S LIFECYCLE: the SDK captures inside its
+ * own CONSTRUCTOR (`captureAppLifecycleEvents` defaults to true), so the only way
+ * to guarantee nothing is transmitted before consent has resolved is for the
+ * client not to exist until it has. Every function here that settles the mirror
+ * therefore also settles the client — {@link startPostHog} on the consented path,
+ * {@link stopPostHog} otherwise — and those are the ONLY calls to either in the
+ * app. See `./posthog-sdk.ts` for the full argument. Note the asymmetry with the
+ * mirror above: the mirror starts open, but the CLIENT starts absent, so the
+ * default-on window before consent resolves cannot transmit anything either.
  */
 
 import { getSetting, getSettingSync, setSetting } from '@/data/repository';
+
+import { startPostHog, stopPostHog } from './posthog-sdk';
 
 /** Stored setting key backing the Analytics toggle. Records the OPT-OUT. */
 export const ANALYTICS_OPT_OUT_SETTING = 'analytics_opt_out';
@@ -76,6 +88,7 @@ export async function loadAnalyticsConsent(): Promise<boolean> {
   } catch {
     enabled = true;
   }
+  applyConsentToSdk();
   return enabled;
 }
 
@@ -89,7 +102,22 @@ export function loadAnalyticsConsentSync(): boolean {
   } catch {
     enabled = true;
   }
+  applyConsentToSdk();
   return enabled;
+}
+
+/**
+ * Bring the PostHog client into line with the mirror: build it on the consented
+ * path, tear it down otherwise. The single point where a client may be created,
+ * which is what makes "nothing captures before consent" checkable by reading one
+ * function instead of auditing every call site.
+ *
+ * Never throws — both sides are already total, and a privacy gate that can fail
+ * the app would be worse than the analytics it guards.
+ */
+function applyConsentToSdk(): void {
+  if (enabled) startPostHog();
+  else void stopPostHog();
 }
 
 /**
@@ -101,6 +129,10 @@ export function loadAnalyticsConsentSync(): boolean {
  */
 export async function setAnalyticsConsent(on: boolean): Promise<void> {
   enabled = on;
+  // Same instant as the mirror, and for the same reason: turning the switch off
+  // must stop capture on the next line, not after a round-trip to SQLite. Turning
+  // it on builds the client that was never created at startup.
+  applyConsentToSdk();
   await setSetting(ANALYTICS_OPT_OUT_SETTING, optOutValueForAnalytics(on));
 }
 

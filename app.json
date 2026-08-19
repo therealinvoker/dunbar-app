@@ -3,8 +3,8 @@
     "name": "Dunbar",
     "slug": "dunbar-app",
     "owner": "therealinvoker",
-    "version": "1.4.25",
-    "runtimeVersion": "1.3.1",
+    "version": "1.5.0",
+    "runtimeVersion": "1.5.0",
     "updates": {
       "url": "https://u.expo.dev/ac60ac08-22f5-4dce-bcd1-db4be6d31408"
     },
@@ -90,6 +90,7 @@
     "plugins": [
       "expo-router",
       "@bacons/apple-targets",
+      "@sentry/react-native",
       [
         "expo-share-intent",
         {
@@ -173,8 +174,11 @@
       "sharedCircleRelayEnabled": true,
       "sharedCircleRelayBaseUrl": "https://thedunbar.app",
       "sharedCircleRelayNote": "Shared (pooled) circles relay config, read by isSharedCircleRelayConfigured() in src/lib/config.ts. sharedCircleRelayEnabled=true ARMS the entire relay network path (per-member ed25519-signed requests); until the Cloudflare Worker is live at sharedCircleRelayBaseUrl the calls simply fail/no-op. Enabling this arms the mobile app on its next OTA/build too.",
+      "posthogProjectToken": "phc_rnEgWsueGRSG7xEEMUm2wNeTKZu52a47vr79JxZJCfaT",
+      "posthogHost": "https://us.i.posthog.com",
+      "posthogNote": "PostHog PUBLIC project token, read by src/lib/analytics/posthog-sdk.ts. This is the value that used to be a hardcoded literal in src/lib/analytics.ts; it lives here so app.config.js can override it per environment from the POSTHOG_PROJECT_TOKEN environment variable (same mechanism as SENTRY_DSN / MINT_API_SECRET). UNLIKE sentryDsn this one is COMMITTED rather than left empty, for one reason: it is already public and already shipped. A project token is a write-only ingest credential embedded in every client by design, this exact token has been in the repository and in every released bundle since the analytics module was written, and blanking it here would silently turn analytics off on any build made without the env var set — a regression dressed up as hygiene. Blank it and set POSTHOG_PROJECT_TOKEN in the EAS production environment if you would rather the repo carried no account binding. Empty keeps the whole subsystem inert: no client is constructed, no network call is attempted. The client is built ONLY after analytics consent resolves to on — see the note at the top of posthog-sdk.ts, and do NOT enable enableSessionReplay on a contacts app.",
       "sentryDsn": "",
-      "sentryDsnNote": "Crash/error diagnostics DSN (@sentry/react-native), read by isDiagnosticsConfigured() in src/lib/diagnostics/config.ts. Stays an EMPTY STRING here: a DSN is a public write-only credential, but committing one binds this repo to an account, so the real value is injected by app.config.js from the SENTRY_DSN environment variable (EAS production environment). While empty the ENTIRE subsystem is inert — Sentry.init is never called, so there is no client, no integrations, no global handlers and no transport. ARMING ORDER MATTERS: @sentry/react-native ships native code, so ship a NATIVE BUILD containing it first, then set SENTRY_DSN and publish — arming by OTA alone would leave the JS looking for a native module the installed binary lacks. The Expo config plugin is deliberately NOT in the plugins array while this is dormant; add it with the native build. Users can opt out in Settings > Privacy > Diagnostics (on by default). Full runbook, scrubbing rules and the unautomated OTA source-map step: docs/diagnostics.md."
+      "sentryDsnNote": "Crash/error diagnostics DSN (@sentry/react-native), read by isDiagnosticsConfigured() in src/lib/diagnostics/config.ts. Stays an EMPTY STRING here: a DSN is a public write-only credential, but committing one binds this repo to an account, so the real value is injected by app.config.js from the SENTRY_DSN environment variable (EAS production environment). While empty the ENTIRE subsystem is inert — Sentry.init is never called, so there is no client, no integrations, no global handlers and no transport. ARMING ORDER MATTERS: @sentry/react-native ships native code, so ship a NATIVE BUILD containing it first, then set SENTRY_DSN and publish — arming by OTA alone would leave the JS looking for a native module the installed binary lacks. The Expo config plugin is deliberately NOT in the plugins array while this is dormant; add it with the native build. Users can opt out in Settings > Privacy > Diagnostics (on by default). Full runbook, scrubbing rules and the unautomated OTA source-map step: docs/diagnostics.md. PLUGIN NOW ADDED: '@sentry/react-native' is in the plugins array as of the 1.5.0 native build, which is the arming order this note describes. It installs an Xcode build phase that uploads source maps and debug symbols, and that phase FAILS THE BUILD ('error: sentry-cli') when it has no credentials to authenticate with. Until SENTRY_ORG / SENTRY_PROJECT / SENTRY_AUTH_TOKEN exist, builds must set SENTRY_DISABLE_AUTO_UPLOAD=true in the environment, which makes the phase skip with a notice. Set the three credentials in the EAS production environment and drop that variable when you set SENTRY_DSN; symbolication will not work until you do."
     }
   }
 }

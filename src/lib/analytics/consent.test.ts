@@ -16,6 +16,14 @@ jest.mock('@/data/repository', () => ({
   }),
 }));
 
+const mockStartPostHog = jest.fn();
+const mockStopPostHog = jest.fn(() => Promise.resolve());
+
+jest.mock('./posthog-sdk', () => ({
+  startPostHog: () => mockStartPostHog(),
+  stopPostHog: () => mockStopPostHog(),
+}));
+
 import { getSetting, setSetting } from '@/data/repository';
 
 import {
@@ -147,5 +155,76 @@ describe('setAnalyticsConsent — enforcement, not just persistence', () => {
 
     expect(stored).toBe('0');
     expect(isAnalyticsEnabled()).toBe(true);
+  });
+});
+
+/**
+ * The ordering guarantee. The PostHog SDK captures inside its own constructor
+ * (`captureAppLifecycleEvents` defaults to true), so "did we opt out in time" is
+ * the wrong question — the client must not be BUILT until consent says it may.
+ * These pin that the only paths that can construct one are the consented paths.
+ */
+describe('the PostHog client is a consequence of consent, never a precondition', () => {
+  it('builds no client until consent has been primed', () => {
+    // Importing this module and reading the default-on mirror is not consent.
+    expect(mockStartPostHog).not.toHaveBeenCalled();
+  });
+
+  it('builds the client once consent primes to ON', async () => {
+    await loadAnalyticsConsent();
+
+    expect(mockStartPostHog).toHaveBeenCalledTimes(1);
+    expect(mockStopPostHog).not.toHaveBeenCalled();
+  });
+
+  it('builds NO client when consent primes to OFF, and tears down instead', async () => {
+    mockStore.set(ANALYTICS_OPT_OUT_SETTING, '1');
+
+    await loadAnalyticsConsent();
+
+    expect(mockStartPostHog).not.toHaveBeenCalled();
+    expect(mockStopPostHog).toHaveBeenCalledTimes(1);
+  });
+
+  it('builds no client when an opted-out gate is primed synchronously', () => {
+    mockStore.set(ANALYTICS_OPT_OUT_SETTING, '1');
+
+    loadAnalyticsConsentSync();
+
+    expect(mockStartPostHog).not.toHaveBeenCalled();
+    expect(mockStopPostHog).toHaveBeenCalledTimes(1);
+  });
+
+  it('tears the client down the moment the user opts out', async () => {
+    await loadAnalyticsConsent();
+    mockStartPostHog.mockClear();
+
+    await setAnalyticsConsent(false);
+
+    expect(mockStopPostHog).toHaveBeenCalledTimes(1);
+    expect(mockStartPostHog).not.toHaveBeenCalled();
+  });
+
+  it('builds the client when a previously opted-out user opts back in', async () => {
+    mockStore.set(ANALYTICS_OPT_OUT_SETTING, '1');
+    await loadAnalyticsConsent();
+    mockStartPostHog.mockClear();
+    mockStopPostHog.mockClear();
+
+    await setAnalyticsConsent(true);
+
+    expect(mockStartPostHog).toHaveBeenCalledTimes(1);
+    expect(mockStopPostHog).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on the SDK even though the mirror fails OPEN on a read error', async () => {
+    // The mirror defaults on, so a client IS built — that is deliberate and
+    // matches the opt-out model. What must not happen is the reverse: a client
+    // built while the stored answer says the user opted out.
+    (getSetting as jest.Mock).mockRejectedValueOnce(new Error('db closed'));
+
+    await loadAnalyticsConsent();
+
+    expect(mockStartPostHog).toHaveBeenCalledTimes(1);
   });
 });

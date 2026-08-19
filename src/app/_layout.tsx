@@ -39,7 +39,7 @@ import { usePairedCallHome } from '@/hooks/use-paired-call-home';
 import { useShareIntentRouting } from '@/hooks/use-share-intent-routing';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import { runAddressBackfill } from '@/lib/address-backfill';
-import { trackAppOpened, trackScreen } from '@/lib/analytics';
+import { identifyAnalyticsUser, trackAppOpened, trackScreen } from '@/lib/analytics';
 import { loadAnalyticsConsent } from '@/lib/analytics/consent';
 import { runBirthdayBackfill } from '@/lib/birthday-backfill';
 import { primeBirthdayNotifications } from '@/lib/birthday-notifications';
@@ -162,13 +162,22 @@ export default function RootLayout() {
       );
     });
     // Product analytics consent (Settings ▸ Privacy ▸ Analytics, opt-out/on by
-    // default) shares this startup slot with diagnostics. Prime the synchronous
-    // consent mirror from the synced `settings` row FIRST, then fire the
-    // cold-start `app_opened` — so an opted-out user's mirror is already closed
-    // before the launch event would otherwise fire. Both are OTA-safe: plain
-    // `fetch` capture, no native SDK. Never throws (the gate fails open on read
-    // error; capture is best-effort).
-    void loadAnalyticsConsent().then(() => trackAppOpened(true));
+    // default) shares this startup slot with diagnostics. `loadAnalyticsConsent`
+    // does two things and the ORDER IS THE PRIVACY GUARANTEE: it primes the
+    // synchronous consent mirror from the synced `settings` row, and only on the
+    // consented path does it build the PostHog client at all. Nothing can capture
+    // before this resolves, because until it does there is no client to capture
+    // with — see `lib/analytics/posthog-sdk.ts` for why an SDK that captures in
+    // its own constructor cannot be made safe by opting out after the fact.
+    //
+    // Everything downstream stays inside the consented branch: the identify call
+    // (which itself emits an event) and the cold-start `app_opened`. Never throws
+    // — the gate fails open on a read error, and capture is best-effort.
+    void loadAnalyticsConsent().then(async (analyticsEnabled) => {
+      if (!analyticsEnabled) return;
+      await identifyAnalyticsUser();
+      trackAppOpened(true);
+    });
   }, [ready]);
 
   // Screen-view tracking: fire a `screen_view` (route TEMPLATE only — see
@@ -546,6 +555,18 @@ export default function RootLayout() {
           thread / OS-level touch loss / a full-screen overlay). */}
       <View style={{ flex: 1 }} onTouchStart={UNDO_DEBUG ? noteRootTouch : undefined}>
       <SafeAreaProvider>
+        {/* NO <PostHogProvider> HERE, DELIBERATELY. Its only jobs are touch and
+            screen autocapture, and we want neither: screen views are recorded by
+            hand in `trackScreen()` as route TEMPLATES, and touch autocapture reads
+            `accessibilityLabel` off every tapped ancestor — which on this app means
+            contact names and email addresses ("Edit email jane@example.com",
+            "Remove Jane Smith from Dunbar"), with no scrubbing. That would
+            contradict the Settings copy ("Never your messages, contacts, notes or
+            names") and section 9 of the public privacy page.
+
+            Not mounting the provider is stronger than mounting it with
+            `captureTouches: false`: the touch handler lives inside the provider, so
+            with no provider there is no flag left to flip back on. Do not add it. */}
         <StatusBar style={isDark ? 'light' : 'dark'} />
         {/* App-wide themed scrollbar (web only, no-op on native). Token-driven so
             it follows the light/dark theme at runtime — the durable global baseline

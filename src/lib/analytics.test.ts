@@ -1,9 +1,14 @@
 /**
  * The capture path has to hold two promises at once: it must NEVER transmit when
- * the user has opted out, and it must NEVER let a raw id/token reach PostHog. The
- * route normalizer is pure (so it's tested directly), and the capture tests mock
- * the network so an opted-out no-op and the attached global properties can be
- * asserted without a real request.
+ * the user has opted out, and it must NEVER let a raw id, token or name reach
+ * PostHog. The route normalizer is pure (so it's tested directly), and the
+ * capture tests stand a fake client in for the PostHog SDK so an opted-out no-op,
+ * the attached global properties, and the exact property shape of every product
+ * event can be asserted without a real client or a real request.
+ *
+ * The four product events are covered HERE rather than through their screens on
+ * purpose: they exist as named functions precisely so the consent gate and the
+ * property shape can be checked without rendering Today or the add-contact form.
  */
 
 const mockStore = new Map<string, string>();
@@ -17,9 +22,16 @@ jest.mock('@/data/repository', () => ({
   }),
 }));
 
-const mockFetch = jest.fn(() => Promise.resolve({ ok: true } as Response));
-jest.mock('@/lib/fetch-timeout', () => ({
-  fetchWithTimeout: (...args: unknown[]) => mockFetch(...args),
+const mockCapture = jest.fn();
+const mockIdentify = jest.fn();
+/** Null stands for "consent never opened the client" — the pre-consent state. */
+let mockClient: { capture: jest.Mock; identify: jest.Mock } | null = null;
+
+jest.mock('@/lib/analytics/posthog-sdk', () => ({
+  getPostHog: () => mockClient,
+  startPostHog: jest.fn(() => mockClient),
+  stopPostHog: jest.fn(() => Promise.resolve()),
+  isPostHogConfigured: () => true,
 }));
 
 // Pin the app version so the `app_version` global property is deterministic.
@@ -28,24 +40,38 @@ jest.mock('expo-constants', () => ({
   default: { expoConfig: { version: '9.9.9' } },
 }));
 
-import { captureEvent, normalizeRoute, screenName, trackAppOpened, trackScreen } from './analytics';
+import {
+  __resetAnalyticsIdentityForTests,
+  captureEvent,
+  circleTier,
+  normalizeRoute,
+  screenName,
+  trackAppOpened,
+  trackCircleCreated,
+  trackContactCreated,
+  trackReachOutRecorded,
+  trackScreen,
+} from './analytics';
 import { __setAnalyticsEnabledForTests } from './analytics/consent';
 
 const flush = async () => {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 };
 
-/** The parsed JSON body of the Nth (default: first) capture POST. */
-function capturedBody(call = 0): Record<string, any> {
-  const [, init] = mockFetch.mock.calls[call] as [string, { body: string }];
-  return JSON.parse(init.body);
+/** The (event, properties) pair of the Nth (default: first) capture. */
+function captured(call = 0): { event: string; properties: Record<string, any> } {
+  const [event, properties] = mockCapture.mock.calls[call] as [string, Record<string, any>];
+  return { event, properties };
 }
 
 beforeEach(() => {
   mockStore.clear();
   mockStore.set('anon_id', 'dev_fixed');
-  mockFetch.mockClear();
+  mockCapture.mockClear();
+  mockIdentify.mockClear();
+  mockClient = { capture: mockCapture, identify: mockIdentify };
   __setAnalyticsEnabledForTests(true);
+  __resetAnalyticsIdentityForTests();
 });
 
 describe('normalizeRoute', () => {
@@ -129,18 +155,49 @@ describe('screenName', () => {
 });
 
 describe('captureEvent — consent gate', () => {
-  it('no-ops (no network) when the user has opted out', async () => {
+  it('no-ops when the user has opted out', async () => {
     __setAnalyticsEnabledForTests(false);
 
     await captureEvent('screen_view', { screen: '/circles' });
 
-    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockCapture).not.toHaveBeenCalled();
   });
 
-  it('posts to PostHog when analytics are enabled', async () => {
+  it('captures through the SDK when analytics are enabled', async () => {
     await captureEvent('screen_view', { screen: '/circles' });
 
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it('no-ops when consent has not yet built a client, even with the mirror open', async () => {
+    // The pre-consent state: the mirror defaults ON, but the SDK client does not
+    // exist until `loadAnalyticsConsent` resolves. Nothing may be transmitted.
+    mockClient = null;
+
+    await captureEvent('app_opened', { cold_start: true });
+
+    expect(mockCapture).not.toHaveBeenCalled();
+    expect(mockIdentify).not.toHaveBeenCalled();
+  });
+});
+
+describe('captureEvent — identity', () => {
+  it('identifies with the stored anon id exactly once per session', async () => {
+    await captureEvent('one');
+    await captureEvent('two');
+    await captureEvent('three');
+
+    expect(mockIdentify).toHaveBeenCalledTimes(1);
+    expect(mockIdentify).toHaveBeenCalledWith('dev_fixed');
+    expect(mockCapture).toHaveBeenCalledTimes(3);
+  });
+
+  it('never identifies an opted-out user', async () => {
+    __setAnalyticsEnabledForTests(false);
+
+    await captureEvent('one');
+
+    expect(mockIdentify).not.toHaveBeenCalled();
   });
 });
 
@@ -148,13 +205,13 @@ describe('captureEvent — global properties', () => {
   it('attaches platform, app_version, is_desktop and $lib to every event', async () => {
     await captureEvent('some_event', { extra: 1 });
 
-    const body = capturedBody();
+    const { properties } = captured();
 
-    expect(body.properties.$lib).toBe('dunbar-app');
-    expect(body.properties.platform).toBe('ios');
-    expect(body.properties.app_version).toBe('9.9.9');
-    expect(body.properties.is_desktop).toBe(false);
-    expect(body.properties.extra).toBe(1);
+    expect(properties.$lib).toBe('dunbar-app');
+    expect(properties.platform).toBe('ios');
+    expect(properties.app_version).toBe('9.9.9');
+    expect(properties.is_desktop).toBe(false);
+    expect(properties.extra).toBe(1);
   });
 });
 
@@ -163,11 +220,11 @@ describe('trackScreen', () => {
     trackScreen('/person/999');
     await flush();
 
-    const body = capturedBody();
+    const { event, properties } = captured();
 
-    expect(body.event).toBe('screen_view');
-    expect(body.properties.screen).toBe('/person/[id]');
-    expect(body.properties.$screen_name).toBe('Person');
+    expect(event).toBe('screen_view');
+    expect(properties.screen).toBe('/person/[id]');
+    expect(properties.$screen_name).toBe('Person');
   });
 
   it('never transmits a raw id when opted out', async () => {
@@ -176,7 +233,7 @@ describe('trackScreen', () => {
     trackScreen('/person/999');
     await flush();
 
-    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockCapture).not.toHaveBeenCalled();
   });
 });
 
@@ -185,9 +242,122 @@ describe('trackAppOpened', () => {
     trackAppOpened(true);
     await flush();
 
-    const body = capturedBody();
+    const { event, properties } = captured();
 
-    expect(body.event).toBe('app_opened');
-    expect(body.properties.cold_start).toBe(true);
+    expect(event).toBe('app_opened');
+    expect(properties.cold_start).toBe(true);
+  });
+});
+
+describe('circleTier', () => {
+  it('passes the built-in circle keys through unchanged', () => {
+    expect(circleTier('inner')).toBe('inner');
+    expect(circleTier('close')).toBe('close');
+    expect(circleTier('friends')).toBe('friends');
+    expect(circleTier('acquaintances')).toBe('acquaintances');
+    expect(circleTier('network')).toBe('network');
+  });
+
+  it('passes the intake circle through unchanged', () => {
+    expect(circleTier('new')).toBe('new');
+  });
+
+  it('collapses a user-created circle key to the constant "custom"', () => {
+    // `makeCircleKey` shape: opaque, but unique per user and time-stamped.
+    expect(circleTier('circle_1755600000000_a1b2c')).toBe('custom');
+    expect(circleTier('circle_1755600000001_z9y8x')).toBe('custom');
+  });
+});
+
+describe('trackReachOutRecorded', () => {
+  it('fires reach_out_recorded with the channel and the circle tier', async () => {
+    trackReachOutRecorded('text', 'inner');
+    await flush();
+
+    const { event, properties } = captured();
+
+    expect(event).toBe('reach_out_recorded');
+    expect(properties.channel).toBe('text');
+    expect(properties.circle).toBe('inner');
+  });
+
+  it('reduces a user-created circle to "custom" rather than sending its key', async () => {
+    trackReachOutRecorded('call', 'circle_1755600000000_a1b2c');
+    await flush();
+
+    expect(captured().properties.circle).toBe('custom');
+  });
+
+  it('is silent when the user has opted out', async () => {
+    __setAnalyticsEnabledForTests(false);
+
+    trackReachOutRecorded('email', 'close');
+    await flush();
+
+    expect(mockCapture).not.toHaveBeenCalled();
+  });
+});
+
+describe('trackCircleCreated', () => {
+  it('fires circle_created with the chosen cadence and no circle name', async () => {
+    trackCircleCreated(21);
+    await flush();
+
+    const { event, properties } = captured();
+
+    expect(event).toBe('circle_created');
+    expect(properties.cadence_days).toBe(21);
+    // The label the user typed is the one thing this event must never carry.
+    expect(Object.keys(properties)).not.toContain('label');
+    expect(Object.keys(properties)).not.toContain('name');
+  });
+
+  it('is silent when the user has opted out', async () => {
+    __setAnalyticsEnabledForTests(false);
+
+    trackCircleCreated(21);
+    await flush();
+
+    expect(mockCapture).not.toHaveBeenCalled();
+  });
+});
+
+describe('trackContactCreated', () => {
+  it('fires contact_created for the Contacts-picker path', async () => {
+    trackContactCreated('contacts_picker', 'new');
+    await flush();
+
+    const { event, properties } = captured();
+
+    expect(event).toBe('contact_created');
+    expect(properties.source).toBe('contacts_picker');
+    expect(properties.circle).toBe('new');
+  });
+
+  it('fires contact_created for the manual path', async () => {
+    trackContactCreated('manual', 'friends');
+    await flush();
+
+    const { event, properties } = captured();
+
+    expect(event).toBe('contact_created');
+    expect(properties.source).toBe('manual');
+    expect(properties.circle).toBe('friends');
+  });
+
+  it('reduces a user-created circle to "custom" rather than sending its key', async () => {
+    trackContactCreated('manual', 'circle_1755600000000_a1b2c');
+    await flush();
+
+    expect(captured().properties.circle).toBe('custom');
+  });
+
+  it('is silent when the user has opted out', async () => {
+    __setAnalyticsEnabledForTests(false);
+
+    trackContactCreated('manual', 'inner');
+    await flush();
+
+    expect(mockCapture).not.toHaveBeenCalled();
   });
 });

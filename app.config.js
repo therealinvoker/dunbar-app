@@ -23,6 +23,9 @@
 //   DEBUG_LOG_URL   — pins the probe's LAN sink for a one-off capture. Normally unset,
 //                     so the mDNS fallback in src/lib/undo-debug.ts is used (which is
 //                     the point: an IP baked into a shipped bundle goes stale).
+//   POSTHOG_PROJECT_TOKEN — PostHog public project token; absent keeps the SDK
+//                     disabled (no events sent, no network call attempted).
+//   POSTHOG_HOST    — PostHog ingest host; defaults to the US cloud when absent.
 const truthy = (value) => value === '1' || value === 'true';
 
 module.exports = ({ config }) => ({
@@ -33,5 +36,7 @@ module.exports = ({ config }) => ({
     sentryDsn: process.env.SENTRY_DSN ?? config.extra?.sentryDsn ?? '',
     undoDebug: truthy(process.env.DUNBAR_PROBE) || config.extra?.undoDebug === true,
     debugLogUrl: process.env.DEBUG_LOG_URL ?? config.extra?.debugLogUrl ?? '',
+    posthogProjectToken: process.env.POSTHOG_PROJECT_TOKEN ?? config.extra?.posthogProjectToken ?? '',
+    posthogHost: process.env.POSTHOG_HOST ?? config.extra?.posthogHost ?? 'https://us.i.posthog.com',
   },
 });

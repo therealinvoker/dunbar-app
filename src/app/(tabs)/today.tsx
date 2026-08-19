@@ -43,6 +43,7 @@ import { desktopRailInset } from '@/lib/desktop-shell';
 import { isReachedOutToday } from '@/lib/format';
 import { rhythmIntervalDays, selectFeedEligibleIds, selectReconnectFeed } from '@/lib/rhythm';
 import { REACH_OUT_NUDGE_LABEL } from '@/lib/rhythm-nudge';
+import { trackReachOutRecorded } from '@/lib/analytics';
 // TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
 // the span since the last tab press. No-op when `UNDO_DEBUG` is off.
 import { noteScreenMount } from '@/lib/undo-debug';
@@ -946,7 +947,10 @@ export default function Today() {
           person={item.person}
           celebrating={celebratingIds.has(item.person.id)}
           birthdayToday={item.birthday}
-          onReached={() => startCelebration(item.person.id)}
+          onReached={(channel) => {
+            startCelebration(item.person.id);
+            trackReachOutRecorded(channel, item.person.circle);
+          }}
           onSkip={() => skipPerson(item.person.id)}
         />
       );

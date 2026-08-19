@@ -3,19 +3,34 @@ import { Platform } from 'react-native';
 
 import { getSetting, setSetting } from '@/data/repository';
 import { isAnalyticsEnabled } from '@/lib/analytics/consent';
-import { fetchWithTimeout } from '@/lib/fetch-timeout';
+import { getPostHog } from '@/lib/analytics/posthog-sdk';
+import { BUILTIN_CIRCLE_ORDER, INTAKE_CIRCLE_KEY } from '@/lib/circles';
 
 /**
- * Minimal PostHog analytics over the plain HTTP capture API via `fetch` — no
- * native modules, works on every platform. This is the single place the app
- * talks to PostHog; both the "connection interest" waitlist events and the
- * "request a feature" event flow through {@link captureEvent}.
+ * Product analytics — the ONE place the app talks to PostHog. Every event, from
+ * the "connection interest" waitlist to screen views to the activation funnel,
+ * goes through {@link captureEvent}.
  *
- * Leave the key empty to keep everything local-only. Swap in
- * `posthog-react-native` later if you want autocapture.
+ * ── ONE PIPELINE, NOT TWO ───────────────────────────────────────────────────
+ * This module used to hold its own transport: a hand-rolled `fetch` POST to
+ * PostHog's capture endpoint with a hardcoded project token. It was replaced by
+ * `posthog-react-native` rather than kept alongside it, because two pipelines
+ * aimed at one project double-count everything and disagree about identity. The
+ * SDK wins on the things the hand-rolled path could not do: it queues, batches
+ * and retries, where `fetch` was fire-and-forget and silently lost every event
+ * sent while the device was offline. That reliability is part of why this native
+ * build exists.
+ *
+ * The token moved with it, from a literal in this file to `expo.extra`
+ * (`app.config.js`, overridable per environment via `POSTHOG_PROJECT_TOKEN`) —
+ * see `./analytics/posthog-sdk.ts`.
+ *
+ * ── THE CLIENT IS OFTEN NULL, AND THAT IS NORMAL ────────────────────────────
+ * The SDK client is built only once analytics consent has resolved to ON, so
+ * `getPostHog()` returns null before that, for an opted-out user, and on any
+ * build without a configured token. Every function here treats null as "capture
+ * nothing" and returns quietly.
  */
-const POSTHOG_HOST = 'https://us.i.posthog.com';
-const POSTHOG_API_KEY = 'phc_rnEgWsueGRSG7xEEMUm2wNeTKZu52a47vr79JxZJCfaT';
 
 /** Stable anonymous id so repeat events from one device group under one user. */
 export async function getOrCreateAnonId(): Promise<string> {
@@ -43,31 +58,67 @@ function globalProperties(): Record<string, unknown> {
 }
 
 /**
- * Best-effort PostHog capture. Silent no-op without a key, when the user has
- * opted out (see `analytics/consent.ts`), or on network failure — analytics
- * never block or surface errors to the user.
+ * Best-effort PostHog capture. Silent no-op when the user has opted out (see
+ * `analytics/consent.ts`), before consent has resolved, or on a build with no
+ * configured token — analytics never block or surface errors to the user.
+ *
+ * DOUBLE-GATED on purpose. `getPostHog()` is already null unless consent opened
+ * it, but the consent mirror is re-checked here too so that flipping the toggle
+ * off stops capture on the very next call, without depending on the teardown
+ * having finished. Cheap, and the gate is the thing that must not have a hole.
+ *
+ * Still `async` though the SDK's `capture` is synchronous: it awaits the anon id
+ * on first use, and the signature is what every `void captureEvent(...)` call
+ * site already expects.
  */
 export async function captureEvent(
   event: string,
   properties: Record<string, unknown> = {},
 ): Promise<void> {
-  if (!POSTHOG_API_KEY || !isAnalyticsEnabled()) return;
+  if (!isAnalyticsEnabled()) return;
+  const client = getPostHog();
+  if (!client) return;
   try {
-    const distinctId = await getOrCreateAnonId();
-    await fetchWithTimeout(`${POSTHOG_HOST}/i/v0/e/`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        api_key: POSTHOG_API_KEY,
-        event,
-        distinct_id: distinctId,
-        properties: { $lib: 'dunbar-app', ...globalProperties(), ...properties },
-        timestamp: new Date().toISOString(),
-      }),
-    });
+    await identifyAnalyticsUser();
+    client.capture(event, { $lib: 'dunbar-app', ...globalProperties(), ...properties });
   } catch {
     // Analytics are best-effort; never block or surface errors to the user.
   }
+}
+
+/**
+ * Whether this session has already bound the SDK's distinct id to our anon id.
+ *
+ * Memoized because `identify()` EMITS AN `$identify` EVENT — calling it per
+ * capture would double the app's event volume with no added information. Session
+ * scope is the right lifetime: the binding lives in the SDK's own persisted
+ * state, and a fresh launch re-binds for the cost of one event.
+ */
+let identified = false;
+
+/**
+ * Bind the SDK's distinct id to the app's stable anonymous id, so every event
+ * groups under one user. Runs at most once per session, and only on the
+ * consented path. A no-op when analytics are off or no client was ever built.
+ */
+export async function identifyAnalyticsUser(): Promise<void> {
+  if (identified || !isAnalyticsEnabled()) return;
+  const client = getPostHog();
+  if (!client) return;
+  try {
+    const id = await getOrCreateAnonId();
+    // Re-read after the await: the user may have opted out while it was in flight.
+    if (!isAnalyticsEnabled()) return;
+    identified = true;
+    client.identify(id);
+  } catch {
+    // Best-effort: an un-linked distinct id costs grouping, not correctness.
+  }
+}
+
+/** TEST-ONLY: forget the session's identify so a fresh one can be asserted on. */
+export function __resetAnalyticsIdentityForTests(): void {
+  identified = false;
 }
 
 /**
@@ -178,4 +229,64 @@ export function trackScreen(pathname: string): void {
  */
 export function trackAppOpened(coldStart: boolean): void {
   void captureEvent('app_opened', { cold_start: coldStart });
+}
+
+// ── Product events ───────────────────────────────────────────────────────────
+//
+// One named function per event, rather than `captureEvent('name', {...})` inline
+// in a screen. Three reasons, in order of how much they matter:
+//
+//   1. The property shape is the privacy surface. A screen has the whole person
+//      in scope, so an inline call is one careless spread away from sending a
+//      name. A function that takes exactly the scalars it may send cannot.
+//   2. They become testable without rendering a screen — including the consent
+//      gate, which is the part that must not have a hole.
+//   3. The event vocabulary is readable in one place instead of grepped for.
+//
+// This is the same shape `trackScreen` / `trackAppOpened` above already use.
+
+/** How the user reached out, as recorded on the Today card. */
+type ReachOutChannel = 'text' | 'call' | 'email';
+
+/** Where a newly-created contact came from. */
+type ContactSource = 'contacts_picker' | 'manual';
+
+/**
+ * Reduce a circle key to something safe and useful to transmit.
+ *
+ * The built-in keys are a FIXED, non-identifying vocabulary, so they pass
+ * through and analytics can compare "inner" against "network". A user-created
+ * circle's key is `circle_<createdAt>_<random>` (see `makeCircleKey`) — opaque,
+ * so it carries no name, but it is also unique per user and stamped with a
+ * creation time, which makes it a per-user identifier of no analytical value.
+ * Those all collapse to the constant `'custom'`: the question these events
+ * answer is which TIER a person sits in, never which particular circle.
+ */
+export function circleTier(circle: string): string {
+  const builtin: readonly string[] = [...BUILTIN_CIRCLE_ORDER, INTAKE_CIRCLE_KEY];
+  return builtin.includes(circle) ? circle : 'custom';
+}
+
+/**
+ * The user logged reaching out to someone from the Today card. The activation
+ * signal this whole funnel exists to measure.
+ */
+export function trackReachOutRecorded(channel: ReachOutChannel, circle: string): void {
+  void captureEvent('reach_out_recorded', { channel, circle: circleTier(circle) });
+}
+
+/**
+ * The user created a circle of their own. `cadence_days` is the reach-out
+ * interval they chose; the circle's NAME is deliberately not sent.
+ */
+export function trackCircleCreated(cadenceDays: number): void {
+  void captureEvent('circle_created', { cadence_days: cadenceDays });
+}
+
+/**
+ * The user added a contact. `source` separates the Contacts-picker path from a
+ * manual add, which are different amounts of effort and convert differently.
+ */
+export function trackContactCreated(source: ContactSource, circle: string): void {
+  void captureEvent('contact_created', { source, circle: circleTier(circle) });
 }

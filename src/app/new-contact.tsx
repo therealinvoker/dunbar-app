@@ -28,6 +28,7 @@ import {
 } from '@/lib/incoming-contact';
 import { firstParam } from '@/lib/share-intent';
 import { autoContributeToSharedCircle } from '@/lib/shared-circles/auto-share';
+import { trackContactCreated } from '@/lib/analytics';
 
 const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
 
@@ -143,6 +144,7 @@ export default function NewContact() {
         // Confirm optimistically the instant we pop back — the root-mounted
         // toast survives the dismiss and shows on the list, independent of the
         // deferred import resolving.
+        trackContactCreated('contacts_picker', circle);
         showSuccessToast(addedMessage);
         router.back();
         requestAnimationFrame(() => {
@@ -202,6 +204,7 @@ export default function NewContact() {
           // gates the add — it only (optionally) shows the soft-ask and resolves
           // once the user chooses; the GPS fix itself runs in the background. Only
           // the manual add path captures; the picked-from-Contacts branch doesn't.
+          trackContactCreated('manual', circle);
           await captureForNewContact(id);
           // Auto-join the shared pool when the contact was created directly into
           // an already-shared circle (all info, idempotent, inert if not shared).

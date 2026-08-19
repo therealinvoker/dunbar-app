@@ -9,6 +9,7 @@ import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { addCircle } from '@/data/repository';
+import { trackCircleCreated } from '@/lib/analytics';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useCircles, useColors, useThemedStyles } from '@/hooks/use-theme';
 import { CIRCLE_COLOR_PRESETS } from '@/lib/circles';
@@ -75,6 +76,7 @@ export default function NewCircle() {
       afterKey: slot.afterKey,
     });
     setSaving(false);
+    if (key) trackCircleCreated(cadenceDays);
     return key ?? null;
   };
 
