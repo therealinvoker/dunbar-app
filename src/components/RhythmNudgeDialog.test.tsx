@@ -1,13 +1,18 @@
 /// <reference types="jest" />
+import { Dimensions } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import {
   REACH_OUT_RHYTHM_DESCRIPTION,
   REACH_OUT_RHYTHM_LABEL,
 } from '@/lib/reach-out-rhythm';
-import { RHYTHM_NUDGE_DESCRIPTION, RHYTHM_NUDGE_LABEL } from '@/lib/rhythm-nudge';
+import {
+  REACH_OUT_NUDGE_LABEL,
+  RHYTHM_NUDGE_DESCRIPTION,
+  RHYTHM_NUDGE_LABEL,
+} from '@/lib/rhythm-nudge';
 
-import { RhythmNudgeDialog, RHYTHM_LIST_MAX_HEIGHT } from './RhythmNudgeDialog';
+import { RhythmNudgeDialog, rhythmListMaxHeight } from './RhythmNudgeDialog';
 
 // The dialog reads theme-aware styles and the circle registry via `use-theme`,
 // which transitively pulls in the SQLite-backed db; stub it to the no-db path so
@@ -85,9 +90,47 @@ const textInput = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
 /** Flip the master switch and let the write + reschedule microtasks settle. */
 async function toggleNudge(tree: TestRenderer.ReactTestRenderer): Promise<void> {
   await act(async () => {
-    switchByLabel(tree, RHYTHM_NUDGE_LABEL).props.onPress();
+    switchByLabel(tree, REACH_OUT_NUDGE_LABEL).props.onPress();
   });
 }
+
+// A circle row measures 137px in a real web export (a label line plus a wrapped
+// chip ladder), so these heights are quoted in rows where that's what matters.
+describe('rhythmListMaxHeight', () => {
+  it('should give a phone more rows than the old flat 300px cap did', () => {
+    const onPhone = rhythmListMaxHeight(667);
+
+    expect(onPhone).toBeGreaterThan(300);
+  });
+
+  it('should grow with the viewport, so a desktop window is not sized like a phone', () => {
+    const phone = rhythmListMaxHeight(667);
+    const desktop = rhythmListMaxHeight(1080);
+
+    expect(desktop).toBeGreaterThan(phone);
+  });
+
+  it('should leave a part-row showing rather than ending on a clean row boundary', () => {
+    const visibleRows = rhythmListMaxHeight(667) / 137;
+
+    expect(visibleRows % 1).toBeGreaterThan(0.1);
+  });
+
+  it('should leave backdrop above and below so the card still reads as an overlay', () => {
+    const viewportHeight = 860;
+
+    const cardHeight = rhythmListMaxHeight(viewportHeight) + 126;
+
+    expect(cardHeight).toBeLessThan(viewportHeight * 0.85);
+  });
+
+  it('should never collapse the list on a very short viewport', () => {
+    const tiny = rhythmListMaxHeight(320);
+
+    // Two rows: a cramped list still beats one with nothing in view.
+    expect(tiny).toBeGreaterThanOrEqual(300);
+  });
+});
 
 describe('RhythmNudgeDialog', () => {
   beforeEach(() => {
@@ -106,30 +149,34 @@ describe('RhythmNudgeDialog', () => {
     expect(json).toBeNull();
   });
 
-  it('should lead with the same section name and description Settings shows', () => {
+  it('should lead with one line naming the switch, not a heading above it', () => {
     const tree = render(<RhythmNudgeDialog visible onClose={jest.fn()} />);
 
-    const heading = hasText(tree, REACH_OUT_RHYTHM_LABEL);
-    const description = hasText(tree, REACH_OUT_RHYTHM_DESCRIPTION);
+    const label = hasText(tree, REACH_OUT_NUDGE_LABEL);
+    const settingsChrome = [
+      REACH_OUT_RHYTHM_LABEL,
+      REACH_OUT_RHYTHM_DESCRIPTION,
+      RHYTHM_NUDGE_LABEL,
+      RHYTHM_NUDGE_DESCRIPTION,
+    ].filter((text) => hasText(tree, text));
 
-    expect(heading).toBe(true);
-    expect(description).toBe(true);
+    expect(label).toBe(true);
+    expect(settingsChrome).toEqual([]);
   });
 
-  it('should carry the Rhythm Nudge master toggle with its Settings copy', () => {
+  it('should name the switch on screen with the same words it announces', () => {
     const tree = render(<RhythmNudgeDialog visible onClose={jest.fn()} />);
 
-    const nudge = switchByLabel(tree, RHYTHM_NUDGE_LABEL);
-    const description = hasText(tree, RHYTHM_NUDGE_DESCRIPTION);
+    const nudge = switchByLabel(tree, REACH_OUT_NUDGE_LABEL);
 
     expect(nudge).toBeDefined();
-    expect(description).toBe(true);
+    expect(hasText(tree, nudge.props.accessibilityLabel)).toBe(true);
   });
 
   it('should default the switch to On for a fresh install with no stored paused flag', () => {
     const tree = render(<RhythmNudgeDialog visible onClose={jest.fn()} />);
 
-    const nudge = switchByLabel(tree, RHYTHM_NUDGE_LABEL);
+    const nudge = switchByLabel(tree, REACH_OUT_NUDGE_LABEL);
 
     expect(nudge.props.accessibilityState.checked).toBe(true);
   });
@@ -139,7 +186,7 @@ describe('RhythmNudgeDialog', () => {
 
     const tree = render(<RhythmNudgeDialog visible onClose={jest.fn()} />);
 
-    const nudge = switchByLabel(tree, RHYTHM_NUDGE_LABEL);
+    const nudge = switchByLabel(tree, REACH_OUT_NUDGE_LABEL);
 
     expect(nudge.props.accessibilityState.checked).toBe(false);
   });
@@ -163,14 +210,14 @@ describe('RhythmNudgeDialog', () => {
 
   it('should reflect a mute written elsewhere (Settings) on the next read', async () => {
     const tree = render(<RhythmNudgeDialog visible onClose={jest.fn()} />);
-    const before = switchByLabel(tree, RHYTHM_NUDGE_LABEL).props.accessibilityState.checked;
+    const before = switchByLabel(tree, REACH_OUT_NUDGE_LABEL).props.accessibilityState.checked;
 
     mockSettingsMap.paused = '1';
     await act(async () => {
       tree.update(<RhythmNudgeDialog visible onClose={jest.fn()} />);
     });
 
-    const after = switchByLabel(tree, RHYTHM_NUDGE_LABEL).props.accessibilityState.checked;
+    const after = switchByLabel(tree, REACH_OUT_NUDGE_LABEL).props.accessibilityState.checked;
 
     expect(before).toBe(true);
     expect(after).toBe(false);
@@ -313,7 +360,7 @@ describe('RhythmNudgeDialog ▸ per-circle cadence', () => {
     });
 
     expect(hasText(tree, 'Custom rhythm')).toBe(true);
-    expect(hasText(tree, REACH_OUT_RHYTHM_DESCRIPTION)).toBe(false);
+    expect(hasText(tree, REACH_OUT_NUDGE_LABEL)).toBe(false);
   });
 
   it('should name the circle in the Custom prompt', () => {
@@ -352,7 +399,7 @@ describe('RhythmNudgeDialog ▸ per-circle cadence', () => {
       buttonByLabel(tree, 'Cancel')!.props.onPress();
     });
 
-    expect(hasText(tree, REACH_OUT_RHYTHM_DESCRIPTION)).toBe(true);
+    expect(hasText(tree, REACH_OUT_NUDGE_LABEL)).toBe(true);
     expect(mockSetCadenceDaysForCircle).not.toHaveBeenCalled();
   });
 
@@ -366,7 +413,7 @@ describe('RhythmNudgeDialog ▸ per-circle cadence', () => {
       maxHeight?: number;
     };
 
-    expect(flat.maxHeight).toBe(RHYTHM_LIST_MAX_HEIGHT);
+    expect(flat.maxHeight).toBe(rhythmListMaxHeight(Dimensions.get('window').height));
   });
 
   // A11y: this repo has no jest-axe (react-test-renderer produces no DOM), so the
@@ -379,7 +426,7 @@ describe('RhythmNudgeDialog ▸ per-circle cadence', () => {
 
     const tree = render(<RhythmNudgeDialog visible onClose={jest.fn()} />);
 
-    const nudge = switchByLabel(tree, RHYTHM_NUDGE_LABEL);
+    const nudge = switchByLabel(tree, REACH_OUT_NUDGE_LABEL);
     const chip = buttonByLabel(tree, 'Inner: every 7 days');
     const done = buttonByLabel(tree, 'Done');
     const unnamedButtons = buttons(tree, (n) => !n.props.accessibilityLabel);

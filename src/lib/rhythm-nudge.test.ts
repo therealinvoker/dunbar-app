@@ -2,6 +2,7 @@
 import {
   isRhythmNudgeOn,
   pausedValueForRhythmNudge,
+  REACH_OUT_NUDGE_LABEL,
   RHYTHM_NUDGE_DESCRIPTION,
   RHYTHM_NUDGE_LABEL,
   RHYTHM_NUDGE_SETTING,
@@ -49,12 +50,16 @@ describe('RHYTHM_NUDGE_SETTING', () => {
   });
 });
 
-// Settings ▸ Reach-out rhythm and the Today card's dialog both render these, so
-// pinning the strings here keeps the two entry points from drifting apart in
-// wording the way they can't drift apart in state.
+// One stored flag, two surfaces, two wordings — deliberately, because the
+// Settings row is scanned among siblings and the Today dialog is not. Pinning
+// both strings here keeps that a decision rather than a drift.
 describe('Rhythm Nudge copy', () => {
-  it('should name the setting and describe it exactly once, for both entry points', () => {
+  it('should word the setting for Settings, where a sibling row needs describing', () => {
     expect(RHYTHM_NUDGE_LABEL).toBe('Rhythm Nudge');
     expect(RHYTHM_NUDGE_DESCRIPTION).toBe("A daily nudge when someone's due — mute it anytime");
+  });
+
+  it('should word the same setting for the dialog, where the label is the whole heading', () => {
+    expect(REACH_OUT_NUDGE_LABEL).toBe('Reach-out Nudge');
   });
 });

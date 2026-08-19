@@ -2,7 +2,7 @@ import type { Palette } from '@/constants/theme';
 
 /**
  * Props for the Today header's compact sliders button — the entry point to the
- * Reach-out rhythm editor (`RhythmNudgeDialog`).
+ * Reach-out Nudge editor (`RhythmNudgeDialog`).
  *
  * Split by platform for one reason: on web the control wants a real `title`
  * tooltip, and `react-native-web` does not forward `title` to the DOM (its

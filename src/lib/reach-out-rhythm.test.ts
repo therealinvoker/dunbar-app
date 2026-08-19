@@ -1,6 +1,5 @@
 /// <reference types="jest" />
 import {
-  CHANGE_NOTIFICATIONS_LABEL,
   customRhythmPrompt,
   parseCustomRhythmDays,
   REACH_OUT_RHYTHM_DESCRIPTION,
@@ -102,17 +101,13 @@ describe('customRhythmPrompt', () => {
   });
 });
 
-// Settings ▸ Reach-out rhythm and the Today card's dialog both render these, so
-// pinning them here keeps the two entry points from drifting apart in wording
-// the way they can't drift apart in state.
+// Settings' collapsed row is the only surface that renders these — Today's
+// dialog names itself (see `REACH_OUT_NUDGE_LABEL`). Pinned here so the row a
+// user scans for keeps the words they'd scan for.
 describe('Reach-out rhythm copy', () => {
-  it('should name and describe the section exactly once, for both entry points', () => {
+  it('should name and describe the Settings row that expands the editor', () => {
     expect(REACH_OUT_RHYTHM_LABEL).toBe('Reach-out rhythm');
     expect(REACH_OUT_RHYTHM_DESCRIPTION).toBe('Days between reach-outs for each circle');
-  });
-
-  it('should label the Today card button as the action it performs', () => {
-    expect(CHANGE_NOTIFICATIONS_LABEL).toBe('Change notifications');
   });
 });
 

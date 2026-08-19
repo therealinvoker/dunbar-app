@@ -4,31 +4,26 @@
  * master toggle that governs them.
  *
  * The editor is rendered from TWO places: Settings ▸ Notifications (the
- * collapsible section) and the Today up-to-date card's dialog. Neither owns any
- * cadence state — that lives in the circle registry, reached through
- * `useCadenceDays` / `setCadenceDaysForCircle` — so everything that COULD drift
- * between the two surfaces (the preset ladder, the summary wording, the Custom
- * prompt, how a typed day count is validated) lives here instead of being
- * written twice.
+ * collapsible section) and the Today header's dialog. Neither owns any cadence
+ * state — that lives in the circle registry, reached through `useCadenceDays` /
+ * `setCadenceDaysForCircle` — so everything that COULD drift between the two
+ * surfaces (the preset ladder, the summary wording, the Custom prompt, how a
+ * typed day count is validated) lives here instead of being written twice.
+ *
+ * The two surfaces' own CHROME is not shared, because it is not the same: the
+ * Settings row needs a heading and a sub-line to be found while scanning a list
+ * of sibling rows, and the dialog, having no siblings, does not.
  *
  * The nudge's own stored flag and copy live in `./rhythm-nudge`.
  */
 
-/** Section heading, matching the Settings row that expands the editor. */
-export const REACH_OUT_RHYTHM_LABEL = 'Reach-out rhythm';
-
-/** One-line explanation of the section, matching the same Settings row. */
-export const REACH_OUT_RHYTHM_DESCRIPTION = 'Days between reach-outs for each circle';
-
 /**
- * Name of the Today header's sliders button that opens the editor. Phrased as
- * the action it performs rather than the section's name, and kept short.
- *
- * That button is icon-only, so this string is the whole of its accessible name
- * — it is what a screen reader announces and what the web tooltip shows, and
- * nothing about the control says it otherwise.
+ * Heading and sub-line for the SETTINGS row that expands the editor. Only that
+ * row: the Today dialog is a dedicated surface and needs no section header of
+ * its own, so it renders neither (see `RhythmNudgeDialog`).
  */
-export const CHANGE_NOTIFICATIONS_LABEL = 'Change notifications';
+export const REACH_OUT_RHYTHM_LABEL = 'Reach-out rhythm';
+export const REACH_OUT_RHYTHM_DESCRIPTION = 'Days between reach-outs for each circle';
 
 /** Day presets offered as chips, in ascending order. */
 export const RHYTHM_PRESETS = [3, 7, 14, 30, 60, 90, 180, 365] as const;

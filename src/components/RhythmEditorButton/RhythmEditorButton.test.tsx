@@ -2,6 +2,7 @@
 import TestRenderer, { act } from 'react-test-renderer';
 
 import { LightColors } from '@/constants/theme';
+import { REACH_OUT_NUDGE_LABEL } from '@/lib/rhythm-nudge';
 
 import { RhythmEditorButton } from './RhythmEditorButton';
 import { RhythmEditorButton as RhythmEditorButtonWeb } from './RhythmEditorButton.web';
@@ -10,7 +11,10 @@ import type { RhythmEditorButtonProps } from './types';
 function makeProps(overrides: Partial<RhythmEditorButtonProps> = {}): RhythmEditorButtonProps {
   return {
     colors: LightColors,
-    label: 'Change notifications',
+    // The real name, not a stand-in: this control's name is invisible until you
+    // hover or listen, so pinning it here means a rename that misses a file
+    // fails a test instead of quietly leaving two names in the app.
+    label: REACH_OUT_NUDGE_LABEL,
     onPress: jest.fn(),
     testID: 'today-rhythm-editor',
     ...overrides,
@@ -36,7 +40,7 @@ describe('RhythmEditorButton (native)', () => {
 
     const button = tree.root.find((n) => n.props.accessibilityRole === 'button');
 
-    expect(button.props.accessibilityLabel).toBe('Change notifications');
+    expect(button.props.accessibilityLabel).toBe(REACH_OUT_NUDGE_LABEL);
   });
 
   it('should open the editor when pressed', () => {
@@ -75,8 +79,8 @@ describe('RhythmEditorButton (web)', () => {
 
     // The tooltip is the only wording a sighted mouse user ever gets from an
     // icon-only control, so it has to exist AND agree with the spoken name.
-    expect(button.props['aria-label']).toBe('Change notifications');
-    expect(button.props.title).toBe('Change notifications');
+    expect(button.props['aria-label']).toBe(REACH_OUT_NUDGE_LABEL);
+    expect(button.props.title).toBe(REACH_OUT_NUDGE_LABEL);
   });
 
   it('should open the editor when clicked', () => {

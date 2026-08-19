@@ -9,7 +9,7 @@ import type { RhythmEditorButtonProps } from './types';
 const SIZE = 36;
 
 /**
- * Compact icon button that opens the Reach-out rhythm editor, sitting under the
+ * Compact icon button that opens the Reach-out Nudge editor, sitting under the
  * Today header's subtitle.
  *
  * Icon-only, so the accessible name is the ONLY name it has — `label` is

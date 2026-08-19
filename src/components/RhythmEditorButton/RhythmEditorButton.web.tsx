@@ -7,7 +7,7 @@ import type { RhythmEditorButtonProps } from './types';
 const SIZE = 36;
 
 /**
- * Compact icon button that opens the Reach-out rhythm editor, sitting under the
+ * Compact icon button that opens the Reach-out Nudge editor, sitting under the
  * Today header's subtitle.
  *
  * WEB ONLY. A plain DOM `<button>` rather than a `Pressable` so it can carry a

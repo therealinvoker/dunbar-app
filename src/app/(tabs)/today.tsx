@@ -42,7 +42,7 @@ import {
 import { desktopRailInset } from '@/lib/desktop-shell';
 import { isReachedOutToday } from '@/lib/format';
 import { rhythmIntervalDays, selectFeedEligibleIds, selectReconnectFeed } from '@/lib/rhythm';
-import { CHANGE_NOTIFICATIONS_LABEL } from '@/lib/reach-out-rhythm';
+import { REACH_OUT_NUDGE_LABEL } from '@/lib/rhythm-nudge';
 // TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
 // the span since the last tab press. No-op when `UNDO_DEBUG` is off.
 import { noteScreenMount } from '@/lib/undo-debug';
@@ -999,16 +999,17 @@ export default function Today() {
     );
   };
 
-  // Entry to the Reach-out rhythm editor that lives in Settings ▸ Notifications
+  // Entry to the Reach-out Nudge editor, a slice of Settings ▸ Notifications
   // (same stored flag, same circle registry, same rows). Screen chrome, NOT card
   // content: it hangs off the header rather than the deck, so it neither
   // contributes to the fixed card height nor blinks in and out as the user pages.
   // Icon-only, which is why `label` is passed rather than defaulted — it is the
   // button's only name, spoken by screen readers and (on web) shown on hover.
+  // Named from the same constant as the dialog it opens, so the two can't drift.
   const rhythmEditorButton = (
     <RhythmEditorButton
       colors={c}
-      label={CHANGE_NOTIFICATIONS_LABEL}
+      label={REACH_OUT_NUDGE_LABEL}
       onPress={() => setRemindersDialogOpen(true)}
       testID="today-rhythm-editor"
     />

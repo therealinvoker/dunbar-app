@@ -9,11 +9,7 @@ import { TODAY_CARD_HEIGHT } from '@/components/TodayConnectCard';
 import { Spacing } from '@/constants/theme';
 import { ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { BIRTHDAY_ENABLED_SETTING, BIRTHDAY_SCOPE_SETTING } from '@/lib/birthdays';
-import {
-  CHANGE_NOTIFICATIONS_LABEL,
-  REACH_OUT_RHYTHM_DESCRIPTION,
-} from '@/lib/reach-out-rhythm';
-import { RHYTHM_NUDGE_LABEL } from '@/lib/rhythm-nudge';
+import { REACH_OUT_NUDGE_LABEL } from '@/lib/rhythm-nudge';
 import type { Person } from '@/data/types';
 import { setThemePref } from '@/hooks/use-theme';
 
@@ -599,8 +595,9 @@ describe('Today ▸ deck assembly', () => {
     // The Today header's sliders button is a SECOND entry point to the Reach-out
     // rhythm editor in Settings, not a second set of settings: it opens the same
     // master toggle (the stored `paused` flag) and the same per-circle cadence
-    // rows (the circle registry).
-    describe('Change notifications button', () => {
+    // rows (the circle registry). Button, dialog and switch all take their name
+    // from one constant, so this block naming it once covers the whole path.
+    describe('Reach-out Nudge button', () => {
       beforeEach(() => {
         mockSetSetting.mockClear();
         mockSetCadenceDaysForCircle.mockClear();
@@ -609,14 +606,14 @@ describe('Today ▸ deck assembly', () => {
 
       const openDialog = (tree: TestRenderer.ReactTestRenderer): void => {
         act(() => {
-          buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL)?.props.onPress();
+          buttonNamed(tree, REACH_OUT_NUDGE_LABEL)?.props.onPress();
         });
       };
 
       it('should offer the rhythm editor from the Today header', () => {
         const tree = render();
 
-        const button = buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL);
+        const button = buttonNamed(tree, REACH_OUT_NUDGE_LABEL);
 
         expect(button).toBeDefined();
       });
@@ -624,11 +621,11 @@ describe('Today ▸ deck assembly', () => {
       it('should live outside the fixed-height card, not within it', () => {
         const tree = render();
 
-        const inside = buttonsNamed(caughtUpCard(tree), CHANGE_NOTIFICATIONS_LABEL);
+        const inside = buttonsNamed(caughtUpCard(tree), REACH_OUT_NUDGE_LABEL);
 
         // Guard against a vacuous pass: it must be absent from the card while
         // still present on the screen, not absent from both.
-        expect(buttonsNamed(tree.root, CHANGE_NOTIFICATIONS_LABEL)).toHaveLength(1);
+        expect(buttonsNamed(tree.root, REACH_OUT_NUDGE_LABEL)).toHaveLength(1);
         expect(inside).toHaveLength(0);
       });
 
@@ -640,7 +637,7 @@ describe('Today ▸ deck assembly', () => {
         // First button on the screen: the header is the first thing rendered, and
         // this hangs off the end of it, so every card control comes after it.
         expect(names).toContain('✦ Use Dunbar Assistant');
-        expect(names[0]).toBe(CHANGE_NOTIFICATIONS_LABEL);
+        expect(names[0]).toBe(REACH_OUT_NUDGE_LABEL);
       });
 
       it('should follow the subtitle line rather than floating elsewhere in the header', () => {
@@ -651,11 +648,11 @@ describe('Today ▸ deck assembly', () => {
           .findAll(
             (node) =>
               typeof node.props.children === 'string' ||
-              node.props.accessibilityLabel === CHANGE_NOTIFICATIONS_LABEL,
+              node.props.accessibilityLabel === REACH_OUT_NUDGE_LABEL,
             { deep: false },
           )
           .map((node) => node.props.accessibilityLabel ?? String(node.props.children));
-        const at = flow.indexOf(CHANGE_NOTIFICATIONS_LABEL);
+        const at = flow.indexOf(REACH_OUT_NUDGE_LABEL);
 
         // With no layout to measure, "under the subtitle" means the subtitle is
         // the very last thing rendered before it.
@@ -672,7 +669,7 @@ describe('Today ▸ deck assembly', () => {
 
         const tree = render();
 
-        const found = buttonsNamed(tree.root, CHANGE_NOTIFICATIONS_LABEL);
+        const found = buttonsNamed(tree.root, REACH_OUT_NUDGE_LABEL);
 
         expect(collectMarkers(tree).length).toBeGreaterThan(1);
         expect(found).toHaveLength(1);
@@ -681,7 +678,7 @@ describe('Today ▸ deck assembly', () => {
       it('should hug the leading edge as a square chip rather than stretching', () => {
         const tree = render();
 
-        const flat = flatStyle(buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL));
+        const flat = flatStyle(buttonNamed(tree, REACH_OUT_NUDGE_LABEL));
 
         expect(flat.alignSelf).toBe('flex-start');
         expect(flat.width).toBe(flat.height);
@@ -690,7 +687,7 @@ describe('Today ▸ deck assembly', () => {
       it('should read as quiet chrome, not as the card own primary CTA', () => {
         const tree = render();
 
-        const flat = flatStyle(buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL));
+        const flat = flatStyle(buttonNamed(tree, REACH_OUT_NUDGE_LABEL));
         const primaryCta = flatStyle(
           buttonNamed(tree, 'Swipe to find more friends to connect with'),
         );
@@ -705,18 +702,18 @@ describe('Today ▸ deck assembly', () => {
       it('should keep the dialog closed until the button is tapped', () => {
         const tree = render();
 
-        const nudge = switchNamed(tree, RHYTHM_NUDGE_LABEL);
+        const nudge = switchNamed(tree, REACH_OUT_NUDGE_LABEL);
 
         expect(nudge).toBeUndefined();
       });
 
-      it('should open the editor with the master toggle and the same description Settings shows', () => {
+      it('should open the editor with the master toggle, named as the dialog names it', () => {
         const tree = render();
 
         openDialog(tree);
 
-        expect(switchNamed(tree, RHYTHM_NUDGE_LABEL)).toBeDefined();
-        expect(hasText(tree, REACH_OUT_RHYTHM_DESCRIPTION)).toBe(true);
+        expect(switchNamed(tree, REACH_OUT_NUDGE_LABEL)).toBeDefined();
+        expect(hasText(tree, REACH_OUT_NUDGE_LABEL)).toBe(true);
       });
 
       it('should mute by writing the same stored paused flag Settings writes', async () => {
@@ -724,7 +721,7 @@ describe('Today ▸ deck assembly', () => {
         openDialog(tree);
 
         await act(async () => {
-          switchNamed(tree, RHYTHM_NUDGE_LABEL)?.props.onPress();
+          switchNamed(tree, REACH_OUT_NUDGE_LABEL)?.props.onPress();
         });
 
         expect(mockSetSetting).toHaveBeenCalledWith('paused', '1');
@@ -736,7 +733,7 @@ describe('Today ▸ deck assembly', () => {
 
         openDialog(tree);
 
-        expect(switchNamed(tree, RHYTHM_NUDGE_LABEL)?.props.accessibilityState.checked).toBe(
+        expect(switchNamed(tree, REACH_OUT_NUDGE_LABEL)?.props.accessibilityState.checked).toBe(
           false,
         );
       });
@@ -771,7 +768,7 @@ describe('Today ▸ deck assembly', () => {
           buttonNamed(tree, 'Done')?.props.onPress();
         });
 
-        expect(switchNamed(tree, RHYTHM_NUDGE_LABEL)).toBeUndefined();
+        expect(switchNamed(tree, REACH_OUT_NUDGE_LABEL)).toBeUndefined();
       });
 
       // A11y: this repo has no jest-axe (react-test-renderer produces no DOM), so
@@ -783,16 +780,16 @@ describe('Today ▸ deck assembly', () => {
       it('should expose the button and the editor controls with accessible roles + labels', () => {
         const tree = render();
 
-        const button = buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL);
+        const button = buttonNamed(tree, REACH_OUT_NUDGE_LABEL);
         const ownText = button
           ?.findAll((child) => typeof child.props.children === 'string')
           .map((child) => String(child.props.children));
         openDialog(tree);
-        const nudge = switchNamed(tree, RHYTHM_NUDGE_LABEL);
+        const nudge = switchNamed(tree, REACH_OUT_NUDGE_LABEL);
         const chip = buttonNamed(tree, 'Inner: never');
 
         expect(button?.props.accessibilityRole).toBe('button');
-        expect(button?.props.accessibilityLabel).toBe(CHANGE_NOTIFICATIONS_LABEL);
+        expect(button?.props.accessibilityLabel).toBe(REACH_OUT_NUDGE_LABEL);
         expect(ownText).toEqual([]);
         expect(nudge?.props.accessibilityRole).toBe('switch');
         expect(nudge?.props.accessibilityState).toEqual({ checked: true, disabled: false });
@@ -1445,7 +1442,7 @@ describe('Today ▸ desktop web (rail carousel)', () => {
 
     const tree = render();
 
-    const button = buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL);
+    const button = buttonNamed(tree, REACH_OUT_NUDGE_LABEL);
 
     expect(button?.props.accessibilityRole).toBe('button');
   });
