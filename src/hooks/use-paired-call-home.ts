@@ -5,6 +5,7 @@ import { AppState, InteractionManager, Platform } from 'react-native';
 import { getUserDataVersion } from '@/data/store';
 import { noteSyncUnreachable, resetSyncUnreachable } from '@/hooks/use-sync-unreachable';
 import { runPairedCallHome, type ReviewCoords } from '@/lib/paired-callhome';
+import { noteDesktopSyncOutcome } from '@/lib/store-review';
 import { markSyncSuccess, withinPostSyncGraceAndSettled } from '@/lib/sync-recency';
 
 /**
@@ -85,6 +86,11 @@ export function usePairedCallHome(ready: boolean): void {
           // no noisier than before (see `use-sync-unreachable`).
           onUnreachable: () => noteSyncUnreachable(callHome),
         }).then((outcome) => {
+          // A sync that SUCCEEDED and actually changed something is one of the app's better moments
+          // to ask for a review. Self-gating and fire-and-forget: the trigger itself rejects a failed
+          // pass and the routine no-op that runs on every foreground return (see
+          // `syncOutcomeChangedSomething`), and the policy handles the cooldown and the cap.
+          noteDesktopSyncOutcome(outcome);
           // Arm the recency throttle after a pass that REACHED the Mac (settled/decided) OR found it
           // UNREACHABLE. Arming on unreachable is the complement to the module's dormant backoff: it
           // stops a normally-off Mac from re-running the pass on every foreground within the window,
