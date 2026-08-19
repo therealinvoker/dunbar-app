@@ -41,7 +41,6 @@ import {
   isFriendUpdateBackendConfigured,
 } from '@/lib/config';
 import { relayFetch } from '@/lib/shared-circles/relay-fetch';
-import { noteAssistantAnswerApplied } from '@/lib/store-review';
 import { getUserDisplayName } from '@/hooks/use-user-display-name';
 
 /** Settings key holding the epoch-ms of the last successful pull (throttle cursor). */
@@ -306,13 +305,8 @@ export async function pullInfoRequestAnswers(): Promise<void> {
         const data: unknown = await res.json();
         const payload = data as { status?: string; answers?: InfoAnswers };
         if (payload?.status === 'received') {
-          const fieldsApplied = await applyInfoRequestAnswer(req.id, payload.answers ?? {});
+          await applyInfoRequestAnswer(req.id, payload.answers ?? {});
           await purgeInfoRequest(req.token);
-          // Dunbar just did the thing it promises — a friend answered and their contact was updated
-          // without the user touching anything. Only when a FIELD actually changed: an answer whose
-          // every field was manually protected closes the request but changes nothing to be pleased
-          // about. Fire-and-forget and self-gating (see `@/lib/store-review`).
-          if (fieldsApplied) noteAssistantAnswerApplied();
         }
       } catch {
         // A THROWN fetch is a transport-level failure — offline, DNS, timeout, or

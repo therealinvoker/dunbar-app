@@ -147,22 +147,14 @@ export function InputDialog({
             </Pressable>
           </View>
         ) : null}
-        <Pressable
-          onPress={onCancel}
-          style={[styles.btn, styles.cancel]}
-          hitSlop={6}
-          accessibilityRole="button"
-          accessibilityLabel="Cancel">
+        <Pressable onPress={onCancel} style={[styles.btn, styles.cancel]} hitSlop={6}>
           <Body style={styles.cancelText}>Cancel</Body>
         </Pressable>
         <Pressable
           onPress={submit}
           disabled={!trimmed}
           style={[styles.btn, styles.save, !trimmed && styles.saveDisabled]}
-          hitSlop={6}
-          accessibilityRole="button"
-          accessibilityLabel={submitLabel}
-          accessibilityState={{ disabled: !trimmed }}>
+          hitSlop={6}>
           <Body style={styles.saveText}>{submitLabel}</Body>
         </Pressable>
       </View>

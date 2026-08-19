@@ -294,9 +294,8 @@ describe('TodayCarousel (web)', () => {
       );
 
       // A reflow (e.g. the browser's scroll-anchoring after a deck change) moves
-      // scrollLeft but fires NO user gesture — and lands in the moments right
-      // after our own mount scroll, so the settle must be a no-op rather than
-      // hijacking the controlled index.
+      // scrollLeft but fires NO user gesture — the settle must be a no-op so it
+      // can't hijack the controlled index.
       scrollMock.scrollLeft = 2 * (300 + 16);
       act(() => {
         byTestID(tree, TODAY_CAROUSEL_SCROLL_TESTID)?.props.onScroll();
@@ -309,86 +308,6 @@ describe('TodayCarousel (web)', () => {
     } finally {
       jest.useRealTimers();
     }
-  });
-
-  it('should follow a scroll that fires no gesture at all, long after our own last scroll', () => {
-    jest.useFakeTimers();
-    try {
-      const onActiveIndexChange = jest.fn();
-      const scrollMock = scrollNodeMock();
-      const tree = renderWeb(
-        makeProps({ activeIndex: 0, count: 4, onActiveIndexChange }),
-        scrollMock,
-      );
-
-      // Dragging the browser's own scrollbar (and the scroll the browser runs
-      // when focus tabs onto a control in an off-centre card) moves the row
-      // without dispatching wheel / pointer / touch to it — the deck visibly
-      // sits on a new card, so the indicator has to follow it there. Nothing
-      // programmatic has happened for a while, which is what separates this
-      // from the anchoring reflow above.
-      act(() => {
-        jest.advanceTimersByTime(2000);
-      });
-      scrollMock.scrollLeft = 2 * (300 + 16);
-      act(() => {
-        byTestID(tree, TODAY_CAROUSEL_SCROLL_TESTID)?.props.onScroll();
-      });
-      act(() => {
-        jest.advanceTimersByTime(120);
-      });
-
-      expect(onActiveIndexChange).toHaveBeenCalledWith(2);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it('should not re-report our own smooth scroll once it arrives, however long it glides', () => {
-    jest.useFakeTimers();
-    try {
-      const onActiveIndexChange = jest.fn();
-      const scrollMock = scrollNodeMock();
-      const tree = renderWeb(
-        makeProps({ activeIndex: 2, count: 8, onActiveIndexChange }),
-        scrollMock,
-      );
-
-      // A long programmatic glide (a dot jump across the deck) outlives the
-      // grace window, so it is the RESTING POSITION that has to identify it as
-      // ours: it comes to rest exactly on the card we asked for.
-      act(() => {
-        jest.advanceTimersByTime(2000);
-      });
-      scrollMock.scrollLeft = 2 * (300 + 16);
-      act(() => {
-        byTestID(tree, TODAY_CAROUSEL_SCROLL_TESTID)?.props.onScroll();
-      });
-      act(() => {
-        jest.advanceTimersByTime(120);
-      });
-
-      expect(onActiveIndexChange).not.toHaveBeenCalled();
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it('should paint no scrollbar under the card band', () => {
-    const tree = renderWeb(makeProps({ activeIndex: 0, count: 4 }));
-
-    const css = tree.root
-      .findAll((n) => n.type === 'style')
-      .map((n) => String(n.children))
-      .join('\n');
-    const scrollRow = byTestID(tree, TODAY_CAROUSEL_SCROLL_TESTID);
-
-    // Chrome painted a bar beneath the cards for what is deliberate carousel
-    // overflow. The bar goes; the scrolling — and the snap that makes it page
-    // one card at a time — stays.
-    expect(css).toContain('.tdc-scroll::-webkit-scrollbar{display:none}');
-    expect(css).toContain('scrollbar-width:none');
-    expect(scrollRow?.props.style.overflowX).toBe('auto');
   });
 
   it('should grow the deck when a user swipe settles on the last loaded card while growable', () => {

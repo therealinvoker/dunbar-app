@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ChevronNav } from '@/components/ChevronNav/ChevronNav.web';
 import { Spacing } from '@/constants/theme';
+import type { Palette } from '@/constants/theme';
 
 import type { TodayCarouselProps } from './types';
 
@@ -41,32 +42,16 @@ const MAX_DOTS = 7;
 /** Debounce (ms) after horizontal scrolling stops before the settled card is reported. */
 const SETTLE_MS = 90;
 
-/**
- * How long after one of OUR OWN scrolls a gesture-less settle is still assumed
- * to be that scroll (or the reflow around it) rather than the user. Comfortably
- * longer than a smooth `scrollTo` glide plus {@link SETTLE_MS}, and short enough
- * that a later hands-on scroll is believed. See {@link handleScroll}.
- */
-const PROGRAMMATIC_GRACE_MS = 500;
-
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-/**
- * Scoped structural CSS: no scrollbar under the card band.
- *
- * The row scrolls horizontally BY DESIGN — a carousel's content is always wider
- * than the window — so the browser painted a bar beneath the cards, which reads
- * in the desktop app as a stray browser artefact rather than part of the deck.
- * This hides the bar, not the capability: the row still scrolls by trackpad,
- * drag and keyboard, and the deck's own ‹ › chevrons and clickable dots remain
- * the visible affordances. Nothing here suppresses an UNINTENDED overflow — the
- * page itself has none; this element is the only scrollable one on the screen.
- */
-function scrollbarCss(): string {
-  return `.tdc-scroll{scrollbar-width:none;-ms-overflow-style:none}
-.tdc-scroll::-webkit-scrollbar{display:none}`;
+/** Scoped structural CSS: a thin, subtle scrollbar so the band reads as a clean carousel. */
+function scrollbarCss(c: Palette, isDark: boolean): string {
+  if (!isDark) return '';
+  return `.tdc-scroll::-webkit-scrollbar{height:8px}
+.tdc-scroll::-webkit-scrollbar-thumb{background:${c.borderStrong};border-radius:999px}
+.tdc-scroll::-webkit-scrollbar-track{background:transparent}`;
 }
 
 /**
@@ -92,6 +77,7 @@ export function TodayCarousel({
   renderItem,
   itemKey,
   colors: c,
+  isDark,
   header,
   railInset,
   canGrowPastEnd,
@@ -135,13 +121,6 @@ export function TodayCarousel({
   // after an async data load can never hijack the controlled index. Reset once a
   // settle is consumed; a subsequent gesture re-arms it via the pointer handlers.
   const userScrollingRef = useRef(false);
-  // Where — and when — our own `scrollToIndex` last parked the row. A settle
-  // that arrives with no gesture flag is judged against these: if the row is
-  // resting on the card we asked for, or we asked only moments ago, it is our
-  // scroll (or the reflow around it) and is ignored; otherwise SOMETHING moved
-  // the deck and the dots have to follow it. See {@link handleScroll}.
-  const programmaticIndexRef = useRef(activeIndex);
-  const programmaticAtRef = useRef(0);
   // The deck size the carousel last aligned to, so a change in `count` (the deck
   // composition changed — e.g. birthday/daily cards arrived and were prepended)
   // can re-assert the controlled index rather than following the anchored scroll.
@@ -197,8 +176,6 @@ export function TodayCarousel({
       const el = scrollRowRef.current;
       if (!el) return;
       const left = index * measurePitch();
-      programmaticIndexRef.current = index;
-      programmaticAtRef.current = Date.now();
       if (typeof el.scrollTo === 'function') {
         el.scrollTo({ left, behavior: smooth ? 'smooth' : 'auto' });
       } else if (typeof el.scrollLeft === 'number') {
@@ -238,34 +215,19 @@ export function TodayCarousel({
   );
 
   // Arm the settle handler: a real user scroll gesture is starting (a trackpad
-  // wheel, a pointer drag, or a touch pan). This is the FAST path for believing
-  // a settle — programmatic scrolls and the anchoring reflow never fire these —
-  // but not the only one, since the gestures that reach this row are not the
-  // only way a user can move it (see `handleScroll`).
+  // wheel, a scrollbar drag, or a touch pan). Bound to the scroll row so ONLY
+  // user-initiated scrolls can later report a settled card — programmatic
+  // scrolls and the browser's anchoring reflow never fire these.
   const markUserScroll = useCallback(() => {
     userScrollingRef.current = true;
   }, []);
 
   // Native horizontal scroll = swipe/pan. Debounced to the SETTLE point (fires
   // only once scrolling stops) so a trackpad swipe reports the newly centered
-  // card back as the active index.
-  //
-  // Whether to BELIEVE a settle is the whole subtlety here. A real gesture sets
-  // `userScrollingRef` via the handlers below and is always believed. But a
-  // gesture flag alone is not enough in either direction:
-  //
-  //  · Some genuine user scrolls fire no wheel/pointer/touch event on this row
-  //    at all — dragging the browser's own scrollbar, or the scroll the browser
-  //    performs when focus tabs onto a control in an off-centre card. Ignoring
-  //    those stranded the dots and `aria-current` on the old card while the deck
-  //    visibly sat on another one.
-  //  · Our own `scrollTo` and the reflow around an async deck-prepend must still
-  //    never feed back and hijack the controlled index.
-  //
-  // So an unflagged settle is measured against our last programmatic scroll:
-  // resting on the card we asked for, or landing within PROGRAMMATIC_GRACE_MS of
-  // asking, means it was ours. Anything else moved the deck without us, and the
-  // indicator follows the cards rather than the other way round.
+  // card back as the active index. A settle is trusted ONLY when it follows a
+  // real user gesture (`userScrollingRef`); our own programmatic scrolls and the
+  // scroll-anchoring reflow after an async deck-prepend never set that flag, so
+  // they can't feed back and hijack the controlled index.
   //
   // A user swipe that reaches the last loaded card also GROWS the deck — exactly
   // like the › chevron's `handleNext` — so swiping/dragging to the end pulls in
@@ -274,14 +236,11 @@ export function TodayCarousel({
   const handleScroll = useCallback(() => {
     if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
     settleTimerRef.current = setTimeout(() => {
+      if (!userScrollingRef.current) return;
+      userScrollingRef.current = false;
       const el = scrollRowRef.current;
       if (!el || typeof el.scrollLeft !== 'number') return;
       const nearest = clamp(Math.round(el.scrollLeft / measurePitch()), 0, Math.max(0, count - 1));
-      const ours =
-        nearest === programmaticIndexRef.current ||
-        Date.now() - programmaticAtRef.current < PROGRAMMATIC_GRACE_MS;
-      if (!userScrollingRef.current && ours) return;
-      userScrollingRef.current = false;
       if (nearest !== activeIndexRef.current) onActiveIndexChange(nearest);
       // Landing WITHIN ONE card of the last loaded card (not just ON it) while
       // the feed can still grow extends the deck early, so the next card already
@@ -333,7 +292,7 @@ export function TodayCarousel({
         color: c.ink,
         fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif',
       }}>
-      <style>{scrollbarCss()}</style>
+      <style>{scrollbarCss(c, isDark)}</style>
 
       {header ? (
         <div style={{ padding: '16px 20px 8px', paddingLeft: leadingPadCss }}>{header}</div>

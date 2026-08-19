@@ -21,7 +21,6 @@ import {
 } from '@/lib/db-handoff';
 import { parseHostsParam } from '@/lib/full-db-wire';
 import { seedMergedDigestForFreshPair } from '@/lib/paired-callhome';
-import { noteDevicePaired } from '@/lib/store-review';
 import { markSyncSuccess } from '@/lib/sync-recency';
 import { writePairedDesktop } from '@/lib/paired-desktop';
 import { CIRCLE_RESOLUTION_ALL } from '@/lib/db-merge';
@@ -190,17 +189,11 @@ export default function ImportFromMac() {
   // Pairing is now AUTOMATIC (no opt-in prompt): a successful connect+converge always persists the
   // pairing so the phone can auto-call-home on open from then on. Native-only (web has no on-device
   // pairing record) and idempotent — a re-pair of an already-paired device just refreshes the record.
-  //
-  // Returns whether a pairing record was actually WRITTEN, which is also the review prompt's first
-  // precondition (see the `noteDevicePaired` call below). Both early returns are real non-pairings:
-  // the desktop's embedded web export keeps no on-device record, and a scan with no token never had
-  // a peer to pair with.
-  const persistPairing = (): boolean => {
-    if (Platform.OS === 'web') return false;
+  const persistPairing = () => {
+    if (Platform.OS === 'web') return;
     const { host, port, token } = resolvedCoords.current;
-    if (!token) return false;
+    if (!token) return;
     writePairedDesktop({ host: host ? String(host) : null, port, token: String(token), peerLabel: 'your Mac' });
-    return true;
   };
 
   // Prime the paired call-home DIGEST PROBE right after a fresh pairing's first merge+apply. Without
@@ -264,7 +257,7 @@ export default function ImportFromMac() {
       setPhase((p) => (p.status === 'sync-done' ? { ...p, finishing: false } : p));
       // Pairing is automatic: the connect+converge succeeded and the union is committed, so ALWAYS
       // persist the pairing now (no separate opt-in). From here the phone auto-calls-home on open.
-      const paired = persistPairing();
+      persistPairing();
       // …and seed the call-home digest probe from the body we just merged, so that first auto-call-home
       // can take the cheap `/sync-digest.json` fast path instead of a full seeding pull. Must follow
       // `persistPairing` (the persisted write is guarded by `isPaired()`).
@@ -327,11 +320,6 @@ export default function ImportFromMac() {
             stopScannerServer();
           }
           settle(ok ? 'ok' : 'manual');
-          // The pairing is complete END TO END: committed here, persisted as a pairing, and the Mac
-          // has taken our union too. Only now is the screen a clean success rather than an instruction
-          // to go finish up elsewhere, so only now may it spend a review ask. Fire-and-forget; the
-          // cooldown, the yearly cap and the day-one guard all live in `@/lib/store-review`.
-          if (ok && paired) noteDevicePaired();
         } catch {
           stopScannerServer();
           settle('manual');

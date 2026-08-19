@@ -35,16 +35,6 @@ jest.mock('@/hooks/use-sync-unreachable', () => ({
   resetSyncUnreachable: () => mockResetSyncUnreachable(),
 }));
 
-// Syncing no longer feeds the review prompt at ALL — that trigger moved to PAIRING (`app/import.tsx`).
-// Every trigger the policy exports is spied so re-wiring ANY of them back into this hook fails here,
-// rather than quietly shipping an ask on a background pass the user never asked for.
-const mockStoreReviewTriggers = {
-  noteCaughtUpReached: jest.fn(),
-  noteAssistantAnswerApplied: jest.fn(),
-  noteDevicePaired: jest.fn(),
-};
-jest.mock('@/lib/store-review', () => mockStoreReviewTriggers);
-
 // Drive `useRouter()`'s reference from the test so we can simulate expo-router handing back a NEW object
 // on navigation (the regression's root cause). `mock`-prefixed names are allowed in a jest.mock factory.
 const mockPush = jest.fn();
@@ -85,7 +75,6 @@ describe('usePairedCallHome', () => {
     mockRemove.mockClear();
     mockNoteSyncUnreachable.mockClear();
     mockResetSyncUnreachable.mockClear();
-    for (const trigger of Object.values(mockStoreReviewTriggers)) trigger.mockClear();
     mockRouter = { push: mockPush };
     appStateListener = null;
 
@@ -519,43 +508,6 @@ describe('usePairedCallHome', () => {
       await flushSync();
 
       expect(mockResetSyncUnreachable).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('review prompt', () => {
-    /** Let the `.then` that reacts to the resolved outcome run. */
-    const flushSync = async () => {
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-    };
-
-    // Every outcome the orchestration can settle on, including the one that USED to earn an ask
-    // (`decided`/`auto-apply` — a background pass that silently changed data the user never asked to
-    // change) and the failure that must never earn one.
-    const OUTCOMES = [
-      { status: 'decided', decision: 'auto-apply' },
-      { status: 'decided', decision: 'noop' },
-      { status: 'decided', decision: 'prompt-conflicts' },
-      { status: 'unchanged' },
-      { status: 'pushed-only' },
-      { status: 'unreachable' },
-      { status: 'not-paired' },
-      { status: 'already-running' },
-    ];
-
-    it('should never ask for a review off a sync pass, whatever the outcome', async () => {
-      for (const outcome of OUTCOMES) {
-        mockRunPairedCallHome.mockResolvedValue(outcome);
-
-        mountHost(true);
-        await flushSync();
-      }
-
-      expect(mockStoreReviewTriggers.noteDevicePaired).not.toHaveBeenCalled();
-      expect(mockStoreReviewTriggers.noteCaughtUpReached).not.toHaveBeenCalled();
-      expect(mockStoreReviewTriggers.noteAssistantAnswerApplied).not.toHaveBeenCalled();
     });
   });
 });

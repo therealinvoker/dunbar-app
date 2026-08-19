@@ -110,11 +110,66 @@ export function normalizeRoute(pathname: string): string {
 }
 
 /**
- * Record a screen view as its route TEMPLATE only. The single property is
- * `screen` — no raw ids, tokens or query params ever leave the device.
+ * Human-readable labels for the normalized routes PostHog shows most often, so
+ * the "URL / SCREEN" column reads "Today" instead of "/today". Keyed by the
+ * GROUP-STRIPPED route (see {@link screenName}) so it matches whether Expo
+ * Router hands us `/today` or `/(tabs)/today`.
+ */
+const SCREEN_LABELS: Record<string, string> = {
+  '/': 'Home',
+  '/today': 'Today',
+  '/circles': 'Circles',
+  '/insights': 'Insights',
+  '/settings': 'Settings',
+  '/person/[id]': 'Person',
+};
+
+/** Title-case one route segment: strip `[]`, split on `-`/`_`, capitalize words. */
+function titleCaseSegment(segment: string): string {
+  return segment
+    .replace(/^\[/, '')
+    .replace(/\]$/, '')
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+/**
+ * A friendly, human-readable name for a normalized route, for PostHog's
+ * `$screen_name` (the "URL / SCREEN" column). Expo Router group segments like
+ * `(tabs)` are dropped first, then: a curated label if we have one, an
+ * `Onboarding: <Step>` label for onboarding routes, otherwise a Title-Cased
+ * fallback from the last static segment (parameters like `[id]` are ignored).
+ * Pure and unit-tested alongside {@link normalizeRoute}.
+ */
+export function screenName(route: string): string {
+  const segments = route
+    .split('/')
+    .filter(Boolean)
+    .filter((segment) => !(segment.startsWith('(') && segment.endsWith(')')));
+  const cleaned = `/${segments.join('/')}`;
+
+  if (SCREEN_LABELS[cleaned]) return SCREEN_LABELS[cleaned];
+
+  if (segments[0] === 'onboarding') {
+    const step = segments[1];
+    return step ? `Onboarding: ${titleCaseSegment(step)}` : 'Onboarding';
+  }
+
+  const named = [...segments].reverse().find((segment) => !segment.startsWith('['));
+  return named ? titleCaseSegment(named) : 'Home';
+}
+
+/**
+ * Record a screen view as its route TEMPLATE only. `screen` carries the route
+ * template (no raw ids, tokens or query params ever leave the device) and
+ * `$screen_name` carries a human-readable label so PostHog's "URL / SCREEN"
+ * column shows real names instead of blanks.
  */
 export function trackScreen(pathname: string): void {
-  void captureEvent('screen_view', { screen: normalizeRoute(pathname) });
+  const screen = normalizeRoute(pathname);
+  void captureEvent('screen_view', { screen, $screen_name: screenName(screen) });
 }
 
 /**

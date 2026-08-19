@@ -9,7 +9,6 @@ import { TODAY_CARD_HEIGHT } from '@/components/TodayConnectCard';
 import { Spacing } from '@/constants/theme';
 import { ASSISTANT_INTRO_TITLE } from '@/lib/assistant-intro';
 import { BIRTHDAY_ENABLED_SETTING, BIRTHDAY_SCOPE_SETTING } from '@/lib/birthdays';
-import { REACH_OUT_NUDGE_LABEL } from '@/lib/rhythm-nudge';
 import type { Person } from '@/data/types';
 import { setThemePref } from '@/hooks/use-theme';
 
@@ -70,22 +69,12 @@ jest.mock('@/hooks/use-assistant', () => ({
   useAssistant: () => ({ startAssistant: mockStartAssistant, dialog: null }),
 }));
 
-// Persisting settings / cadence is I/O; capture the writes so the caught-up
-// card's reminders dialog can be shown to write the SAME stored `paused` flag and
-// the SAME circle registry Settings does.
-const mockSetSetting = jest.fn();
-const mockSetCadenceDaysForCircle = jest.fn();
 jest.mock('@/data/repository', () => ({
   recordSkip: jest.fn(),
   // Consumed by use-theme when it resolves the active palette.
   getSettingSync: () => undefined,
-  setSetting: (...args: unknown[]) => mockSetSetting(...args),
-  setCadenceDaysForCircle: (...args: unknown[]) => mockSetCadenceDaysForCircle(...args),
+  setSetting: jest.fn(),
 }));
-
-// Rescheduling the daily nudge after a mute is native I/O; keep it a no-op so
-// the dialog's write path doesn't reach expo-notifications.
-jest.mock('@/lib/notifications', () => ({ syncDailyNudgeFromSettings: jest.fn() }));
 
 let mockNudges: Person[] = [];
 let mockPeople: Person[] = [];
@@ -93,14 +82,10 @@ let mockPeople: Person[] = [];
 // gate: enable flag + per-circle scope). Absent keys resolve to their defaults
 // (birthday reminders default ON), matching the real settings behaviour.
 let mockSettings: Record<string, string | undefined> = {};
-// Per-circle cadence for the reminders dialog's circle rows (the circle registry,
-// not the settings table).
-let mockCadenceDays: Record<string, number> = {};
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useTodayData: () => ({ nudges: mockNudges }),
   usePeople: () => mockPeople,
   useSetting: (key: string) => mockSettings[key],
-  useCadenceDays: () => mockCadenceDays,
 }));
 
 // Drive the deep-link focus param (`/(tabs)/today?focusPerson=<id>`) from tests.
@@ -173,20 +158,6 @@ jest.mock('react-native-gesture-handler', () => {
 
 const CAUGHT_UP_TITLE = "Great job, you're up to date.";
 
-/**
- * Rendered height of the caught-up card's content stack at the narrowest phone
- * width we support (375pt — iPhone SE), where the title, the swipe CTA, and the
- * assistant paragraph all wrap to their most lines.
- *
- * MEASURED, not derived: taken with `getBoundingClientRect()` in headless Chrome
- * against a real `expo export --platform web` build, viewport 375x667. Its parts
- * were 72 (2-line title) + 64 (2-line CTA) + 140 (7-line assistant paragraph) +
- * 46 (assistant button) + 52 of margins + 36 of gaps.
- *
- * Re-measure if that stack's copy or spacing changes.
- */
-const MEASURED_CAUGHT_UP_CONTENT_HEIGHT = 410;
-
 /** Primary CTA on the merged caught-up card: advances the pager into the feed. */
 const SWIPE_CTA_LABEL = 'Swipe to find more friends to connect with';
 /** Secondary CTA on the merged caught-up card: opens the info assistant. */
@@ -214,98 +185,6 @@ function findButtonByLabel(
   };
   const buttons = tree.root.findAll((node) => node.props.accessibilityRole === 'button');
   return buttons.find(containsLabel);
-}
-
-/**
- * Every accessible button under `scope` whose accessible NAME is `label`.
- *
- * Scoped, unlike {@link buttonNamed}, so a test can ask where on the screen a
- * button is — inside the deck's card or outside it. `deep: false` stops at the
- * outermost match so a Pressable and the host View it renders (inheriting the
- * same props) count once, not twice.
- */
-function buttonsNamed(
-  scope: TestRenderer.ReactTestInstance,
-  label: string,
-): TestRenderer.ReactTestInstance[] {
-  return scope.findAll(
-    (node) =>
-      node.props.accessibilityRole === 'button' && node.props.accessibilityLabel === label,
-    { deep: false },
-  );
-}
-
-/**
- * The button whose accessible NAME is exactly `label` (an unambiguous match).
- * `deep: false` stops at the outermost match, so a Pressable and the host View it
- * renders (which inherits the same accessibility props) count once, not twice.
- */
-function buttonNamed(
-  tree: TestRenderer.ReactTestRenderer,
-  label: string,
-): TestRenderer.ReactTestInstance | undefined {
-  return tree.root.findAll(
-    (node) =>
-      node.props.accessibilityRole === 'button' && node.props.accessibilityLabel === label,
-    { deep: false },
-  )[0];
-}
-
-/**
- * Every button's name in render order — its accessible name when it has one, else
- * its visible label. Lets a test assert where a button sits in the card's stack.
- */
-function buttonNames(tree: TestRenderer.ReactTestRenderer): (string | undefined)[] {
-  return tree.root
-    .findAll((node) => node.props.accessibilityRole === 'button', { deep: false })
-    .map(
-      (node) =>
-        node.props.accessibilityLabel ??
-        node.findAll((child) => typeof child.props.children === 'string')[0]?.props.children,
-    );
-}
-
-/**
- * The caught-up card's surface: the node that both flattens to the deck's fixed
- * card height AND wraps the caught-up title. Lets a test ask what is (and isn't)
- * inside the card as opposed to elsewhere on the screen.
- */
-function caughtUpCard(tree: TestRenderer.ReactTestRenderer): TestRenderer.ReactTestInstance {
-  return tree.root.find((node) => {
-    const flat = StyleSheet.flatten(node.props.style) as { height?: number } | undefined;
-    return (
-      !!flat &&
-      flat.height === TODAY_CARD_HEIGHT &&
-      node.findAll((d) => d.props.children === CAUGHT_UP_TITLE).length > 0
-    );
-  });
-}
-
-/**
- * A button's resolved style as one flat object. `Pressable` takes its style as a
- * function of press state, so it has to be called before the array can be merged.
- */
-function flatStyle(button: TestRenderer.ReactTestInstance | undefined): Record<string, unknown> {
-  const style = button?.props.style;
-  const resolved = typeof style === 'function' ? style({ pressed: false }) : style;
-  return Object.assign({}, ...[resolved].flat(Infinity).filter(Boolean)) as Record<string, unknown>;
-}
-
-/** The switch whose accessible NAME is exactly `label`. */
-function switchNamed(
-  tree: TestRenderer.ReactTestRenderer,
-  label: string,
-): TestRenderer.ReactTestInstance | undefined {
-  return tree.root.findAll(
-    (node) =>
-      node.props.accessibilityRole === 'switch' && node.props.accessibilityLabel === label,
-    { deep: false },
-  )[0];
-}
-
-/** Whether any rendered node's text content is exactly `text`. */
-function hasText(tree: TestRenderer.ReactTestRenderer, text: string): boolean {
-  return tree.root.findAll((node) => node.props.children === text).length > 0;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -515,23 +394,6 @@ describe('Today ▸ deck assembly', () => {
       expect(matchedHeightCards.length).toBeGreaterThan(0);
     });
 
-    it('should leave the caught-up stack room to fit inside that fixed height', () => {
-      const tree = render();
-
-      // react-test-renderer performs no layout, so the content height can't be
-      // read here — it was measured in headless Chrome against a real
-      // `expo export --platform web` build at 375x667 (see the constant). What
-      // this guards is the half that IS knowable from the tree: the card's own
-      // vertical padding eats into that budget, and pushing it back up (it was
-      // 40 once) silently clips the stack.
-      const flat = StyleSheet.flatten(caughtUpCard(tree).props.style) as {
-        paddingVertical?: number;
-      };
-      const budget = TODAY_CARD_HEIGHT - 2 * (flat.paddingVertical ?? 0);
-
-      expect(budget).toBeGreaterThanOrEqual(MEASURED_CAUGHT_UP_CONTENT_HEIGHT);
-    });
-
     it('should mark the assistant CTA with the ✦ sparkle glyph', () => {
       const tree = render();
 
@@ -590,211 +452,6 @@ describe('Today ▸ deck assembly', () => {
       // The primary CTA jumps to the first reconnect card (index 1). The active
       // dot must now track that feed page rather than staying on the caught-up dot.
       expect(activeIndex).toBeGreaterThan(0);
-    });
-
-    // The Today header's sliders button is a SECOND entry point to the Reach-out
-    // rhythm editor in Settings, not a second set of settings: it opens the same
-    // master toggle (the stored `paused` flag) and the same per-circle cadence
-    // rows (the circle registry). Button, dialog and switch all take their name
-    // from one constant, so this block naming it once covers the whole path.
-    describe('Reach-out Nudge button', () => {
-      beforeEach(() => {
-        mockSetSetting.mockClear();
-        mockSetCadenceDaysForCircle.mockClear();
-        mockCadenceDays = {};
-      });
-
-      const openDialog = (tree: TestRenderer.ReactTestRenderer): void => {
-        act(() => {
-          buttonNamed(tree, REACH_OUT_NUDGE_LABEL)?.props.onPress();
-        });
-      };
-
-      it('should offer the rhythm editor from the Today header', () => {
-        const tree = render();
-
-        const button = buttonNamed(tree, REACH_OUT_NUDGE_LABEL);
-
-        expect(button).toBeDefined();
-      });
-
-      it('should live outside the fixed-height card, not within it', () => {
-        const tree = render();
-
-        const inside = buttonsNamed(caughtUpCard(tree), REACH_OUT_NUDGE_LABEL);
-
-        // Guard against a vacuous pass: it must be absent from the card while
-        // still present on the screen, not absent from both.
-        expect(buttonsNamed(tree.root, REACH_OUT_NUDGE_LABEL)).toHaveLength(1);
-        expect(inside).toHaveLength(0);
-      });
-
-      it('should sit under the header subtitle, above the deck', () => {
-        const tree = render();
-
-        const names = buttonNames(tree);
-
-        // First button on the screen: the header is the first thing rendered, and
-        // this hangs off the end of it, so every card control comes after it.
-        expect(names).toContain('✦ Use Dunbar Assistant');
-        expect(names[0]).toBe(REACH_OUT_NUDGE_LABEL);
-      });
-
-      it('should follow the subtitle line rather than floating elsewhere in the header', () => {
-        const tree = render();
-
-        // Everything that carries wording, plus the button, in render order.
-        const flow = tree.root
-          .findAll(
-            (node) =>
-              typeof node.props.children === 'string' ||
-              node.props.accessibilityLabel === REACH_OUT_NUDGE_LABEL,
-            { deep: false },
-          )
-          .map((node) => node.props.accessibilityLabel ?? String(node.props.children));
-        const at = flow.indexOf(REACH_OUT_NUDGE_LABEL);
-
-        // With no layout to measure, "under the subtitle" means the subtitle is
-        // the very last thing rendered before it.
-        expect(at).toBeGreaterThan(0);
-        expect(flow[at - 1]).toContain('caught up — swipe');
-      });
-
-      it('should render once for the screen, not once per mounted card', () => {
-        // A day with someone actually due, so the deck opens on a person card and
-        // mounts several more behind it. Were the button still card content it
-        // would multiply with the deck; as screen chrome there is exactly one.
-        mockNudges = [makePerson('due', 'Due Friend', { circle: 'inner' })];
-        mockPeople = [...mockNudges];
-
-        const tree = render();
-
-        const found = buttonsNamed(tree.root, REACH_OUT_NUDGE_LABEL);
-
-        expect(collectMarkers(tree).length).toBeGreaterThan(1);
-        expect(found).toHaveLength(1);
-      });
-
-      it('should hug the leading edge as a square chip rather than stretching', () => {
-        const tree = render();
-
-        const flat = flatStyle(buttonNamed(tree, REACH_OUT_NUDGE_LABEL));
-
-        expect(flat.alignSelf).toBe('flex-start');
-        expect(flat.width).toBe(flat.height);
-      });
-
-      it('should read as quiet chrome, not as the card own primary CTA', () => {
-        const tree = render();
-
-        const flat = flatStyle(buttonNamed(tree, REACH_OUT_NUDGE_LABEL));
-        const primaryCta = flatStyle(
-          buttonNamed(tree, 'Swipe to find more friends to connect with'),
-        );
-
-        // A bordered surface chip, NOT the accent the deck's own CTA wears —
-        // compared against that button's resolved token, never a literal.
-        expect(typeof flat.backgroundColor).toBe('string');
-        expect(flat.backgroundColor).not.toBe(primaryCta.backgroundColor);
-        expect(flat.borderWidth).toBe(1);
-      });
-
-      it('should keep the dialog closed until the button is tapped', () => {
-        const tree = render();
-
-        const nudge = switchNamed(tree, REACH_OUT_NUDGE_LABEL);
-
-        expect(nudge).toBeUndefined();
-      });
-
-      it('should open the editor with the master toggle, named as the dialog names it', () => {
-        const tree = render();
-
-        openDialog(tree);
-
-        expect(switchNamed(tree, REACH_OUT_NUDGE_LABEL)).toBeDefined();
-        expect(hasText(tree, REACH_OUT_NUDGE_LABEL)).toBe(true);
-      });
-
-      it('should mute by writing the same stored paused flag Settings writes', async () => {
-        const tree = render();
-        openDialog(tree);
-
-        await act(async () => {
-          switchNamed(tree, REACH_OUT_NUDGE_LABEL)?.props.onPress();
-        });
-
-        expect(mockSetSetting).toHaveBeenCalledWith('paused', '1');
-      });
-
-      it('should open showing Off for a user already muted from Settings', () => {
-        mockSettings.paused = '1';
-        const tree = render();
-
-        openDialog(tree);
-
-        expect(switchNamed(tree, REACH_OUT_NUDGE_LABEL)?.props.accessibilityState.checked).toBe(
-          false,
-        );
-      });
-
-      it('should carry the per-circle cadence rows, writing to the shared registry', () => {
-        const tree = render();
-        openDialog(tree);
-
-        act(() => {
-          buttonNamed(tree, 'Inner: every 14 days')?.props.onPress();
-        });
-
-        expect(mockSetCadenceDaysForCircle).toHaveBeenCalledWith('inner', 14);
-      });
-
-      it('should open showing the cadence a circle already has in Settings', () => {
-        mockCadenceDays = { inner: 90 };
-        const tree = render();
-
-        openDialog(tree);
-
-        expect(
-          buttonNamed(tree, 'Inner: every 90 days')?.props.accessibilityState.selected,
-        ).toBe(true);
-      });
-
-      it('should dismiss the dialog when Done is pressed', () => {
-        const tree = render();
-        openDialog(tree);
-
-        act(() => {
-          buttonNamed(tree, 'Done')?.props.onPress();
-        });
-
-        expect(switchNamed(tree, REACH_OUT_NUDGE_LABEL)).toBeUndefined();
-      });
-
-      // A11y: this repo has no jest-axe (react-test-renderer produces no DOM), so
-      // the accessibility contract is asserted structurally. The button is
-      // icon-only now, which is the whole risk of the change: it renders no text
-      // at all, so an explicit name is the ONLY thing standing between a screen
-      // reader user and an unlabelled button. The editor it opens exposes a named
-      // switch and named cadence chips that report their own state.
-      it('should expose the button and the editor controls with accessible roles + labels', () => {
-        const tree = render();
-
-        const button = buttonNamed(tree, REACH_OUT_NUDGE_LABEL);
-        const ownText = button
-          ?.findAll((child) => typeof child.props.children === 'string')
-          .map((child) => String(child.props.children));
-        openDialog(tree);
-        const nudge = switchNamed(tree, REACH_OUT_NUDGE_LABEL);
-        const chip = buttonNamed(tree, 'Inner: never');
-
-        expect(button?.props.accessibilityRole).toBe('button');
-        expect(button?.props.accessibilityLabel).toBe(REACH_OUT_NUDGE_LABEL);
-        expect(ownText).toEqual([]);
-        expect(nudge?.props.accessibilityRole).toBe('switch');
-        expect(nudge?.props.accessibilityState).toEqual({ checked: true, disabled: false });
-        expect(chip?.props.accessibilityRole).toBe('button');
-      });
     });
   });
 
@@ -1429,22 +1086,6 @@ describe('Today ▸ desktop web (rail carousel)', () => {
     expect(advanceButton).toBeDefined();
     expect(swipeButton).toBeUndefined();
     expect(assistantButton).toBeDefined();
-  });
-
-  // The same source ships as the desktop app's Expo Web export, so the header
-  // control has to survive the carousel branch too (the editor it opens swaps
-  // the native Modal for the web `Dialog` primitive there). Jest resolves the
-  // button's NATIVE implementation here, as it does for every module without an
-  // explicit `.web` mock; the web sibling's own tooltip and markup are covered
-  // in `RhythmEditorButton.test.tsx`.
-  it('should carry the rhythm editor button in the carousel branch too', () => {
-    seedFeed();
-
-    const tree = render();
-
-    const button = buttonNamed(tree, REACH_OUT_NUDGE_LABEL);
-
-    expect(button?.props.accessibilityRole).toBe('button');
   });
 
   it('should disable Prev on the first item and enable Next', () => {
