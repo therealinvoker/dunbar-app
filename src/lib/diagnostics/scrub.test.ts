@@ -358,6 +358,100 @@ describe('setRedactionVocabulary — exact known names', () => {
   });
 });
 
+// ── Non-ASCII / accented / non-Latin names ───────────────────────────────────
+// The original rules were ASCII-only: the vocabulary wrapped each entry in `\b…\b`
+// and the capitalization regexes started at `[A-Z]` with no `u` flag, so a name
+// carrying an accent, a combining mark or a non-Latin script walked straight through
+// (`for José García` used to leak the trailing `é`/`ía`, and `Владимир` was not
+// touched at all). These pin the Unicode-aware forms.
+//
+// A combining-mark fixture built by hand so the assertion actually exercises `\p{M}`
+// rather than a precomposed single codepoint: `e` + COMBINING CIRCUMFLEX + COMBINING
+// TILDE spells the `ễ` of `Nguyễn`.
+const NGUYEN_DECOMPOSED = 'Nguye\u0302\u0303n';
+const COMBINING_MARK_RE = /[\u0300-\u036f]/;
+
+describe('scrubText — accented and non-Latin names (capitalization heuristic)', () => {
+  it('redacts an accented Latin name after a preposition, with no accented tail leaking', () => {
+    const out = scrubText('no touchpoint match for José');
+    expect(out).toBe('no touchpoint match for [name]');
+    expect(out).not.toContain('José');
+    expect(out).not.toMatch(/os[eé]/i);
+  });
+
+  it('redacts BOTH tokens of an accented full name fully (the reported leak)', () => {
+    const out = scrubText('invalid address for José García');
+    expect(out).toBe('invalid address for [name]');
+    // The bug this fixes: the ASCII tail stopped at the accent, leaking `é`/`ía`.
+    expect(out).not.toMatch(/[éí]/);
+    expect(out).not.toMatch(/os|arc/i);
+  });
+
+  it('redacts a combining-mark name without leaving the combining marks behind', () => {
+    const out = scrubText(`no cadence for ${NGUYEN_DECOMPOSED}`);
+    expect(out).toBe('no cadence for [name]');
+    expect(out).not.toMatch(COMBINING_MARK_RE);
+  });
+
+  it('redacts a Cyrillic capitalized name mid-sentence', () => {
+    const out = scrubText('could not resolve circle owner Владимир in the local graph');
+    expect(out).toBe('could not resolve circle owner [name] in the local graph');
+    expect(out).not.toContain('Владимир');
+  });
+
+  it('redacts a French-accented name and a two-word accented run', () => {
+    expect(scrubText('sync failed for François')).toBe('sync failed for [name]');
+    // A capitalized run of two accented words is caught as one `[name]`.
+    expect(scrubText('assistant note: José García declined')).not.toMatch(/José|García/);
+  });
+});
+
+describe('setRedactionVocabulary — accented and non-Latin entries', () => {
+  it('redacts accented and non-Latin vocabulary entries however they are cased', () => {
+    // A CJK entry must be ≥3 characters to survive the existing length rule (`山田`
+    // alone is two and is dropped by design — out of scope here), so a full given +
+    // family name is used. Arabic and Cyrillic clear the length rule on their own.
+    setRedactionVocabulary(['José García', 'Владимир', '山田太郎', 'محمد', NGUYEN_DECOMPOSED]);
+    const out = scrubText('owner 山田太郎, resend to josé and владимир and محمد failed');
+    expect(out).not.toContain('山田太郎');
+    expect(out).not.toMatch(/jos[eé]/i);
+    expect(out).not.toContain('владимир');
+    expect(out).not.toContain('محمد');
+    expect(out.match(/\[name\]/g)?.length).toBeGreaterThanOrEqual(4);
+
+    expect(scrubText(`resend to ${NGUYEN_DECOMPOSED} now`)).toBe('resend to [name] now');
+  });
+
+  it('matches an accented/non-Latin entry only as a whole word, not inside a larger one', () => {
+    setRedactionVocabulary(['José', '山田太郎']);
+    // The entry is embedded inside a longer run of letters, so the whole-word boundary
+    // must decline it. The embeddings are lowercase/caseless on purpose — a capitalized
+    // `Josése` would be redacted by the capitalization heuristic regardless, which would
+    // not prove the vocabulary boundary itself held.
+    const out = scrubText('build tag josése and marker 山田太郎さん stayed');
+    expect(out).toContain('josése');
+    expect(out).toContain('山田太郎さん');
+  });
+});
+
+describe('scrubText — ASCII behavior is unchanged by the Unicode rules', () => {
+  it('still keeps technical words, ALL-CAPS codes and code-shaped tokens', () => {
+    expect(scrubText('Network request failed')).toBe('Network request failed');
+    expect(scrubText('Google Calendar sync failed')).toContain('Google Calendar');
+    expect(scrubText('open failed: ENOENT no such file')).toContain('ENOENT');
+    // A letter immediately followed by digits is a code/codec token, not a name —
+    // the single-word rule's trailing boundary must still decline it (mid-sentence,
+    // no preposition) exactly as the ASCII `\b` version did.
+    expect(scrubText('codec H264 mismatch detected')).toContain('H264');
+  });
+
+  it('still redacts an ASCII interpolated name (no regression)', () => {
+    expect(scrubText('failed for Jane Smith')).toBe('failed for [name]');
+    setRedactionVocabulary(['Bob Okonkwo']);
+    expect(scrubText('sort key collision: bob tied')).toContain('[name]');
+  });
+});
+
 describe('scrubValue — never walks an object', () => {
   it('reports the shape of an object instead of its contents', () => {
     const person = { id: 'p1', name: 'Jane Smith', email: 'jane.smith@example.com' };
