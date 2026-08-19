@@ -245,9 +245,9 @@ export default function Today() {
   // (it still records the intro as seen for the other surfaces).
   const { startAssistant, dialog: assistantDialog } = useAssistant();
 
-  // The caught-up card's "Change notifications" footer button opens this dialog.
-  // It lives at the screen root (like `assistantDialog`) rather than inside the
-  // card so it survives the deck's virtualization while it's open.
+  // The screen's persistent bottom-left button opens this dialog. Both live at
+  // the screen root (like `assistantDialog`) rather than inside a card, so
+  // neither is torn down by the deck's virtualization as the user pages.
   const [remindersDialogOpen, setRemindersDialogOpen] = useState(false);
 
   // First-commit stamp for the tab-press → screen-mount span (diagnostic only).
@@ -980,18 +980,6 @@ export default function Today() {
             onPress={() => startAssistant({ skipIntro: true })}
             style={styles.mergedSecondaryBtn}
           />
-          <Button
-            // A SECOND entry point to the Reach-out rhythm editor that lives in
-            // Settings ▸ Notifications (same stored flag, same circle registry,
-            // same rows) — put here because a caught-up day is exactly when
-            // someone wonders how their reminders are set. Sits last and
-            // left-aligned as the card's footer action, so it reads as a way OUT
-            // of the card rather than another thing to do inside it.
-            label={CHANGE_NOTIFICATIONS_LABEL}
-            trailingArrow
-            onPress={() => setRemindersDialogOpen(true)}
-            style={styles.mergedNotificationsBtn}
-          />
         </Card>
       );
     }
@@ -1005,6 +993,26 @@ export default function Today() {
       </Card>
     );
   };
+
+  // Persistent bottom-left entry to the Reach-out rhythm editor that lives in
+  // Settings ▸ Notifications (same stored flag, same circle registry, same rows).
+  // It's screen chrome, NOT card content: it sits below the deck on every Today
+  // card, so it neither contributes to the fixed card height nor blinks in and
+  // out as the user pages. `outline` rather than the filled `primary` it wore
+  // inside the card — as a lone control in the corner of every Today screen a
+  // filled accent button reads as the tab's main action, which the card's own CTA
+  // is; outline keeps it visibly a button without claiming that.
+  const notificationsBar = (railInset = 0) => (
+    <View style={[styles.bottomBar, railInset ? { paddingLeft: railInset + Spacing.xl } : null]}>
+      <Button
+        label={CHANGE_NOTIFICATIONS_LABEL}
+        variant="outline"
+        trailingArrow
+        onPress={() => setRemindersDialogOpen(true)}
+        style={styles.notificationsBtn}
+      />
+    </View>
+  );
 
   // DESKTOP WEB ONLY branch. Same deck, same cards, same lazy-feed growth and
   // deep-link focus — but instead of the native swipe pager it renders the
@@ -1075,6 +1083,8 @@ export default function Today() {
           />
         </View>
 
+        {notificationsBar(railInset)}
+
         {assistantDialog}
         <RhythmNudgeDialog
           visible={remindersDialogOpen}
@@ -1119,7 +1129,7 @@ export default function Today() {
       </View>
 
       <View
-        style={[styles.dots, { paddingBottom: Spacing.xl }]}
+        style={styles.dots}
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
       >
@@ -1142,6 +1152,8 @@ export default function Today() {
           />
         ))}
       </View>
+
+      {notificationsBar()}
 
       {assistantDialog}
       <RhythmNudgeDialog
@@ -1210,13 +1222,13 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
       justifyContent: 'center',
       gap: 12,
-      // Content is vertically CENTERED inside a fixed height, so this padding
-      // only ever caps how much can fit — it isn't visible spacing, which is why
-      // it's this small. The caught-up card's stack (2-line title + 2-line CTA +
-      // the 6-line assistant paragraph + two buttons) very nearly fills the fixed
-      // height at 375pt width, so every point of the cap is headroom the stack
-      // needs at larger text sizes.
-      paddingVertical: Spacing.sm,
+      // Content is vertically CENTERED inside a fixed height, so this padding is
+      // never visible spacing — it only caps how much content can fit before it
+      // spills past the card's rounded background. Measured in a headless browser
+      // against a real web export at 375pt (iPhone SE): the caught-up stack is
+      // 410pt tall, so a 12pt cap leaves 26pt of headroom for larger text sizes.
+      // The 40 this once carried would clip it by ~30pt, which is why it moved.
+      paddingVertical: Spacing.md,
       paddingHorizontal: Spacing.xl,
     },
     // Light-only lift so the caught-up / all-done card separates from the Today
@@ -1251,14 +1263,6 @@ const makeStyles = (c: Palette) =>
       fontSize: 13,
       lineHeight: 20,
     },
-    mergedNotificationsBtn: {
-      // Bottom-LEFT footer action: last child of the card, hugged to the leading
-      // edge instead of centered like everything above it. `width: 'auto'` and the
-      // explicit `alignSelf` both override the Button's web-only full-width +
-      // centered cap, so it hugs its label and stays left on desktop too.
-      alignSelf: 'flex-start',
-      width: 'auto',
-    },
     mergedSecondaryBtn: {
       // Match the primary CTA: content-width and centered on both platforms.
       alignSelf: 'center',
@@ -1272,5 +1276,28 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
       gap: 7,
       paddingTop: Spacing.lg,
+    },
+    // The screen's persistent bottom strip. Its own row BELOW the pager dots
+    // rather than beside them: at phone widths a left-hugged "Change
+    // notifications →" is wide enough to reach the centered dot strip, so sharing
+    // a row would overlap it. Stacking also leaves the dots exactly screen-centered.
+    // No `insets.bottom` here — `TabBar` is in normal flow and already pads itself
+    // by the safe area, so the screen's content box ends above it and this padding
+    // is ordinary spacing, matching what the dots strip carried before.
+    bottomBar: {
+      alignItems: 'flex-start',
+      paddingHorizontal: Spacing.xl,
+      paddingTop: Spacing.sm,
+      paddingBottom: Spacing.xl,
+    },
+    notificationsBtn: {
+      // Hug the label at the leading edge. `width: 'auto'` and the explicit
+      // `alignSelf` both override the Button's web-only full-width + centered cap
+      // so it stays a compact left-hugged control on desktop too.
+      alignSelf: 'flex-start',
+      width: 'auto',
+      // Slightly tighter than a standard Button: this is quiet screen chrome
+      // sitting under the deck, not a CTA.
+      paddingVertical: 10,
     },
   });

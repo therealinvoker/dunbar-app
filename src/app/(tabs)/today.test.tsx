@@ -177,6 +177,20 @@ jest.mock('react-native-gesture-handler', () => {
 
 const CAUGHT_UP_TITLE = "Great job, you're up to date.";
 
+/**
+ * Rendered height of the caught-up card's content stack at the narrowest phone
+ * width we support (375pt — iPhone SE), where the title, the swipe CTA, and the
+ * assistant paragraph all wrap to their most lines.
+ *
+ * MEASURED, not derived: taken with `getBoundingClientRect()` in headless Chrome
+ * against a real `expo export --platform web` build, viewport 375x667. Its parts
+ * were 72 (2-line title) + 64 (2-line CTA) + 140 (7-line assistant paragraph) +
+ * 46 (assistant button) + 52 of margins + 36 of gaps.
+ *
+ * Re-measure if that stack's copy or spacing changes.
+ */
+const MEASURED_CAUGHT_UP_CONTENT_HEIGHT = 410;
+
 /** Primary CTA on the merged caught-up card: advances the pager into the feed. */
 const SWIPE_CTA_LABEL = 'Swipe to find more friends to connect with';
 /** Secondary CTA on the merged caught-up card: opens the info assistant. */
@@ -234,6 +248,22 @@ function buttonNames(tree: TestRenderer.ReactTestRenderer): (string | undefined)
         node.props.accessibilityLabel ??
         node.findAll((child) => typeof child.props.children === 'string')[0]?.props.children,
     );
+}
+
+/**
+ * The caught-up card's surface: the node that both flattens to the deck's fixed
+ * card height AND wraps the caught-up title. Lets a test ask what is (and isn't)
+ * inside the card as opposed to elsewhere on the screen.
+ */
+function caughtUpCard(tree: TestRenderer.ReactTestRenderer): TestRenderer.ReactTestInstance {
+  return tree.root.find((node) => {
+    const flat = StyleSheet.flatten(node.props.style) as { height?: number } | undefined;
+    return (
+      !!flat &&
+      flat.height === TODAY_CARD_HEIGHT &&
+      node.findAll((d) => d.props.children === CAUGHT_UP_TITLE).length > 0
+    );
+  });
 }
 
 /**
@@ -470,6 +500,23 @@ describe('Today ▸ deck assembly', () => {
       expect(matchedHeightCards.length).toBeGreaterThan(0);
     });
 
+    it('should leave the caught-up stack room to fit inside that fixed height', () => {
+      const tree = render();
+
+      // react-test-renderer performs no layout, so the content height can't be
+      // read here — it was measured in headless Chrome against a real
+      // `expo export --platform web` build at 375x667 (see the constant). What
+      // this guards is the half that IS knowable from the tree: the card's own
+      // vertical padding eats into that budget, and pushing it back up (it was
+      // 40 once) silently clips the stack.
+      const flat = StyleSheet.flatten(caughtUpCard(tree).props.style) as {
+        paddingVertical?: number;
+      };
+      const budget = TODAY_CARD_HEIGHT - 2 * (flat.paddingVertical ?? 0);
+
+      expect(budget).toBeGreaterThanOrEqual(MEASURED_CAUGHT_UP_CONTENT_HEIGHT);
+    });
+
     it('should mark the assistant CTA with the ✦ sparkle glyph', () => {
       const tree = render();
 
@@ -555,18 +602,44 @@ describe('Today ▸ deck assembly', () => {
         expect(button).toBeDefined();
       });
 
-      it('should sit at the bottom of the card, below the Assistant CTA', () => {
+      it('should live outside the fixed-height card, not within it', () => {
+        const tree = render();
+
+        const inside = caughtUpCard(tree).findAll(
+          (node) => node.props.accessibilityLabel === CHANGE_NOTIFICATIONS_LABEL,
+        );
+
+        expect(inside).toHaveLength(0);
+      });
+
+      it('should sit below the deck, after every card in the screen', () => {
         const tree = render();
 
         const names = buttonNames(tree);
 
         expect(names).toContain('✦ Use Dunbar Assistant');
-        expect(names.indexOf(CHANGE_NOTIFICATIONS_LABEL)).toBeGreaterThan(
-          names.indexOf('✦ Use Dunbar Assistant'),
-        );
+        expect(names[names.length - 1]).toBe(CHANGE_NOTIFICATIONS_LABEL);
       });
 
-      it('should hug the leading edge rather than centering like the CTAs above it', () => {
+      it('should render once for the screen, not once per mounted card', () => {
+        // A day with someone actually due, so the deck opens on a person card and
+        // mounts several more behind it. Were the button still card content it
+        // would multiply with the deck; as screen chrome there is exactly one.
+        mockNudges = [makePerson('due', 'Due Friend', { circle: 'inner' })];
+        mockPeople = [...mockNudges];
+
+        const tree = render();
+
+        const found = tree.root.findAll(
+          (node) => node.props.accessibilityLabel === CHANGE_NOTIFICATIONS_LABEL,
+          { deep: false },
+        );
+
+        expect(collectMarkers(tree).length).toBeGreaterThan(1);
+        expect(found).toHaveLength(1);
+      });
+
+      it('should hug the screen leading edge rather than stretching or centering', () => {
         const tree = render();
 
         const flat = flatStyle(buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL));
@@ -575,7 +648,7 @@ describe('Today ▸ deck assembly', () => {
         expect(flat.width).toBe('auto');
       });
 
-      it('should carry the filled primary treatment, not the ghost one', () => {
+      it('should read as quiet chrome, not as the card own primary CTA', () => {
         const tree = render();
 
         const flat = flatStyle(buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL));
@@ -583,11 +656,11 @@ describe('Today ▸ deck assembly', () => {
           buttonNamed(tree, 'Swipe to find more friends to connect with'),
         );
 
-        // Same fill as the card's other primary CTA, and not the ghost variant's
-        // transparent one — asserted against a palette token, never a literal.
+        // Outline: a bordered surface fill, NOT the accent the deck's own CTA
+        // wears — compared against that button's resolved token, never a literal.
         expect(typeof flat.backgroundColor).toBe('string');
-        expect(flat.backgroundColor).toBe(primaryCta.backgroundColor);
-        expect(flat.backgroundColor).not.toBe('transparent');
+        expect(flat.backgroundColor).not.toBe(primaryCta.backgroundColor);
+        expect(flat.borderWidth).toBe(1);
       });
 
       it('should keep the dialog closed until the button is tapped', () => {
