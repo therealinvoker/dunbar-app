@@ -1,5 +1,12 @@
 /// <reference types="jest" />
-import { isRhythmNudgeOn, pausedValueForRhythmNudge, RHYTHM_NUDGE_SETTING } from './rhythm-nudge';
+import {
+  isRhythmNudgeOn,
+  pausedValueForRhythmNudge,
+  REACH_OUT_NUDGE_LABEL,
+  RHYTHM_NUDGE_DESCRIPTION,
+  RHYTHM_NUDGE_LABEL,
+  RHYTHM_NUDGE_SETTING,
+} from './rhythm-nudge';
 
 describe('isRhythmNudgeOn', () => {
   it('should default to ON when the paused flag is unset (fresh install)', () => {
@@ -40,5 +47,19 @@ describe('pausedValueForRhythmNudge', () => {
 describe('RHYTHM_NUDGE_SETTING', () => {
   it('should back onto the legacy paused key so existing paused state is preserved', () => {
     expect(RHYTHM_NUDGE_SETTING).toBe('paused');
+  });
+});
+
+// One stored flag, two surfaces, two wordings — deliberately, because the
+// Settings row is scanned among siblings and the Today dialog is not. Pinning
+// both strings here keeps that a decision rather than a drift.
+describe('Rhythm Nudge copy', () => {
+  it('should word the setting for Settings, where a sibling row needs describing', () => {
+    expect(RHYTHM_NUDGE_LABEL).toBe('Rhythm Nudge');
+    expect(RHYTHM_NUDGE_DESCRIPTION).toBe("A daily nudge when someone's due — mute it anytime");
+  });
+
+  it('should word the same setting for the dialog, where the label is the whole heading', () => {
+    expect(REACH_OUT_NUDGE_LABEL).toBe('Reach-out Nudge');
   });
 });

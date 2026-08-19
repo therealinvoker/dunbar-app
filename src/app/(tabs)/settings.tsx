@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Platform, Pressable, type ScrollView, Share, StyleSheet, View } from 'react-native';
 
 import { Card } from '@/components/Card';
+import { CircleRhythmList } from '@/components/CircleRhythmList';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { requestOpenConnectSync, requestOpenSync } from '@/components/DesktopNavBridge';
 import { EmailClientPicker } from '@/components/EmailClientPicker';
@@ -78,7 +79,6 @@ import {
   setThemePref,
   type ThemePref,
   useCircleMap,
-  useCircles,
   useCircleTheme,
   useColors,
   useIsDark,
@@ -89,7 +89,19 @@ import { useUserDisplayName } from '@/hooks/use-user-display-name';
 import { isBirthdayEnabled } from '@/lib/birthdays';
 import { clearPairedDesktop } from '@/lib/paired-desktop';
 import { syncDailyNudge } from '@/lib/notifications';
-import { isRhythmNudgeOn, pausedValueForRhythmNudge, RHYTHM_NUDGE_SETTING } from '@/lib/rhythm-nudge';
+import {
+  customRhythmPrompt,
+  parseCustomRhythmDays,
+  REACH_OUT_RHYTHM_DESCRIPTION,
+  REACH_OUT_RHYTHM_LABEL,
+} from '@/lib/reach-out-rhythm';
+import {
+  isRhythmNudgeOn,
+  pausedValueForRhythmNudge,
+  RHYTHM_NUDGE_DESCRIPTION,
+  RHYTHM_NUDGE_LABEL,
+  RHYTHM_NUDGE_SETTING,
+} from '@/lib/rhythm-nudge';
 // TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
 // the span since the last tab press. No-op when `UNDO_DEBUG` is off.
 import { noteScreenMount } from '@/lib/undo-debug';
@@ -186,16 +198,6 @@ function ThemeSelector() {
 }
 
 /** Preset day-counts offered per circle for the reach-out rhythm. */
-const RHYTHM_PRESETS = [3, 7, 14, 30, 60, 90, 180, 365] as const;
-
-function rhythmSummary(days: number): string {
-  if (days <= 0) return 'never';
-  if (days % 365 === 0) return days === 365 ? 'about yearly' : `every ${days} days`;
-  if (days % 30 === 0) return days === 30 ? 'about monthly' : `every ${days / 30} months`;
-  if (days % 7 === 0) return days === 7 ? 'weekly' : `every ${days / 7} weeks`;
-  return `every ${days} days`;
-}
-
 /**
  * The single consolidated Notifications card for Settings: the Birthdays
  * deep-link row on top, then the collapsible per-circle reach-out rhythm editor
@@ -210,9 +212,7 @@ function NotificationsCard({
   onOpenBirthdays: () => void;
 }) {
   const styles = useThemedStyles(makeStyles);
-  const c = useColors();
   const isDark = useIsDark();
-  const circles = useCircles();
   const circleMap = useCircleMap();
   const [open, setOpen] = useState(false);
   const [customKey, setCustomKey] = useState<CircleKey | null>(null);
@@ -230,8 +230,8 @@ function NotificationsCard({
     const key = customKey;
     setCustomKey(null);
     if (!key) return;
-    const days = Math.round(Number(value));
-    if (Number.isFinite(days) && days > 0) void setCadenceDaysForCircle(key, days);
+    const days = parseCustomRhythmDays(value);
+    if (days !== null) void setCadenceDaysForCircle(key, days);
   };
 
   return (
@@ -251,11 +251,11 @@ function NotificationsCard({
       <Pressable
         onPress={() => setOpen((o) => !o)}
         accessibilityRole="button"
-        accessibilityLabel="Reach-out rhythm"
+        accessibilityLabel={REACH_OUT_RHYTHM_LABEL}
         style={[styles.row, styles.divider]}>
         <View style={styles.rowText}>
-          <Title style={styles.rowTitle}>Reach-out rhythm</Title>
-          <Muted style={styles.rowSub}>Days between reach-outs for each circle</Muted>
+          <Title style={styles.rowTitle}>{REACH_OUT_RHYTHM_LABEL}</Title>
+          <Muted style={styles.rowSub}>{REACH_OUT_RHYTHM_DESCRIPTION}</Muted>
         </View>
         <Muted style={styles.rowValue}>{nudgeOn ? 'On' : 'Off'}</Muted>
         <Body style={[styles.chevron, open && styles.chevronOpen]}>›</Body>
@@ -269,67 +269,19 @@ function NotificationsCard({
               governs. Reads/writes the same shared `paused` flag as before. */}
           <View style={[styles.row, styles.divider]}>
             <View style={styles.rowText}>
-              <Title style={styles.rowTitle}>Rhythm Nudge</Title>
-              <Muted style={styles.rowSub}>
-                A daily nudge when someone&apos;s due — mute it anytime
-              </Muted>
+              <Title style={styles.rowTitle}>{RHYTHM_NUDGE_LABEL}</Title>
+              <Muted style={styles.rowSub}>{RHYTHM_NUDGE_DESCRIPTION}</Muted>
             </View>
-            <Toggle value={nudgeOn} onValueChange={setNudgeOn} accessibilityLabel="Rhythm Nudge" />
+            <Toggle
+              value={nudgeOn}
+              onValueChange={setNudgeOn}
+              accessibilityLabel={RHYTHM_NUDGE_LABEL}
+            />
           </View>
-          {circles.map((circle) => {
-            const key = circle.key;
-            const current = cadenceDays[key] ?? 0;
-            // Terminal (unsorted) circle has no rhythm accent — use a neutral tone.
-            const accent = circle.isTerminal ? c.faint : circle.color;
-            const isNever = current === 0;
-            const isPreset = (RHYTHM_PRESETS as readonly number[]).includes(current);
-            const isCustom = !isNever && !isPreset;
-            return (
-              <View key={key} style={[styles.rhythmRow, styles.divider]}>
-                <View style={styles.rhythmHeader}>
-                  <View style={[styles.dot, { backgroundColor: accent }]} />
-                  <Title style={styles.rowTitle}>{circle.label}</Title>
-                  <Muted style={styles.rhythmValue}>
-                    {isNever ? 'Never' : `${current}d · ${rhythmSummary(current)}`}
-                  </Muted>
-                </View>
-                <View style={styles.chips}>
-                  <Pressable
-                    onPress={() => setCadenceDaysForCircle(key, 0)}
-                    style={[
-                      styles.chip,
-                      isNever && { backgroundColor: accent, borderColor: accent },
-                    ]}>
-                    <Body style={[styles.chipText, isNever && { color: c.white }]}>Never</Body>
-                  </Pressable>
-                  {RHYTHM_PRESETS.map((days) => {
-                    const active = current === days;
-                    return (
-                      <Pressable
-                        key={days}
-                        onPress={() => setCadenceDaysForCircle(key, days)}
-                        style={[
-                          styles.chip,
-                          active && { backgroundColor: accent, borderColor: accent },
-                        ]}>
-                        <Body style={[styles.chipText, active && { color: c.white }]}>{days}</Body>
-                      </Pressable>
-                    );
-                  })}
-                  <Pressable
-                    onPress={() => setCustomKey(key)}
-                    style={[
-                      styles.chip,
-                      isCustom && { backgroundColor: accent, borderColor: accent },
-                    ]}>
-                    <Body style={[styles.chipText, isCustom && { color: c.white }]}>
-                      {isCustom ? `${current}` : 'Custom'}
-                    </Body>
-                  </Pressable>
-                </View>
-              </View>
-            );
-          })}
+          {/* The per-circle cadence rows are the SAME component the Today
+              up-to-date card's dialog renders, so the two editors can't drift
+              apart structurally — only this card's chrome around them differs. */}
+          <CircleRhythmList onRequestCustom={setCustomKey} />
         </>
       ) : null}
       <InputDialog
@@ -337,7 +289,7 @@ function NotificationsCard({
         title="Custom rhythm"
         message={
           customKey
-            ? `Days between reach-outs for ${circleMap[customKey]?.label ?? customKey}.`
+            ? customRhythmPrompt(circleMap[customKey]?.label ?? customKey)
             : undefined
         }
         placeholder="Days, e.g. 21"
@@ -1262,47 +1214,6 @@ const makeStyles = (c: Palette) =>
   },
   chevronOpen: {
     transform: [{ rotate: '90deg' }],
-  },
-  rhythmRow: {
-    paddingHorizontal: 15,
-    paddingVertical: 12,
-    gap: 10,
-  },
-  rhythmHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  dot: {
-    width: 10,
-    height: 10,
-    borderRadius: Radius.pill,
-  },
-  rhythmValue: {
-    flex: 1,
-    textAlign: 'right',
-    color: c.muted,
-    fontSize: 12,
-  },
-  chips: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  chip: {
-    minWidth: 42,
-    alignItems: 'center',
-    paddingVertical: 7,
-    paddingHorizontal: 11,
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    borderColor: c.borderStrong,
-    backgroundColor: c.surface,
-  },
-  chipText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: c.inkSecondary,
   },
   footer: {
     textAlign: 'center',

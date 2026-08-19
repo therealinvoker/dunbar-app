@@ -14,6 +14,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { RhythmEditorButton } from '@/components/RhythmEditorButton';
+import { RhythmNudgeDialog } from '@/components/RhythmNudgeDialog';
 import { Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import {
   CELEBRATE_FADE_MS,
@@ -39,6 +41,7 @@ import {
 import { desktopRailInset } from '@/lib/desktop-shell';
 import { isReachedOutToday } from '@/lib/format';
 import { rhythmIntervalDays, selectFeedEligibleIds, selectReconnectFeed } from '@/lib/rhythm';
+import { REACH_OUT_NUDGE_LABEL } from '@/lib/rhythm-nudge';
 // TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
 // the span since the last tab press. No-op when `UNDO_DEBUG` is off.
 import { noteScreenMount } from '@/lib/undo-debug';
@@ -242,6 +245,11 @@ export default function Today() {
   // the explanation, so open in normal (circle) mode and skip the intro sheet
   // (it still records the intro as seen for the other surfaces).
   const { startAssistant, dialog: assistantDialog } = useAssistant();
+
+  // The screen's persistent bottom-left button opens this dialog. Both live at
+  // the screen root (like `assistantDialog`) rather than inside a card, so
+  // neither is torn down by the deck's virtualization as the user pages.
+  const [remindersDialogOpen, setRemindersDialogOpen] = useState(false);
 
   // First-commit stamp for the tab-press → screen-mount span (diagnostic only).
   useEffect(() => {
@@ -987,6 +995,22 @@ export default function Today() {
     );
   };
 
+  // Entry to the Reach-out Nudge editor, a slice of Settings ▸ Notifications
+  // (same stored flag, same circle registry, same rows). Screen chrome, NOT card
+  // content: it hangs off the header rather than the deck, so it neither
+  // contributes to the fixed card height nor blinks in and out as the user pages.
+  // Icon-only, which is why `label` is passed rather than defaulted — it is the
+  // button's only name, spoken by screen readers and (on web) shown on hover.
+  // Named from the same constant as the dialog it opens, so the two can't drift.
+  const rhythmEditorButton = (
+    <RhythmEditorButton
+      colors={c}
+      label={REACH_OUT_NUDGE_LABEL}
+      onPress={() => setRemindersDialogOpen(true)}
+      testID="today-rhythm-editor"
+    />
+  );
+
   // DESKTOP WEB ONLY branch. Same deck, same cards, same lazy-feed growth and
   // deep-link focus — but instead of the native swipe pager it renders the
   // `TodayCarousel`: a full-bleed horizontal card band that MIRRORS the Circles
@@ -1025,6 +1049,7 @@ export default function Today() {
               ? 'Your daily connects — swipe, or use ‹ › and the arrow keys.'
               : "You're all caught up — swipe, or use ‹ › and the arrow keys to meet a new friend."}
           </Muted>
+          {rhythmEditorButton}
         </View>
 
         <View style={styles.webCarousel}>
@@ -1057,6 +1082,10 @@ export default function Today() {
         </View>
 
         {assistantDialog}
+        <RhythmNudgeDialog
+          visible={remindersDialogOpen}
+          onClose={() => setRemindersDialogOpen(false)}
+        />
       </View>
     );
   }
@@ -1073,6 +1102,7 @@ export default function Today() {
             ? 'Swipe through your daily connects — a quick note is plenty.'
             : "You're all caught up — swipe left to meet a new friend."}
         </Muted>
+        {rhythmEditorButton}
       </View>
 
       <View style={styles.pagerContainer}>
@@ -1096,7 +1126,7 @@ export default function Today() {
       </View>
 
       <View
-        style={[styles.dots, { paddingBottom: Spacing.xl }]}
+        style={styles.dots}
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
       >
@@ -1121,6 +1151,10 @@ export default function Today() {
       </View>
 
       {assistantDialog}
+      <RhythmNudgeDialog
+        visible={remindersDialogOpen}
+        onClose={() => setRemindersDialogOpen(false)}
+      />
     </View>
   );
 }
@@ -1183,7 +1217,13 @@ const makeStyles = (c: Palette) =>
       alignItems: 'center',
       justifyContent: 'center',
       gap: 12,
-      paddingVertical: Spacing.xxxl,
+      // Content is vertically CENTERED inside a fixed height, so this padding is
+      // never visible spacing — it only caps how much content can fit before it
+      // spills past the card's rounded background. Measured in a headless browser
+      // against a real web export at 375pt (iPhone SE): the caught-up stack is
+      // 410pt tall, so a 12pt cap leaves 26pt of headroom for larger text sizes.
+      // The 40 this once carried would clip it by ~30pt, which is why it moved.
+      paddingVertical: Spacing.md,
       paddingHorizontal: Spacing.xl,
     },
     // Light-only lift so the caught-up / all-done card separates from the Today
@@ -1225,11 +1265,16 @@ const makeStyles = (c: Palette) =>
       // Breathing room between the explanatory hint and the Assistant CTA.
       marginTop: Spacing.md,
     },
+    // Now the last thing in the native column again, so it carries the screen's
+    // bottom padding itself. No `insets.bottom` here — `TabBar` is in normal flow
+    // and already pads itself by the safe area, so the screen's content box ends
+    // above it and this is ordinary spacing.
     dots: {
       flexDirection: 'row',
       justifyContent: 'center',
       alignItems: 'center',
       gap: 7,
       paddingTop: Spacing.lg,
+      paddingBottom: Spacing.xl,
     },
   });
