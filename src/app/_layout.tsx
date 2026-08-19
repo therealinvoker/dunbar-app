@@ -23,6 +23,7 @@ import { GlobalSearchHost } from '@/components/GlobalSearch';
 import { ImportBanner } from '@/components/ImportBanner';
 import { NewPeopleToast } from '@/components/NewPeopleToast';
 import { ResortPrompt } from '@/components/ResortPrompt';
+import { ReviewPrompt } from '@/components/ReviewPrompt';
 import { SuccessToast } from '@/components/SuccessToast';
 import { SurfaceVisibilityHost } from '@/components/SurfaceVisibilityHost';
 import { SyncStatusIndicatorHost } from '@/components/SyncStatusIndicatorHost';
@@ -600,6 +601,10 @@ export default function RootLayout() {
         {/* Web re-sort confirmation ("Re-sort your circles?"). Root-mounted so an
             import completing on any route surfaces the app's Yes/No dialog. */}
         <ResortPrompt />
+        {/* The App Store review ask. Root-mounted because one of its three triggers fires from the
+            Assistant answer-poll, which isn't a component and has no screen of its own to host a
+            dialog. Inert until `@/lib/store-review` decides a success moment has earned an ask. */}
+        <ReviewPrompt />
         {/* TEMPORARY (Circles undo diagnostic): the on-screen HUD has been removed;
             the shared buffer in `@/lib/undo-debug` (counters + event lines) is now
             streamed to the laptop log server over the LAN instead. The passive root

@@ -339,6 +339,34 @@ describe('the "Updated" pill signal on the friend-answer path', () => {
     expect(stamps.infoRequestAnsweredAt).toBeGreaterThanOrEqual(floor); // request did complete
     expect(stamps.infoFieldsUpdatedAt).toBeNull(); // but nothing changed → no pill
   });
+
+  it('should report back whether a field was written, so callers can react to a real change', async () => {
+    // The same signal the pill reads, returned to the caller. The answer poll uses it to decide
+    // whether the moment is worth an App Store review prompt (see `lib/store-review.ts`) — an answer
+    // that closed a request without changing anything is not.
+    await seedSentRequest('p1', 'tok-reports-applied');
+    const [wrote] = await listInfoRequests({ personId: 'p1' });
+
+    const applied = await applyInfoRequestAnswer(wrote.id, { email: 'ada@example.com' });
+
+    expect(applied).toBe(true);
+  });
+
+  it('should report NO field written when every answered field was manually protected', async () => {
+    await setContactDetail('p1', 'phone', '+14155550001'); // manual edit → phone is protected
+    await seedSentRequest('p1', 'tok-reports-protected');
+    const [blocked] = await listInfoRequests({ personId: 'p1' });
+
+    const applied = await applyInfoRequestAnswer(blocked.id, { phone: '+14155559999' });
+
+    expect(applied).toBe(false);
+  });
+
+  it('should report NO field written for an unknown request id', async () => {
+    const applied = await applyInfoRequestAnswer('nope', { email: 'ada@example.com' });
+
+    expect(applied).toBe(false);
+  });
 });
 
 describe('scale-hardening: local expiry age-out', () => {

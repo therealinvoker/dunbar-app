@@ -28,6 +28,7 @@ import { lightCardLift, type Palette, Spacing } from '@/constants/theme';
 import { recordSkip } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
+import { useCaughtUpStoreReview } from '@/hooks/use-caught-up-store-review';
 import { usePeople, useSetting, useTodayData } from '@/hooks/use-dunbar-data';
 import { useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import {
@@ -757,6 +758,9 @@ export default function Today() {
 
   // DESKTOP WEB ONLY. The carousel's current index, clamped to the loaded deck.
   const safeWebIndex = Math.min(webIndex, Math.max(0, N - 1));
+
+  // Reaching the caught-up card is the App Store review prompt's first ask; all gating lives in the hook.
+  useCaughtUpStoreReview((isWeb ? safeWebIndex : safePage) === caughtUpIndex);
 
   // DESKTOP WEB ONLY. Jump the carousel to a deck index, clamped to the loaded
   // deck bounds. Powers the ‹ › controls, arrow keys, clickable dots, the merged

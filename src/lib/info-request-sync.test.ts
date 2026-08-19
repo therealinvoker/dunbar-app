@@ -62,6 +62,13 @@ jest.mock('@/lib/analytics', () => ({
 jest.mock('@/lib/broadcast', () => ({
   firstNameOf: (name: string) => String(name).trim().split(/\s+/)[0] ?? '',
 }));
+// The App Store review prompt hangs off this path — a friend answered and their contact was updated
+// without the user lifting a finger. Mocked so this suite asserts only the WIRING (fired exactly when
+// a field actually changed), leaving the cooldown/cap policy to `lib/store-review.test.ts`.
+const mockNoteAssistantAnswerApplied = jest.fn();
+jest.mock('@/lib/store-review', () => ({
+  noteAssistantAnswerApplied: () => mockNoteAssistantAnswerApplied(),
+}));
 
 import {
   INFO_REQUESTS_MAX_POLL_PER_CYCLE,
@@ -271,6 +278,76 @@ describe('pullInfoRequestAnswers picks up preview-minted (unsent) requests', () 
       expect.any(Number),
     );
     expect(mockApplyInfoRequestAnswer).toHaveBeenCalledWith('ir1', { birthday: { month: 1, day: 2 } });
+  });
+});
+
+describe('pullInfoRequestAnswers fires the review trigger on an auto-applied answer', () => {
+  const answeredRow = {
+    id: 'ir1',
+    personId: 'p1',
+    token: 'tok_answered',
+    fields: ['birthday'],
+    medium: 'text',
+    status: 'pending',
+    sent: true,
+    sentAt: 1,
+    expiresAt: 2,
+  };
+
+  beforeEach(() => {
+    mockBackendConfigured = true;
+    mockFetch.mockReset();
+    mockGetSetting.mockReset().mockResolvedValue(undefined);
+    mockSetSetting.mockReset().mockResolvedValue(undefined);
+    mockListInfoRequestsToPoll.mockReset().mockResolvedValue([answeredRow]);
+    mockExpireStale.mockReset().mockResolvedValue(0);
+    mockMarkInfoRequestsChecked.mockReset().mockResolvedValue(undefined);
+    mockMarkInfoRequestExpired.mockReset().mockResolvedValue(undefined);
+    mockNoteAssistantAnswerApplied.mockClear();
+    mockFetch.mockImplementation((url: string) =>
+      String(url).endsWith('/answer')
+        ? Promise.resolve({
+            ok: true,
+            json: async () => ({ status: 'received', answers: { birthday: { month: 1, day: 2 } } }),
+          })
+        : Promise.resolve({ ok: true }),
+    );
+  });
+
+  afterAll(() => {
+    mockBackendConfigured = false;
+  });
+
+  it('should fire when the answer actually wrote a field to the contact', async () => {
+    mockApplyInfoRequestAnswer.mockReset().mockResolvedValue(true);
+
+    await pullInfoRequestAnswers();
+
+    expect(mockNoteAssistantAnswerApplied).toHaveBeenCalledTimes(1);
+  });
+
+  it('should stay silent when the answer closed the request but changed nothing', async () => {
+    // Every returned field was manually protected (or arrived empty), so the request retires without
+    // the contact changing. There is no moment here worth spending an ask on.
+    mockApplyInfoRequestAnswer.mockReset().mockResolvedValue(false);
+
+    await pullInfoRequestAnswers();
+
+    expect(mockNoteAssistantAnswerApplied).not.toHaveBeenCalled();
+  });
+
+  it('should stay silent while the friend has not answered yet', async () => {
+    mockApplyInfoRequestAnswer.mockReset().mockResolvedValue(true);
+    mockFetch.mockImplementation((url: string) =>
+      String(url).endsWith('/answer')
+        ? Promise.resolve({ ok: true, json: async () => ({ status: 'pending' }) })
+        : Promise.resolve({ ok: true }),
+    );
+
+    await pullInfoRequestAnswers();
+
+    expect(mockApplyInfoRequestAnswer).not.toHaveBeenCalled();
+    expect(mockNoteAssistantAnswerApplied).not.toHaveBeenCalled();
   });
 });
 

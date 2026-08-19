@@ -83,6 +83,16 @@ export function resetAppRunCount(): void {
 }
 
 /**
+ * Cold starts on THIS device, as counted at startup. Exposed so other per-device
+ * "how new is this install?" gates can reuse the count without a second settings
+ * key or a DB read — the store review policy's day-one guard reads it (see
+ * `STORE_REVIEW_MIN_APP_RUNS`). 0 before the first `incrementAppRunCount()`.
+ */
+export function getAppRunCount(): number {
+  return runCount;
+}
+
+/**
  * Non-reactive gate for worklet/render-time checks: whether first-run hints
  * should still play this launch (i.e. we're within the first `FIRST_RUN_LIMIT`
  * runs). Reads the current in-memory count set at startup.

@@ -2561,19 +2561,24 @@ export async function markInfoRequestReceived(
  * then — only if a birthday was applied — reschedule the birthday reminders.
  * The request + person writes are coalesced into a single reactive bump via
  * `runBatched`; the reminder reschedule runs after so it sees the committed row.
+ *
+ * Resolves whether a FIELD was actually written (the same `infoFieldsApplied` signal that gates the
+ * "Updated" pill), so a caller can distinguish "the friend answered and their contact changed" from
+ * "the request closed but every field was manually protected or arrived empty". Callers that only
+ * care that the request was processed can keep ignoring the result.
  */
 export async function applyInfoRequestAnswer(
   requestId: string,
   answers: InfoAnswers,
-): Promise<void> {
+): Promise<boolean> {
   const database = db;
-  if (!database) return;
+  if (!database) return false;
   const req = database
     .select()
     .from(schema.infoRequests)
     .where(eq(schema.infoRequests.id, requestId))
     .get();
-  if (!req) return;
+  if (!req) return false;
 
   const now = Date.now();
   // The friend may have corrected their own name on the form: if the returned
@@ -2657,6 +2662,7 @@ export async function applyInfoRequestAnswer(
   });
 
   if (birthdayApplied) await rescheduleBirthdayNotifications();
+  return infoFieldsApplied;
 }
 
 /**
