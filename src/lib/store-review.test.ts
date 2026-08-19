@@ -6,6 +6,7 @@ import {
   STORE_REVIEW_CAUGHT_UP_USED_KEY,
   STORE_REVIEW_COOLDOWN_DAYS,
   STORE_REVIEW_MAX_ASKS_PER_YEAR,
+  STORE_REVIEW_MAX_SYNC_PASS_MS,
   STORE_REVIEW_MIN_APP_RUNS,
   STORE_REVIEW_SETTLE_DELAY_MS,
   STORE_REVIEW_YEAR_DAYS,
@@ -17,6 +18,7 @@ import {
   resetStoreReviewSessionForTests,
   shouldAskForReview,
   syncOutcomeChangedSomething,
+  syncPassWasBriskEnough,
 } from './store-review';
 
 // A mutable stand-in for the SQLite settings table, so the ledger genuinely persists across calls
@@ -169,14 +171,43 @@ describe('shouldAskForReview', () => {
     expect(shouldAskForReview({ ...base, available: false })).toBe(false);
   });
 
-  it('should refuse below the day-one launch guard when it is switched on', () => {
-    // Shipped at 0 (off). Raising STORE_REVIEW_MIN_APP_RUNS is the one-line fix for a brand-new user
-    // reaching the caught-up card straight out of onboarding, so the guard is pinned here explicitly
-    // rather than only through the shipped default.
-    const guarded = { ...base, appRuns: 2 };
+  it('should refuse the launches before the day-one guard and allow the one that meets it', () => {
+    // The guard exists to stop a brand-new user reaching the caught-up card straight out of onboarding
+    // from spending the guaranteed first ask. Asserted against the SHIPPED value rather than derived
+    // from the constant, because a test written as `toBe(MIN_APP_RUNS <= n)` passes at every value
+    // including 0 — it would pin nothing at all.
+    expect(STORE_REVIEW_MIN_APP_RUNS).toBe(3);
 
-    expect(shouldAskForReview(guarded)).toBe(STORE_REVIEW_MIN_APP_RUNS <= 2);
-    expect(shouldAskForReview({ ...guarded, appRuns: 0 })).toBe(STORE_REVIEW_MIN_APP_RUNS === 0);
+    expect(shouldAskForReview({ ...base, appRuns: 0 })).toBe(false);
+    expect(shouldAskForReview({ ...base, appRuns: 1 })).toBe(false);
+    expect(shouldAskForReview({ ...base, appRuns: 2 })).toBe(false);
+    expect(shouldAskForReview({ ...base, appRuns: 3 })).toBe(true);
+  });
+});
+
+describe('syncPassWasBriskEnough', () => {
+  it('should accept a pass that finished well inside the threshold', () => {
+    expect(syncPassWasBriskEnough(0)).toBe(true);
+    expect(syncPassWasBriskEnough(1_200)).toBe(true);
+  });
+
+  it('should refuse a pass slower than the threshold', () => {
+    expect(syncPassWasBriskEnough(STORE_REVIEW_MAX_SYNC_PASS_MS * 2)).toBe(false);
+  });
+
+  it('should treat the boundary as inclusive, refusing only what EXCEEDS it', () => {
+    // Documented behaviour, pinned so a later `<` vs `<=` edit can't drift from the docs.
+    expect(syncPassWasBriskEnough(STORE_REVIEW_MAX_SYNC_PASS_MS - 1)).toBe(true);
+    expect(syncPassWasBriskEnough(STORE_REVIEW_MAX_SYNC_PASS_MS)).toBe(true);
+    expect(syncPassWasBriskEnough(STORE_REVIEW_MAX_SYNC_PASS_MS + 1)).toBe(false);
+  });
+
+  it('should refuse an unmeasurable duration rather than assume it was fast', () => {
+    // A caller that couldn't measure the pass has given us no evidence of a good moment. Refusing is
+    // the direction that can only cost a missed ask.
+    expect(syncPassWasBriskEnough(Number.NaN)).toBe(false);
+    expect(syncPassWasBriskEnough(Number.POSITIVE_INFINITY)).toBe(false);
+    expect(syncPassWasBriskEnough(-1)).toBe(false);
   });
 });
 
@@ -367,8 +398,11 @@ describe('noteCaughtUpReached', () => {
 });
 
 describe('noteDesktopSyncOutcome', () => {
+  /** A pass duration comfortably inside the slow-sync guard, for the cases that aren't about timing. */
+  const BRISK_MS = 900;
+
   it('should not prompt after a sync that FAILED', async () => {
-    noteDesktopSyncOutcome({ status: 'unreachable' });
+    noteDesktopSyncOutcome({ status: 'unreachable' }, BRISK_MS);
     await flush();
 
     expect(storedLedger()).toEqual([]);
@@ -376,16 +410,55 @@ describe('noteDesktopSyncOutcome', () => {
   });
 
   it('should not prompt after the no-op pass that changed nothing', async () => {
-    noteDesktopSyncOutcome({ status: 'unchanged' });
-    noteDesktopSyncOutcome({ status: 'decided', decision: 'noop' });
+    noteDesktopSyncOutcome({ status: 'unchanged' }, BRISK_MS);
+    noteDesktopSyncOutcome({ status: 'decided', decision: 'noop' }, BRISK_MS);
     await flush();
 
     expect(storedLedger()).toEqual([]);
     expect(mockRequestReview).not.toHaveBeenCalled();
   });
 
-  it('should prompt after a sync that succeeded and changed something', async () => {
-    noteDesktopSyncOutcome({ status: 'decided', decision: 'auto-apply' });
+  it('should prompt after a FAST sync that succeeded and changed something', async () => {
+    noteDesktopSyncOutcome({ status: 'decided', decision: 'auto-apply' }, BRISK_MS);
+    await flush();
+
+    expect(storedLedger()).toHaveLength(1);
+  });
+
+  it('should NOT prompt after a slow sync, even though it succeeded and changed something', async () => {
+    // The pass did everything right and the user still sat through it. Asking on the far side of a
+    // stall is how a good feature earns a one-star review.
+    noteDesktopSyncOutcome(
+      { status: 'decided', decision: 'auto-apply' },
+      STORE_REVIEW_MAX_SYNC_PASS_MS + 1,
+    );
+    await flush();
+
+    expect(storedLedger()).toEqual([]);
+    expect(mockRequestReview).not.toHaveBeenCalled();
+  });
+
+  it('should still prompt for a pass sitting exactly ON the threshold', async () => {
+    noteDesktopSyncOutcome(
+      { status: 'decided', decision: 'auto-apply' },
+      STORE_REVIEW_MAX_SYNC_PASS_MS,
+    );
+    await flush();
+
+    expect(storedLedger()).toHaveLength(1);
+  });
+
+  it('should leave the ask unspent when a slow pass is refused, so a later fast one can take it', async () => {
+    // The refusal must be free: a slow pass writes no ledger entry and must not consume the
+    // once-per-session allowance, or one bad LAN moment would cost the whole session's ask.
+    noteDesktopSyncOutcome(
+      { status: 'decided', decision: 'auto-apply' },
+      STORE_REVIEW_MAX_SYNC_PASS_MS + 5_000,
+    );
+    await flush();
+    expect(storedLedger()).toEqual([]);
+
+    noteDesktopSyncOutcome({ status: 'decided', decision: 'auto-apply' }, BRISK_MS);
     await flush();
 
     expect(storedLedger()).toHaveLength(1);

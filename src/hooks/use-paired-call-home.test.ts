@@ -35,6 +35,14 @@ jest.mock('@/hooks/use-sync-unreachable', () => ({
   resetSyncUnreachable: () => mockResetSyncUnreachable(),
 }));
 
+// The review prompt is a fire-and-forget policy module of its own (cooldown, yearly cap, slow-sync
+// guard — all tested in `lib/store-review.test.ts`). Mocked here so this file asserts only the WIRING:
+// that the hook hands it the outcome plus a wall-clock duration measured around the pass itself.
+const mockNoteDesktopSyncOutcome = jest.fn();
+jest.mock('@/lib/store-review', () => ({
+  noteDesktopSyncOutcome: (...args: unknown[]) => mockNoteDesktopSyncOutcome(...args),
+}));
+
 // Drive `useRouter()`'s reference from the test so we can simulate expo-router handing back a NEW object
 // on navigation (the regression's root cause). `mock`-prefixed names are allowed in a jest.mock factory.
 const mockPush = jest.fn();
@@ -75,6 +83,7 @@ describe('usePairedCallHome', () => {
     mockRemove.mockClear();
     mockNoteSyncUnreachable.mockClear();
     mockResetSyncUnreachable.mockClear();
+    mockNoteDesktopSyncOutcome.mockClear();
     mockRouter = { push: mockPush };
     appStateListener = null;
 
@@ -508,6 +517,71 @@ describe('usePairedCallHome', () => {
       await flushSync();
 
       expect(mockResetSyncUnreachable).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('review-prompt reporting', () => {
+    // The hook's only job here is to hand the review policy the outcome plus how long the pass really
+    // took; whether that duration EARNS an ask (threshold, cooldown, cap) is `lib/store-review`'s.
+
+    /** Let the `.then` that reacts to the resolved outcome run. */
+    const flushSync = async () => {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    /** A pass that resolves `outcome` after `elapsedMs` of (fake) wall-clock time has gone by. */
+    const passTaking = (elapsedMs: number, outcome: unknown) => {
+      mockRunPairedCallHome.mockImplementation(() => {
+        jest.setSystemTime(Date.now() + elapsedMs);
+        return Promise.resolve(outcome);
+      });
+    };
+
+    it('should report the outcome and the measured wall-clock duration of the pass', async () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(0);
+      const outcome = { status: 'decided', decision: 'auto-apply' };
+      passTaking(4_321, outcome);
+
+      mountHost(true);
+      await flushSync();
+
+      expect(mockNoteDesktopSyncOutcome).toHaveBeenCalledWith(outcome, 4_321);
+    });
+
+    it('should EXCLUDE the runAfterInteractions deferral from the reported duration', async () => {
+      // The bracket sits inside `runAfterInteractions` on purpose: waiting for an idle gap is a delay we
+      // chose, not one the sync imposed, and billing it to the pass would make a healthy sync look slow
+      // (and silently suppress the ask) on a busy launch.
+      jest.useFakeTimers();
+      jest.setSystemTime(0);
+      jest.spyOn(InteractionManager, 'runAfterInteractions').mockImplementation((task: unknown) => {
+        jest.setSystemTime(Date.now() + 30_000); // a long wait for the interaction path to clear
+        (task as () => void)();
+        return { then: jest.fn(), done: jest.fn(), cancel: jest.fn() } as never;
+      });
+      passTaking(750, { status: 'decided', decision: 'auto-apply' });
+
+      mountHost(true);
+      await flushSync();
+
+      expect(mockNoteDesktopSyncOutcome).toHaveBeenCalledWith(expect.anything(), 750);
+    });
+
+    it('should report every pass, leaving which outcomes qualify to the policy', async () => {
+      // The hook deliberately does NOT pre-filter by status: `syncOutcomeChangedSomething` owns that
+      // judgement, so a change to what counts as a good moment is a one-file change.
+      jest.useFakeTimers();
+      jest.setSystemTime(0);
+      passTaking(120, { status: 'unreachable' });
+
+      mountHost(true);
+      await flushSync();
+
+      expect(mockNoteDesktopSyncOutcome).toHaveBeenCalledWith({ status: 'unreachable' }, 120);
     });
   });
 });

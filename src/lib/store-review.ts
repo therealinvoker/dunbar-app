@@ -70,16 +70,49 @@ export const STORE_REVIEW_YEAR_DAYS = 365;
 export const STORE_REVIEW_SETTLE_DELAY_MS = 1_500;
 
 /**
- * DAY-ONE GUARD, off by default (`0` disables it).
+ * DAY-ONE GUARD: cold starts required on this device before ANY ask is allowed (`0` would disable it).
  *
  * The caught-up Today card is reachable by a brand-new user the moment onboarding finishes — with an
  * empty deck the card is the FIRST page of the Today tab, not the reward at the end of a daily run —
- * so the guaranteed first ask can be spent on a user who has done nothing yet. Raising this to, say,
- * `5` requires the app to have been cold-started that many times before any ask is allowed, which
- * costs nothing to evaluate: `app_run_count` is already persisted per device and already held in
- * memory by `use-onboarding-hints`. One line, and the day-one case is closed.
+ * so without this the guaranteed first ask gets spent on a user who has done nothing yet. Three means
+ * the first two launches can't ask, which rules out that fresh-install path while still leaving the
+ * first ask early enough to be about a user who is actually using the app. Free to evaluate:
+ * `app_run_count` is already persisted per device and already held in memory by
+ * `use-onboarding-hints`.
  */
-export const STORE_REVIEW_MIN_APP_RUNS = 0;
+export const STORE_REVIEW_MIN_APP_RUNS = 3;
+
+/**
+ * Maximum WALL-CLOCK duration of a paired call-home pass that may still earn a review ask. A pass
+ * slower than this settles as a success, but not a success we want to celebrate — the user just
+ * watched the "Syncing…" chip spin.
+ *
+ * BE CLEAR WHAT THIS MEASURES. It is the elapsed real time around the single `runPairedCallHome` call
+ * (see `use-paired-call-home.ts`) — NOT JS-thread block time, and NOT a jank measurement. The pass
+ * deliberately yields the thread between its heavy phases, so a long pass may have blocked the UI
+ * barely at all; conversely this also catches a stalled Mac, a slow LAN, a Wi-Fi handover mid-transfer
+ * or an mDNS re-discovery leg. That breadth is intentional here: every one of those is a sync the user
+ * experienced as slow, whatever the cause. If you want jank specifically, this is the wrong number.
+ *
+ * WHY 10s. It is sized off the patience budgets the sync path already encodes, not off a guess:
+ *   - The ~3s reachability probe (`DESKTOP_REACHABILITY_TIMEOUT_MS`) and the 4s digest probe
+ *     (`DIGEST_PROBE_TIMEOUT_MS`) are the pass's front legs, and a healthy Mac answers both well
+ *     inside them.
+ *   - The one multi-MB transfer — the ~20MB snapshot — gets a 30s deadline (`fetchRemoteSnapshotText`),
+ *     and its own docs describe a healthy body as taking "seconds". 10s is a third of that deadline, so
+ *     a transfer that needed more than a third of its patience is treated as unhealthy.
+ *   - The apply is no longer the expensive part: the prepared-statement work took a production-sized
+ *     apply from ~6.9s of JS query-building "down to a fraction of it" (`sync-devices.ts`).
+ *   - 10s is the same scale as `START_SERVER_TIMEOUT_MS`, which this codebase documents as "far longer
+ *     than a healthy start" for a sub-second operation — i.e. already "stuck, not slow" territory.
+ *   - It stays clear of the ~38s failure walk (30s dead-IP fetch + 8s mDNS browse) that the
+ *     reachability pre-check exists to avoid.
+ *
+ * The bet is deliberately asymmetric. Refusing a healthy-but-slow pass costs one missed ask, and the
+ * triggers come round again; asking after a pass the user sat through costs a one-star review that
+ * can't be taken back. When in doubt this constant should go DOWN, not up.
+ */
+export const STORE_REVIEW_MAX_SYNC_PASS_MS = 10_000;
 
 /**
  * Settings key holding the attempt ledger: a JSON array of epoch-ms timestamps, one per ask we
@@ -157,7 +190,7 @@ export function shouldAskForReview(input: StoreReviewDecisionInput): boolean {
   if (!input.available) return false;
   // One ask per session, always. Two triggers can fire minutes apart in a single sitting.
   if (input.askedThisSession) return false;
-  // Day-one guard (see STORE_REVIEW_MIN_APP_RUNS); a no-op at the default 0.
+  // Day-one guard: the first launches of a fresh install can't ask (see STORE_REVIEW_MIN_APP_RUNS).
   if (input.appRuns < STORE_REVIEW_MIN_APP_RUNS) return false;
 
   const recent = pruneAskLedger(input.asks, input.now);
@@ -192,6 +225,19 @@ export function shouldAskForReview(input: StoreReviewDecisionInput): boolean {
  */
 export function syncOutcomeChangedSomething(outcome: CallHomeOutcome): boolean {
   return outcome.status === 'decided' && outcome.decision === 'auto-apply';
+}
+
+/**
+ * Whether a pass was quick enough to be worth celebrating — see {@link STORE_REVIEW_MAX_SYNC_PASS_MS}
+ * for what the duration measures and why the threshold is where it is.
+ *
+ * The boundary is inclusive: a pass of exactly the threshold still qualifies, and only one that
+ * EXCEEDS it is refused. A duration that isn't a finite, non-negative number means the caller couldn't
+ * measure the pass, which resolves to "refuse" — an unmeasured pass is not evidence of a fast one.
+ */
+export function syncPassWasBriskEnough(passDurationMs: number): boolean {
+  if (!Number.isFinite(passDurationMs) || passDurationMs < 0) return false;
+  return passDurationMs <= STORE_REVIEW_MAX_SYNC_PASS_MS;
 }
 
 // ── Session state ────────────────────────────────────────────────────────────
@@ -358,11 +404,19 @@ export function noteAssistantAnswerApplied(): void {
 }
 
 /**
- * A paired call-home pass finished. Asks only when it both SUCCEEDED and CHANGED something locally —
- * see {@link syncOutcomeChangedSomething} for why every other outcome, a failed pass most of all, is
- * excluded.
+ * A paired call-home pass finished, having taken `passDurationMs` of wall-clock time. Asks only when
+ * the pass SUCCEEDED, CHANGED something locally, and was QUICK about it:
+ *   - {@link syncOutcomeChangedSomething} covers the first two — why every other outcome, a failed
+ *     pass most of all, is excluded.
+ *   - {@link syncPassWasBriskEnough} covers the third. Sync is where this app's recent lag problems
+ *     lived, and a review prompt served on the far side of a stall is a reliable way to earn a
+ *     one-star review; a slow pass therefore settles silently.
+ *
+ * `passDurationMs` is required rather than optional on purpose: there is exactly one production caller,
+ * and an optional duration would let a future one drop the guard without the type system noticing.
  */
-export function noteDesktopSyncOutcome(outcome: CallHomeOutcome): void {
+export function noteDesktopSyncOutcome(outcome: CallHomeOutcome, passDurationMs: number): void {
   if (!syncOutcomeChangedSomething(outcome)) return;
+  if (!syncPassWasBriskEnough(passDurationMs)) return;
   void maybeAskForReview('desktop-sync');
 }
