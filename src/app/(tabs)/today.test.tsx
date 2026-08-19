@@ -221,25 +221,20 @@ function findButtonByLabel(
 }
 
 /**
- * Every accessible button under `scope` carrying `label` in its rendered text.
+ * Every accessible button under `scope` whose accessible NAME is `label`.
  *
- * Text-derived rather than `accessibilityLabel`-derived on purpose: a button
- * with no decorative trailing glyph sets no explicit label, so its accessible
- * name comes from its own Text child — matching on the prop would silently
- * find nothing and let a "there is exactly one of these" assertion pass
- * vacuously. `deep: false` stops at the outermost match so a Pressable and the
- * host View it renders (inheriting the same props) count once, not twice.
+ * Scoped, unlike {@link buttonNamed}, so a test can ask where on the screen a
+ * button is — inside the deck's card or outside it. `deep: false` stops at the
+ * outermost match so a Pressable and the host View it renders (inheriting the
+ * same props) count once, not twice.
  */
-function buttonsLabelled(
+function buttonsNamed(
   scope: TestRenderer.ReactTestInstance,
   label: string,
 ): TestRenderer.ReactTestInstance[] {
   return scope.findAll(
     (node) =>
-      node.props.accessibilityRole === 'button' &&
-      node.findAll((child) => typeof child.props.children === 'string').some((child) =>
-        String(child.props.children).includes(label),
-      ),
+      node.props.accessibilityRole === 'button' && node.props.accessibilityLabel === label,
     { deep: false },
   );
 }
@@ -601,10 +596,10 @@ describe('Today ▸ deck assembly', () => {
       expect(activeIndex).toBeGreaterThan(0);
     });
 
-    // The caught-up card's "Change notifications" footer button is a SECOND entry
-    // point to the Reach-out rhythm editor in Settings, not a second set of
-    // settings: it opens the same master toggle (the stored `paused` flag) and
-    // the same per-circle cadence rows (the circle registry).
+    // The Today header's sliders button is a SECOND entry point to the Reach-out
+    // rhythm editor in Settings, not a second set of settings: it opens the same
+    // master toggle (the stored `paused` flag) and the same per-circle cadence
+    // rows (the circle registry).
     describe('Change notifications button', () => {
       beforeEach(() => {
         mockSetSetting.mockClear();
@@ -614,14 +609,14 @@ describe('Today ▸ deck assembly', () => {
 
       const openDialog = (tree: TestRenderer.ReactTestRenderer): void => {
         act(() => {
-          findButtonByLabel(tree, CHANGE_NOTIFICATIONS_LABEL)?.props.onPress();
+          buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL)?.props.onPress();
         });
       };
 
-      it('should offer the notifications button on the up-to-date card', () => {
+      it('should offer the rhythm editor from the Today header', () => {
         const tree = render();
 
-        const button = findButtonByLabel(tree, CHANGE_NOTIFICATIONS_LABEL);
+        const button = buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL);
 
         expect(button).toBeDefined();
       });
@@ -629,21 +624,43 @@ describe('Today ▸ deck assembly', () => {
       it('should live outside the fixed-height card, not within it', () => {
         const tree = render();
 
-        const inside = buttonsLabelled(caughtUpCard(tree), CHANGE_NOTIFICATIONS_LABEL);
+        const inside = buttonsNamed(caughtUpCard(tree), CHANGE_NOTIFICATIONS_LABEL);
 
         // Guard against a vacuous pass: it must be absent from the card while
         // still present on the screen, not absent from both.
-        expect(buttonsLabelled(tree.root, CHANGE_NOTIFICATIONS_LABEL)).toHaveLength(1);
+        expect(buttonsNamed(tree.root, CHANGE_NOTIFICATIONS_LABEL)).toHaveLength(1);
         expect(inside).toHaveLength(0);
       });
 
-      it('should sit below the deck, after every card in the screen', () => {
+      it('should sit under the header subtitle, above the deck', () => {
         const tree = render();
 
         const names = buttonNames(tree);
 
+        // First button on the screen: the header is the first thing rendered, and
+        // this hangs off the end of it, so every card control comes after it.
         expect(names).toContain('✦ Use Dunbar Assistant');
-        expect(names[names.length - 1]).toBe(CHANGE_NOTIFICATIONS_LABEL);
+        expect(names[0]).toBe(CHANGE_NOTIFICATIONS_LABEL);
+      });
+
+      it('should follow the subtitle line rather than floating elsewhere in the header', () => {
+        const tree = render();
+
+        // Everything that carries wording, plus the button, in render order.
+        const flow = tree.root
+          .findAll(
+            (node) =>
+              typeof node.props.children === 'string' ||
+              node.props.accessibilityLabel === CHANGE_NOTIFICATIONS_LABEL,
+            { deep: false },
+          )
+          .map((node) => node.props.accessibilityLabel ?? String(node.props.children));
+        const at = flow.indexOf(CHANGE_NOTIFICATIONS_LABEL);
+
+        // With no layout to measure, "under the subtitle" means the subtitle is
+        // the very last thing rendered before it.
+        expect(at).toBeGreaterThan(0);
+        expect(flow[at - 1]).toContain('caught up — swipe');
       });
 
       it('should render once for the screen, not once per mounted card', () => {
@@ -655,31 +672,31 @@ describe('Today ▸ deck assembly', () => {
 
         const tree = render();
 
-        const found = buttonsLabelled(tree.root, CHANGE_NOTIFICATIONS_LABEL);
+        const found = buttonsNamed(tree.root, CHANGE_NOTIFICATIONS_LABEL);
 
         expect(collectMarkers(tree).length).toBeGreaterThan(1);
         expect(found).toHaveLength(1);
       });
 
-      it('should hug the screen leading edge rather than stretching or centering', () => {
+      it('should hug the leading edge as a square chip rather than stretching', () => {
         const tree = render();
 
-        const flat = flatStyle(findButtonByLabel(tree, CHANGE_NOTIFICATIONS_LABEL));
+        const flat = flatStyle(buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL));
 
         expect(flat.alignSelf).toBe('flex-start');
-        expect(flat.width).toBe('auto');
+        expect(flat.width).toBe(flat.height);
       });
 
       it('should read as quiet chrome, not as the card own primary CTA', () => {
         const tree = render();
 
-        const flat = flatStyle(findButtonByLabel(tree, CHANGE_NOTIFICATIONS_LABEL));
+        const flat = flatStyle(buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL));
         const primaryCta = flatStyle(
           buttonNamed(tree, 'Swipe to find more friends to connect with'),
         );
 
-        // Outline: a bordered surface fill, NOT the accent the deck's own CTA
-        // wears — compared against that button's resolved token, never a literal.
+        // A bordered surface chip, NOT the accent the deck's own CTA wears —
+        // compared against that button's resolved token, never a literal.
         expect(typeof flat.backgroundColor).toBe('string');
         expect(flat.backgroundColor).not.toBe(primaryCta.backgroundColor);
         expect(flat.borderWidth).toBe(1);
@@ -757,25 +774,26 @@ describe('Today ▸ deck assembly', () => {
         expect(switchNamed(tree, RHYTHM_NUDGE_LABEL)).toBeUndefined();
       });
 
-      // A11y: this repo has no jest-axe (react-test-renderer produces no DOM),
-      // so the accessibility contract is asserted structurally — the footer
-      // button carries the button role and speaks exactly its own visible text
-      // (it renders no decorative glyph to have to hide from the reader), and
-      // the editor it opens exposes a named switch and named cadence chips that
-      // report their own state.
+      // A11y: this repo has no jest-axe (react-test-renderer produces no DOM), so
+      // the accessibility contract is asserted structurally. The button is
+      // icon-only now, which is the whole risk of the change: it renders no text
+      // at all, so an explicit name is the ONLY thing standing between a screen
+      // reader user and an unlabelled button. The editor it opens exposes a named
+      // switch and named cadence chips that report their own state.
       it('should expose the button and the editor controls with accessible roles + labels', () => {
         const tree = render();
 
-        const button = findButtonByLabel(tree, CHANGE_NOTIFICATIONS_LABEL);
-        const spoken = button
-          ?.findAll((child) => typeof child.props.children === 'string', { deep: false })
+        const button = buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL);
+        const ownText = button
+          ?.findAll((child) => typeof child.props.children === 'string')
           .map((child) => String(child.props.children));
         openDialog(tree);
         const nudge = switchNamed(tree, RHYTHM_NUDGE_LABEL);
         const chip = buttonNamed(tree, 'Inner: never');
 
         expect(button?.props.accessibilityRole).toBe('button');
-        expect(spoken).toEqual([CHANGE_NOTIFICATIONS_LABEL]);
+        expect(button?.props.accessibilityLabel).toBe(CHANGE_NOTIFICATIONS_LABEL);
+        expect(ownText).toEqual([]);
         expect(nudge?.props.accessibilityRole).toBe('switch');
         expect(nudge?.props.accessibilityState).toEqual({ checked: true, disabled: false });
         expect(chip?.props.accessibilityRole).toBe('button');
@@ -1416,15 +1434,18 @@ describe('Today ▸ desktop web (rail carousel)', () => {
     expect(assistantButton).toBeDefined();
   });
 
-  // The same source ships as the desktop app's Expo Web export, so the row has
-  // to survive the carousel branch too (the editor it opens swaps the native
-  // Modal for the web `Dialog` primitive there).
-  it('should carry the notifications button on the caught-up card in the carousel', () => {
+  // The same source ships as the desktop app's Expo Web export, so the header
+  // control has to survive the carousel branch too (the editor it opens swaps
+  // the native Modal for the web `Dialog` primitive there). Jest resolves the
+  // button's NATIVE implementation here, as it does for every module without an
+  // explicit `.web` mock; the web sibling's own tooltip and markup are covered
+  // in `RhythmEditorButton.test.tsx`.
+  it('should carry the rhythm editor button in the carousel branch too', () => {
     seedFeed();
 
     const tree = render();
 
-    const button = findButtonByLabel(tree, CHANGE_NOTIFICATIONS_LABEL);
+    const button = buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL);
 
     expect(button?.props.accessibilityRole).toBe('button');
   });

@@ -21,10 +21,12 @@ export const REACH_OUT_RHYTHM_LABEL = 'Reach-out rhythm';
 export const REACH_OUT_RHYTHM_DESCRIPTION = 'Days between reach-outs for each circle';
 
 /**
- * Label for the Today up-to-date card's button that opens the editor. Phrased as
- * the action it performs rather than the section's name, because on that card it
- * sits amongst other action buttons ("Find more friends to connect with"), and
- * kept short because it renders as a footer button rather than a full-width row.
+ * Name of the Today header's sliders button that opens the editor. Phrased as
+ * the action it performs rather than the section's name, and kept short.
+ *
+ * That button is icon-only, so this string is the whole of its accessible name
+ * — it is what a screen reader announces and what the web tooltip shows, and
+ * nothing about the control says it otherwise.
  */
 export const CHANGE_NOTIFICATIONS_LABEL = 'Change notifications';
 

@@ -14,6 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { RhythmEditorButton } from '@/components/RhythmEditorButton';
 import { RhythmNudgeDialog } from '@/components/RhythmNudgeDialog';
 import { Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import {
@@ -998,23 +999,19 @@ export default function Today() {
     );
   };
 
-  // Persistent bottom-left entry to the Reach-out rhythm editor that lives in
-  // Settings ▸ Notifications (same stored flag, same circle registry, same rows).
-  // It's screen chrome, NOT card content: it sits below the deck on every Today
-  // card, so it neither contributes to the fixed card height nor blinks in and
-  // out as the user pages. `outline` rather than the filled `primary` it wore
-  // inside the card — as a lone control in the corner of every Today screen a
-  // filled accent button reads as the tab's main action, which the card's own CTA
-  // is; outline keeps it visibly a button without claiming that.
-  const notificationsBar = (railInset = 0) => (
-    <View style={[styles.bottomBar, railInset ? { paddingLeft: railInset + Spacing.xl } : null]}>
-      <Button
-        label={CHANGE_NOTIFICATIONS_LABEL}
-        variant="outline"
-        onPress={() => setRemindersDialogOpen(true)}
-        style={styles.notificationsBtn}
-      />
-    </View>
+  // Entry to the Reach-out rhythm editor that lives in Settings ▸ Notifications
+  // (same stored flag, same circle registry, same rows). Screen chrome, NOT card
+  // content: it hangs off the header rather than the deck, so it neither
+  // contributes to the fixed card height nor blinks in and out as the user pages.
+  // Icon-only, which is why `label` is passed rather than defaulted — it is the
+  // button's only name, spoken by screen readers and (on web) shown on hover.
+  const rhythmEditorButton = (
+    <RhythmEditorButton
+      colors={c}
+      label={CHANGE_NOTIFICATIONS_LABEL}
+      onPress={() => setRemindersDialogOpen(true)}
+      testID="today-rhythm-editor"
+    />
   );
 
   // DESKTOP WEB ONLY branch. Same deck, same cards, same lazy-feed growth and
@@ -1055,6 +1052,7 @@ export default function Today() {
               ? 'Your daily connects — swipe, or use ‹ › and the arrow keys.'
               : "You're all caught up — swipe, or use ‹ › and the arrow keys to meet a new friend."}
           </Muted>
+          {rhythmEditorButton}
         </View>
 
         <View style={styles.webCarousel}>
@@ -1086,8 +1084,6 @@ export default function Today() {
           />
         </View>
 
-        {notificationsBar(railInset)}
-
         {assistantDialog}
         <RhythmNudgeDialog
           visible={remindersDialogOpen}
@@ -1109,6 +1105,7 @@ export default function Today() {
             ? 'Swipe through your daily connects — a quick note is plenty.'
             : "You're all caught up — swipe left to meet a new friend."}
         </Muted>
+        {rhythmEditorButton}
       </View>
 
       <View style={styles.pagerContainer}>
@@ -1155,8 +1152,6 @@ export default function Today() {
           />
         ))}
       </View>
-
-      {notificationsBar()}
 
       {assistantDialog}
       <RhythmNudgeDialog
@@ -1273,34 +1268,16 @@ const makeStyles = (c: Palette) =>
       // Breathing room between the explanatory hint and the Assistant CTA.
       marginTop: Spacing.md,
     },
+    // Now the last thing in the native column again, so it carries the screen's
+    // bottom padding itself. No `insets.bottom` here — `TabBar` is in normal flow
+    // and already pads itself by the safe area, so the screen's content box ends
+    // above it and this is ordinary spacing.
     dots: {
       flexDirection: 'row',
       justifyContent: 'center',
       alignItems: 'center',
       gap: 7,
       paddingTop: Spacing.lg,
-    },
-    // The screen's persistent bottom strip. Its own row BELOW the pager dots
-    // rather than beside them: at phone widths a left-hugged "Change
-    // notifications →" is wide enough to reach the centered dot strip, so sharing
-    // a row would overlap it. Stacking also leaves the dots exactly screen-centered.
-    // No `insets.bottom` here — `TabBar` is in normal flow and already pads itself
-    // by the safe area, so the screen's content box ends above it and this padding
-    // is ordinary spacing, matching what the dots strip carried before.
-    bottomBar: {
-      alignItems: 'flex-start',
-      paddingHorizontal: Spacing.xl,
-      paddingTop: Spacing.sm,
       paddingBottom: Spacing.xl,
-    },
-    notificationsBtn: {
-      // Hug the label at the leading edge. `width: 'auto'` and the explicit
-      // `alignSelf` both override the Button's web-only full-width + centered cap
-      // so it stays a compact left-hugged control on desktop too.
-      alignSelf: 'flex-start',
-      width: 'auto',
-      // Slightly tighter than a standard Button: this is quiet screen chrome
-      // sitting under the deck, not a CTA.
-      paddingVertical: 10,
     },
   });
