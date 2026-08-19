@@ -109,6 +109,12 @@ jest.mock('@/lib/import-file', () => ({
 }));
 jest.mock('@/lib/circle-resort', () => ({ notifyImportComplete: jest.fn() }));
 
+// Analytics is best-effort; mock it so the activation-funnel events fired from this
+// hub can be asserted without a real network capture.
+jest.mock('@/lib/analytics', () => ({ captureEvent: jest.fn() }));
+import { captureEvent } from '@/lib/analytics';
+const mockedCaptureEvent = captureEvent as jest.MockedFunction<typeof captureEvent>;
+
 // First-run finish path: persist `onboarding_complete` + re-arm the daily nudge. Capture the
 // setting write so the finish path can be asserted; keep the rest of the repository real (no-db).
 const mockSetSetting = jest.fn();
@@ -261,6 +267,7 @@ describe('ConnectSources', () => {
     mockRequestOpenConnectSync.mockClear();
     mockSaveCalendarRefreshToken.mockClear();
     mockImportGoogleCalendar.mockReset();
+    mockedCaptureEvent.mockClear();
     mockEntry = undefined;
     setPlatform('ios');
     jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
@@ -1018,5 +1025,47 @@ describe('ConnectSources', () => {
     });
 
     expect(mockSetStringAsync).toHaveBeenCalledWith(JSON.stringify(IMPORT_DIAG, null, 2));
+  });
+
+  // --- Activation-funnel analytics ------------------------------------------------------------------
+  it('should fire source_connect_started for contacts when the Contacts row is synced', () => {
+    const tree = render(<ConnectSources />);
+
+    act(() => {
+      button(tree, 'Sync your contacts').props.onPress();
+    });
+
+    expect(mockedCaptureEvent).toHaveBeenCalledWith('source_connect_started', { source: 'contacts' });
+  });
+
+  it('should fire source_connect_started for the spreadsheet when Import is pressed', async () => {
+    const tree = render(<ConnectSources />);
+
+    await act(async () => {
+      button(tree, 'Import a spreadsheet').props.onPress();
+    });
+
+    expect(mockedCaptureEvent).toHaveBeenCalledWith('source_connect_started', {
+      source: 'spreadsheet',
+    });
+  });
+
+  it('should mark the connect step reached during first-run onboarding', () => {
+    mockEntry = 'onboarding';
+
+    render(<ConnectSources />);
+    const events = mockedCaptureEvent.mock.calls.map((call) => call[0]);
+
+    expect(events).toContain('onboarding_connect_reached');
+    expect(mockedCaptureEvent).toHaveBeenCalledWith('onboarding_step_viewed', { step: 'connect' });
+  });
+
+  it('should NOT mark the connect step reached when opened from Settings', () => {
+    mockEntry = 'settings';
+
+    render(<ConnectSources />);
+    const events = mockedCaptureEvent.mock.calls.map((call) => call[0]);
+
+    expect(events).not.toContain('onboarding_connect_reached');
   });
 });

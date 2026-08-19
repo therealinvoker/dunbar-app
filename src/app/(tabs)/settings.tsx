@@ -46,6 +46,11 @@ import { resetAppRunCount } from '@/hooks/use-onboarding-hints';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { advanceTourToClosing, resetTourPhase, useTourPhase } from '@/hooks/use-circles-tour-phase';
 import { captureEvent } from '@/lib/analytics';
+import {
+  ANALYTICS_OPT_OUT_SETTING,
+  isAnalyticsOn,
+  setAnalyticsConsent,
+} from '@/lib/analytics/consent';
 import { getDisplayVersion } from '@/lib/app-version';
 import { CIRCLES_TOUR_FLAG_KEY, type SettingsTourStep } from '@/lib/circles-tour';
 import { isDesktopShell } from '@/lib/desktop-shell';
@@ -440,6 +445,47 @@ function DiagnosticsCard() {
           value={on}
           onValueChange={(next) => void setDiagnosticsConsent(next)}
           accessibilityLabel="Diagnostics"
+        />
+      </View>
+    </Card>
+  );
+}
+
+/**
+ * The product-analytics opt-out, ON by default — sibling to {@link DiagnosticsCard}.
+ *
+ * Reads and writes the SAME synced `settings` row the runtime gate consults
+ * (`lib/analytics/consent.ts`), so the toggle IS the state, not a display of it.
+ * `setAnalyticsConsent` closes the in-memory gate before its write resolves, so
+ * switching this off stops capture immediately, not on the next launch; because
+ * the row syncs, turning it off here also turns it off on the paired Mac.
+ *
+ * The events are deliberately non-PII (screen route templates, counts, platform,
+ * an anonymous id) — never messages, contacts, notes or names — so the copy says
+ * what is measured and what never leaves the device.
+ */
+function AnalyticsCard() {
+  const styles = useThemedStyles(makeStyles);
+  const isDark = useIsDark();
+  const on = isAnalyticsOn(useSetting(ANALYTICS_OPT_OUT_SETTING));
+  return (
+    <Card padded={false} style={[styles.group, !isDark && styles.cardLight]}>
+      <View style={styles.row}>
+        <View style={styles.rowText}>
+          <Title style={styles.rowTitle}>Analytics</Title>
+          <Muted style={styles.rowSub}>
+            Shares anonymous usage — which screens are opened and which sources get connected — so
+            Dunbar can see what helps and what to improve. Never your messages, contacts, notes or
+            names.
+          </Muted>
+        </View>
+        <Toggle
+          value={on}
+          onValueChange={(next) => {
+            void setAnalyticsConsent(next);
+            void captureEvent('settings_toggle_changed', { setting: 'analytics', enabled: next });
+          }}
+          accessibilityLabel="Analytics"
         />
       </View>
     </Card>
@@ -929,6 +975,7 @@ export default function Settings() {
             ]}
           />
           <DiagnosticsCard />
+          <AnalyticsCard />
         </TourAnchor>
 
         <TourAnchor id="support" active={tourRunning && activeAnchor === 'support'} onMeasure={measureAnchor}>

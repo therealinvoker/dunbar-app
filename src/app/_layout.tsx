@@ -38,6 +38,8 @@ import { usePairedCallHome } from '@/hooks/use-paired-call-home';
 import { useShareIntentRouting } from '@/hooks/use-share-intent-routing';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import { runAddressBackfill } from '@/lib/address-backfill';
+import { trackAppOpened, trackScreen } from '@/lib/analytics';
+import { loadAnalyticsConsent } from '@/lib/analytics/consent';
 import { runBirthdayBackfill } from '@/lib/birthday-backfill';
 import { primeBirthdayNotifications } from '@/lib/birthday-notifications';
 import { triggerGoogleCalendarSync } from '@/lib/calendar-google-sync';
@@ -158,7 +160,24 @@ export default function RootLayout() {
         (await listPeople()).map((p) => p.name).filter((n): n is string => typeof n === 'string'),
       );
     });
+    // Product analytics consent (Settings ▸ Privacy ▸ Analytics, opt-out/on by
+    // default) shares this startup slot with diagnostics. Prime the synchronous
+    // consent mirror from the synced `settings` row FIRST, then fire the
+    // cold-start `app_opened` — so an opted-out user's mirror is already closed
+    // before the launch event would otherwise fire. Both are OTA-safe: plain
+    // `fetch` capture, no native SDK. Never throws (the gate fails open on read
+    // error; capture is best-effort).
+    void loadAnalyticsConsent().then(() => trackAppOpened(true));
   }, [ready]);
+
+  // Screen-view tracking: fire a `screen_view` (route TEMPLATE only — see
+  // `trackScreen`, which strips ids/tokens) whenever the active route changes,
+  // once the router is mounted. Keyed on `pathname` so React re-runs it only on a
+  // real navigation; the initial ready→true pass records the first screen.
+  useEffect(() => {
+    if (!ready || !pathname) return;
+    trackScreen(pathname);
+  }, [ready, pathname]);
 
   // Resume an interrupted calendar import on launch (e.g. the app was closed
   // mid-scan). No-ops unless access was granted and history is still pending.
@@ -362,6 +381,9 @@ export default function RootLayout() {
         // inside the window. See `RESUME_COALESCE_MS`.
         noteAppForegrounded();
         foregroundSync();
+        // A background→active return is a warm open (cold_start:false); the
+        // cold-start open fires once from the consent-prime effect above.
+        trackAppOpened(false);
       }
     });
     // Re-poll friend-update answers WHILE the app stays open. `foregroundSync`

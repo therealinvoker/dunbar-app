@@ -71,6 +71,21 @@ jest.mock('@/data/repository', () => ({
   resortCirclesByQuota: () => mockResortCircles(),
 }));
 
+// Analytics capture is best-effort/network; mock it so the Privacy ▸ Analytics
+// toggle test can assert the `settings_toggle_changed` event without a real POST.
+jest.mock('@/lib/analytics', () => ({ captureEvent: jest.fn() }));
+import { captureEvent } from '@/lib/analytics';
+const mockedCaptureEvent = captureEvent as jest.MockedFunction<typeof captureEvent>;
+
+// The analytics consent module reads/writes the synced settings row; mock it so
+// the card reflects opt-out state via `isAnalyticsOn` and the write is a spy.
+const mockSetAnalyticsConsent = jest.fn();
+jest.mock('@/lib/analytics/consent', () => ({
+  ANALYTICS_OPT_OUT_SETTING: 'analytics_opt_out',
+  isAnalyticsOn: (raw?: string | null) => raw !== '1',
+  setAnalyticsConsent: (...args: unknown[]) => mockSetAnalyticsConsent(...args),
+}));
+
 // The guided walkthrough is inert for these assertions (phase stays idle), so the
 // tour overlay never mounts.
 jest.mock('@/hooks/use-circles-tour-phase', () => ({
@@ -491,6 +506,53 @@ describe('Settings ▸ Privacy ▸ On-device data', () => {
 
     expect(hasCopy(tree, 'Everything stays on your Mac')).toBe(true);
     expect(hasCopy(tree, 'Everything stays on your iPhone')).toBe(false);
+  });
+});
+
+describe('Settings ▸ Privacy ▸ Analytics', () => {
+  beforeEach(() => {
+    mockSetAnalyticsConsent.mockClear();
+    mockedCaptureEvent.mockClear();
+    for (const key of Object.keys(mockSettingsMap)) delete mockSettingsMap[key];
+  });
+
+  it('should surface the Analytics opt-out as an accessible switch', () => {
+    const tree = render();
+
+    const analytics = switchByLabel(tree, 'Analytics');
+
+    expect(analytics.props.accessibilityRole).toBe('switch');
+  });
+
+  it('should default Analytics to On (checked) for a fresh install with no stored opt-out', () => {
+    const tree = render();
+
+    const analytics = switchByLabel(tree, 'Analytics');
+
+    expect(analytics.props.accessibilityState.checked).toBe(true);
+  });
+
+  it('should reflect an opted-out user as Off (unchecked)', () => {
+    mockSettingsMap.analytics_opt_out = '1';
+    const tree = render();
+
+    const analytics = switchByLabel(tree, 'Analytics');
+
+    expect(analytics.props.accessibilityState.checked).toBe(false);
+  });
+
+  it('should persist the choice and record settings_toggle_changed when toggled off', () => {
+    const tree = render();
+
+    act(() => {
+      switchByLabel(tree, 'Analytics').props.onPress();
+    });
+
+    expect(mockSetAnalyticsConsent).toHaveBeenCalledWith(false);
+    expect(mockedCaptureEvent).toHaveBeenCalledWith('settings_toggle_changed', {
+      setting: 'analytics',
+      enabled: false,
+    });
   });
 });
 
