@@ -221,6 +221,30 @@ function findButtonByLabel(
 }
 
 /**
+ * Every accessible button under `scope` carrying `label` in its rendered text.
+ *
+ * Text-derived rather than `accessibilityLabel`-derived on purpose: a button
+ * with no decorative trailing glyph sets no explicit label, so its accessible
+ * name comes from its own Text child — matching on the prop would silently
+ * find nothing and let a "there is exactly one of these" assertion pass
+ * vacuously. `deep: false` stops at the outermost match so a Pressable and the
+ * host View it renders (inheriting the same props) count once, not twice.
+ */
+function buttonsLabelled(
+  scope: TestRenderer.ReactTestInstance,
+  label: string,
+): TestRenderer.ReactTestInstance[] {
+  return scope.findAll(
+    (node) =>
+      node.props.accessibilityRole === 'button' &&
+      node.findAll((child) => typeof child.props.children === 'string').some((child) =>
+        String(child.props.children).includes(label),
+      ),
+    { deep: false },
+  );
+}
+
+/**
  * The button whose accessible NAME is exactly `label` (an unambiguous match).
  * `deep: false` stops at the outermost match, so a Pressable and the host View it
  * renders (which inherits the same accessibility props) count once, not twice.
@@ -590,14 +614,14 @@ describe('Today ▸ deck assembly', () => {
 
       const openDialog = (tree: TestRenderer.ReactTestRenderer): void => {
         act(() => {
-          buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL)?.props.onPress();
+          findButtonByLabel(tree, CHANGE_NOTIFICATIONS_LABEL)?.props.onPress();
         });
       };
 
       it('should offer the notifications button on the up-to-date card', () => {
         const tree = render();
 
-        const button = buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL);
+        const button = findButtonByLabel(tree, CHANGE_NOTIFICATIONS_LABEL);
 
         expect(button).toBeDefined();
       });
@@ -605,10 +629,11 @@ describe('Today ▸ deck assembly', () => {
       it('should live outside the fixed-height card, not within it', () => {
         const tree = render();
 
-        const inside = caughtUpCard(tree).findAll(
-          (node) => node.props.accessibilityLabel === CHANGE_NOTIFICATIONS_LABEL,
-        );
+        const inside = buttonsLabelled(caughtUpCard(tree), CHANGE_NOTIFICATIONS_LABEL);
 
+        // Guard against a vacuous pass: it must be absent from the card while
+        // still present on the screen, not absent from both.
+        expect(buttonsLabelled(tree.root, CHANGE_NOTIFICATIONS_LABEL)).toHaveLength(1);
         expect(inside).toHaveLength(0);
       });
 
@@ -630,10 +655,7 @@ describe('Today ▸ deck assembly', () => {
 
         const tree = render();
 
-        const found = tree.root.findAll(
-          (node) => node.props.accessibilityLabel === CHANGE_NOTIFICATIONS_LABEL,
-          { deep: false },
-        );
+        const found = buttonsLabelled(tree.root, CHANGE_NOTIFICATIONS_LABEL);
 
         expect(collectMarkers(tree).length).toBeGreaterThan(1);
         expect(found).toHaveLength(1);
@@ -642,7 +664,7 @@ describe('Today ▸ deck assembly', () => {
       it('should hug the screen leading edge rather than stretching or centering', () => {
         const tree = render();
 
-        const flat = flatStyle(buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL));
+        const flat = flatStyle(findButtonByLabel(tree, CHANGE_NOTIFICATIONS_LABEL));
 
         expect(flat.alignSelf).toBe('flex-start');
         expect(flat.width).toBe('auto');
@@ -651,7 +673,7 @@ describe('Today ▸ deck assembly', () => {
       it('should read as quiet chrome, not as the card own primary CTA', () => {
         const tree = render();
 
-        const flat = flatStyle(buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL));
+        const flat = flatStyle(findButtonByLabel(tree, CHANGE_NOTIFICATIONS_LABEL));
         const primaryCta = flatStyle(
           buttonNamed(tree, 'Swipe to find more friends to connect with'),
         );
@@ -737,19 +759,23 @@ describe('Today ▸ deck assembly', () => {
 
       // A11y: this repo has no jest-axe (react-test-renderer produces no DOM),
       // so the accessibility contract is asserted structurally — the footer
-      // button's accessible name is the action it performs (the decorative →
-      // glyph is not spoken), and the editor it opens exposes a named switch and
-      // named cadence chips that report their own state.
+      // button carries the button role and speaks exactly its own visible text
+      // (it renders no decorative glyph to have to hide from the reader), and
+      // the editor it opens exposes a named switch and named cadence chips that
+      // report their own state.
       it('should expose the button and the editor controls with accessible roles + labels', () => {
         const tree = render();
 
-        const button = buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL);
+        const button = findButtonByLabel(tree, CHANGE_NOTIFICATIONS_LABEL);
+        const spoken = button
+          ?.findAll((child) => typeof child.props.children === 'string', { deep: false })
+          .map((child) => String(child.props.children));
         openDialog(tree);
         const nudge = switchNamed(tree, RHYTHM_NUDGE_LABEL);
         const chip = buttonNamed(tree, 'Inner: never');
 
         expect(button?.props.accessibilityRole).toBe('button');
-        expect(button?.props.accessibilityLabel).toBe(CHANGE_NOTIFICATIONS_LABEL);
+        expect(spoken).toEqual([CHANGE_NOTIFICATIONS_LABEL]);
         expect(nudge?.props.accessibilityRole).toBe('switch');
         expect(nudge?.props.accessibilityState).toEqual({ checked: true, disabled: false });
         expect(chip?.props.accessibilityRole).toBe('button');
@@ -1398,7 +1424,7 @@ describe('Today ▸ desktop web (rail carousel)', () => {
 
     const tree = render();
 
-    const button = buttonNamed(tree, CHANGE_NOTIFICATIONS_LABEL);
+    const button = findButtonByLabel(tree, CHANGE_NOTIFICATIONS_LABEL);
 
     expect(button?.props.accessibilityRole).toBe('button');
   });

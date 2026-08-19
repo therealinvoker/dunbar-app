@@ -1011,7 +1011,6 @@ export default function Today() {
       <Button
         label={CHANGE_NOTIFICATIONS_LABEL}
         variant="outline"
-        trailingArrow
         onPress={() => setRemindersDialogOpen(true)}
         style={styles.notificationsBtn}
       />
