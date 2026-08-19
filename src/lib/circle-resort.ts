@@ -22,6 +22,7 @@ import { Alert, Platform } from 'react-native';
 
 import { getSetting, recordImportEvent, resortCirclesByQuota, setSetting } from '@/data/repository';
 import { requestResortPrompt } from '@/hooks/use-resort-prompt';
+import { captureEvent } from '@/lib/analytics';
 
 /**
  * The source TYPES we distinguish for "new source vs re-sync".
@@ -132,6 +133,15 @@ export async function notifyImportComplete(
     const connected = await getConnectedSources();
     const firstEver = connected.length === 0;
     const alreadyConnected = connected.includes(source);
+    // The single choke point every real import funnels through, so it's also the
+    // one place the activation funnel's `import_completed` fires — non-PII: source
+    // + counts + whether this was the user's first source ever. Best-effort.
+    void captureEvent('import_completed', {
+      source,
+      added: counts?.added ?? 0,
+      updated: counts?.updated ?? 0,
+      first_source_ever: firstEver,
+    });
     // Idempotent — a no-op when the source is already tracked.
     await addConnectedSource(source, connected);
 

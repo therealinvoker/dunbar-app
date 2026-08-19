@@ -14,6 +14,12 @@ jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush }),
 }));
 
+// Analytics is best-effort; mock it so the step-view event can be asserted
+// without a real network capture.
+jest.mock('@/lib/analytics', () => ({ captureEvent: jest.fn() }));
+import { captureEvent } from '@/lib/analytics';
+const mockedCaptureEvent = captureEvent as jest.MockedFunction<typeof captureEvent>;
+
 // Reanimated isn't set up under Jest here; render its Animated.View as a plain
 // View and stub the chainable entering builders (FadeInDown/ZoomIn).
 jest.mock('react-native-reanimated', () => {
@@ -62,6 +68,13 @@ const sourceLabels = (tree: TestRenderer.ReactTestRenderer): string[] =>
 describe('Tips', () => {
   beforeEach(() => {
     mockPush.mockClear();
+    mockedCaptureEvent.mockClear();
+  });
+
+  it('should record the tips step view on mount', () => {
+    render();
+
+    expect(mockedCaptureEvent).toHaveBeenCalledWith('onboarding_step_viewed', { step: 'tips' });
   });
 
   it('should title the page "Intersection" as an accessible heading', () => {
