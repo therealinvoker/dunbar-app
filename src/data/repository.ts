@@ -860,13 +860,41 @@ export function readSetUnchanged(
 /** A loader's memoized answer plus the change clocks it was computed against. */
 type ReadSetCache<T> = { baseline: ReadSetBaseline | null; value: T | null };
 
+/**
+ * Options for one gated loader.
+ */
+type ReadSetOptions = {
+  /**
+   * Treat a CIRCLE MOVE as invalidating, instead of taking {@link readSetUnchanged}'s allowance for it.
+   *
+   * That allowance exists because the circle writers touch exactly {@link manualCircleMovePatch} —
+   * `circle`, `cadence`, `circleLocked`, `circleUpdatedAt`, `enteredNewAt` — and the original gated
+   * loaders read NONE of those off a person row (`repository.read-set-gate.test.ts` pins that
+   * disjointness). A loader that DOES read one of them cannot use the allowance: it would serve an
+   * answer computed from the pre-move value of a column the move just rewrote.
+   *
+   * {@link findDuplicateCandidates} is the first such loader. It selects whole person rows (no
+   * projection) and ranks merge survivors with {@link mergeRank}, which weights `circleLocked` at +100
+   * precisely so a user-curated record is never the row a merge discards. Serving a stale cluster past a
+   * move that just set `circleLocked = 1` would invert that decision, so this opts out.
+   */
+  circleMovesInvalidate?: boolean;
+};
+
 /** Serve `compute`'s previous answer while none of `tables` has changed; otherwise recompute + rebaseline. */
 function serveFromReadSet<T>(
   cache: ReadSetCache<T>,
   tables: readonly string[],
   compute: () => T,
+  options: ReadSetOptions = {},
 ): T {
-  if (cache.value !== null && readSetUnchanged(cache.baseline, tables)) return cache.value;
+  // Checked BEFORE delegating, because `readSetUnchanged` forgives circle-only writes two different
+  // ways (its exact `delta === circleOnly` proof, and the per-table allowance for `people`). Requiring
+  // the circle-write counter to be unmoved collapses both to "nothing wrote at all", which is the
+  // stricter question this flag is asking.
+  const circleMoved =
+    options.circleMovesInvalidate === true && cache.baseline?.circleOnlyRows !== circleOnlyWriteRows;
+  if (cache.value !== null && !circleMoved && readSetUnchanged(cache.baseline, tables)) return cache.value;
   const value = compute();
   // Captured AFTER the read: `compute` only reads, so the clocks still describe the state `value`
   // reflects, and anything that writes later correctly lands above this baseline.
@@ -886,6 +914,8 @@ export function __resetReadSetCachesForTest(): void {
   addedLocationsSnapshot = [];
   removedCountCache.baseline = null;
   removedCountCache.value = null;
+  duplicateCandidateCache.baseline = null;
+  duplicateCandidateCache.value = null;
 }
 
 /** Test seam: how many rows the circle-only writers have written this session. */
@@ -7429,6 +7459,16 @@ function buildCluster(
 }
 
 /**
+ * Every column of `people`, because {@link queryDuplicateCandidates} selects whole rows. Nothing else:
+ * the scan reads no other table, and every helper it reaches (`nameShape`/`nameTokens`,
+ * `normalizeFullName`, `isNearNameMatch`, `mergeRank`, `isMoreCompleteName`, `displayPhotoUri`,
+ * `buildCluster`) is pure over the row objects already in memory.
+ */
+const DUPLICATE_CANDIDATE_TABLES = [getTableName(schema.people)];
+
+const duplicateCandidateCache: ReadSetCache<DuplicateCluster[]> = { baseline: null, value: null };
+
+/**
  * Surface clusters of LIKELY duplicates that the automatic identity merge in
  * `recomputeAllScores` did NOT collapse, in two confidence tiers:
  *
@@ -7461,8 +7501,26 @@ function buildCluster(
  */
 export async function findDuplicateCandidates(): Promise<DuplicateCluster[]> {
   if (!db) return [];
+  // Gated because this is an O(N) read of every non-hidden person row plus a name shape per row and two
+  // union-find passes, and the Settings duplicate badge re-ran the whole thing on EVERY store bump while
+  // Settings was the visible surface — including bumps that wrote no row at all. The 2026-08-19 capture
+  // clocked 633–810ms per bump that way (06:05:47.274 → 06:05:48.018: `computePeople 0ms fold` followed
+  // by `findDuplicateCandidatesShared 744ms`), against 8–9ms for the same fold with Circles on screen.
+  // The per-version memo in `use-dunbar-data.ts` could not help: it is keyed on the store version, which
+  // a no-op bump moves anyway. This asks the only question that matters — did a person row change.
+  //
+  // `circleMovesInvalidate` is NOT the sibling loaders' setting; see {@link ReadSetOptions}.
+  return timedLoad('duplicateCandidates', () =>
+    serveFromReadSet(duplicateCandidateCache, DUPLICATE_CANDIDATE_TABLES, queryDuplicateCandidates, {
+      circleMovesInvalidate: true,
+    }),
+  );
+}
+
+/** The synchronous body of {@link findDuplicateCandidates}, split out so the gate can skip it whole. */
+function queryDuplicateCandidates(): DuplicateCluster[] {
   // Permanently-removed people never appear as merge candidates.
-  const rows = db.select().from(schema.people).where(eq(schema.people.hidden, 0)).all();
+  const rows = db!.select().from(schema.people).where(eq(schema.people.hidden, 0)).all();
 
   const clusters: DuplicateCluster[] = [];
   const usedInHigh = new Set<string>();
