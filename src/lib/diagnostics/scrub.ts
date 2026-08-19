@@ -164,17 +164,40 @@ const HOME_DIR_RES: { re: RegExp; replacement: string }[] = [
 /** Words after which a capitalized token is very likely an interpolated person. */
 const NAME_PREPOSITIONS = 'for|of|from|to|with|by|about|on|at|as|named|called|person|contact|friend';
 
+// The capitalization rules below are UNICODE-AWARE. JavaScript's `\b`, `\w` and
+// `[A-Z]` are ASCII-only even under the `u` flag, so an accented (`José`), combining
+// -mark (`Nguyễn`) or non-Latin (`Владимир`, `山田`, `محمد`) name slips straight
+// through them. We therefore:
+//   - start a capitalized word at `\p{Lu}` (any uppercase letter), not `[A-Z]`;
+//   - continue it with letters + combining marks (`\p{L}\p{M}`), plus the same
+//     apostrophes/hyphen the ASCII version allowed (and digits/underscore where the
+//     ASCII version used `\w`);
+//   - replace the ASCII `\b` boundaries with lookarounds over a Unicode "word" class
+//     `[\p{L}\p{M}\p{N}_]`, so a token bordered by a non-ASCII letter is still bounded
+//     correctly (a bare `\b` treats every non-ASCII letter as a boundary).
+// Hermes (the app's engine) supports both `\p{…}` property escapes and lookbehind, so
+// these run identically on device and under jest.
+const NAME_WORD = '[\\p{L}\\p{M}\\p{N}_\'’-]'; // a capitalized token's tail (letters, marks, digits, apostrophes, hyphen)
+const NAME_LETTER = '[\\p{L}\\p{M}\'’-]'; //       a single word's tail (letters/marks only, matching the old `[A-Za-z'’-]`)
+const NAME_EDGE = '[\\p{L}\\p{M}\\p{N}_]'; //      Unicode "word" char, for the boundary lookarounds that replace `\b`
+
 /** `failed for Jane`, `no match for Jane Smith`, `contact Bob` → `[name]`. */
 const PREPOSITION_NAME_RE = new RegExp(
-  `\\b(${NAME_PREPOSITIONS})\\s+([A-Z][\\w'’-]*(?:\\s+[A-Z][\\w'’-]*)*)`,
-  'g',
+  `\\b(${NAME_PREPOSITIONS})\\s+(\\p{Lu}${NAME_WORD}*(?:\\s+\\p{Lu}${NAME_WORD}*)*)`,
+  'gu',
 );
 
 /** Two or more consecutive capitalized words — the classic `First Last` shape. */
-const CAPITALIZED_RUN_RE = /\b[A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*)+\b/g;
+const CAPITALIZED_RUN_RE = new RegExp(
+  `(?<!${NAME_EDGE})\\p{Lu}${NAME_WORD}*(?:\\s+\\p{Lu}${NAME_WORD}*)+(?!${NAME_EDGE})`,
+  'gu',
+);
 
 /** Any single capitalized word, evaluated against {@link TECHNICAL_WORDS} and its position. */
-const CAPITALIZED_WORD_RE = /\b[A-Z][A-Za-z'’-]*\b/g;
+const CAPITALIZED_WORD_RE = new RegExp(
+  `(?<!${NAME_EDGE})\\p{Lu}${NAME_LETTER}*(?!${NAME_EDGE})`,
+  'gu',
+);
 
 /**
  * Extra strings to destroy on sight, supplied by the host app.
@@ -244,7 +267,16 @@ function applyVocabulary(text: string): string {
     if (out.length === 0) break;
     // Cheap pre-check: skip building a RegExp for entries that can't match.
     if (!out.toLowerCase().includes(entry)) continue;
-    out = out.replace(new RegExp(`\\b${escapeRegExp(entry)}\\b`, 'gi'), '[name]');
+    // UNICODE-AWARE whole-word match. ASCII `\b` treats a non-Latin letter as a
+    // boundary, so `\bjosé\b` / `\bвладимир\b` would not fence the entry correctly
+    // and an accented or non-Latin name could match inside a larger word (or fail to
+    // match at all). We fence with a Unicode "word" class instead. This is written
+    // WITHOUT lookbehind — a leading capturing group re-inserted verbatim — so it is
+    // unambiguously safe on Hermes; the trailing side is a (zero-width) lookahead.
+    out = out.replace(
+      new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}_])(${escapeRegExp(entry)})(?![\\p{L}\\p{M}\\p{N}_])`, 'giu'),
+      (_match, before: string) => `${before}[name]`,
+    );
   }
   return out;
 }
