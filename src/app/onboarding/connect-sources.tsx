@@ -26,6 +26,7 @@ import { useSetting } from '@/hooks/use-dunbar-data';
 import { useEmailComposer } from '@/hooks/use-email-composer';
 import { showSuccessToast } from '@/hooks/use-success-toast';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { captureEvent } from '@/lib/analytics';
 import { calendarAccountsSubtitle, parseCalendarAccounts } from '@/lib/calendar-accounts';
 import { importAndRecordGoogleCalendar } from '@/lib/calendar-connect';
 import {
@@ -215,6 +216,9 @@ export default function ConnectSources() {
   // next launch as a returning user, then re-arm the daily nudge. This finish
   // path runs on ALL platforms — it is the pre-existing native behavior.
   const finishOnboarding = async () => {
+    // Activation funnel: onboarding finished. `imported_any` reflects whether any
+    // import on this screen actually brought people in this session. Non-PII.
+    void captureEvent('onboarding_completed', { imported_any: firstRunImported });
     await setSetting('onboarding_complete', '1');
     void syncDailyNudgeFromSettings();
     router.replace('/(tabs)/circles');
@@ -249,6 +253,16 @@ export default function ConnectSources() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount for the desktop handoff
   }, []);
 
+  // Activation funnel: reaching the connect step DURING first-run onboarding.
+  // Gated on `isFirstRun` so a returning user opening this hub from Settings does
+  // not count as an onboarding step. Fires once on mount; best-effort/non-PII.
+  useEffect(() => {
+    if (!isFirstRun) return;
+    void captureEvent('onboarding_step_viewed', { step: 'connect' });
+    void captureEvent('onboarding_connect_reached');
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once on mount for the onboarding entry
+  }, []);
+
   // Meta archive import runs off the press handler with progress in a shared store; reflect it on
   // the matching row and toast once on a running→done transition.
   const meta = useMetaImport();
@@ -259,8 +273,16 @@ export default function ConnectSources() {
     if (prev === 'running' && meta.status === 'done') {
       // HTML archives (Meta's default) append a non-blocking "re-request JSON" nudge; JSON: none.
       showSuccessToast(metaImportToast(meta));
+      void captureEvent('source_connect_succeeded', {
+        source: 'meta',
+        added_count: meta.imported,
+        updated_count: meta.updated,
+        during_onboarding: isFirstRun,
+      });
       // eslint-disable-next-line react-hooks/set-state-in-effect -- reveal the first-run CTA in response to an external import completing (running→done edge)
       if (isFirstRun && meta.imported + meta.updated > 0) setFirstRunImported(true);
+    } else if (prev === 'running' && meta.status === 'error') {
+      void captureEvent('source_connect_failed', { source: 'meta', reason: 'unavailable' });
     }
   }, [meta, isFirstRun]);
 
@@ -294,10 +316,21 @@ export default function ConnectSources() {
     prevContactsStatus.current = contacts.status;
     if (prev === 'running' && contacts.status === 'done') {
       showSuccessToast('Contacts updated');
+      void captureEvent('source_connect_succeeded', {
+        source: 'contacts',
+        added_count: contacts.imported,
+        updated_count: 0,
+        during_onboarding: isFirstRun,
+      });
       // eslint-disable-next-line react-hooks/set-state-in-effect -- reveal the first-run CTA in response to an external import completing (running→done edge)
       if (isFirstRun && contacts.imported > 0) setFirstRunImported(true);
+    } else if (prev === 'running' && contacts.status === 'error') {
+      void captureEvent('source_connect_failed', {
+        source: 'contacts',
+        reason: contacts.unavailable ? 'unavailable' : 'permission',
+      });
     }
-  }, [contacts.status, contacts.imported, isFirstRun]);
+  }, [contacts.status, contacts.imported, contacts.unavailable, isFirstRun]);
 
   // Spreadsheet (XLS / CSV / Google Sheets) import — merged in from the legacy `onboarding/connect`
   // screen so Connect sources is the single complete hub. Reuses the exact same on-device importer
@@ -307,12 +340,17 @@ export default function ConnectSources() {
   const [sheetBusy, setSheetBusy] = useState(false);
   const [sheetMessage, setSheetMessage] = useState<string | undefined>(undefined);
   const importSpreadsheet = async () => {
+    void captureEvent('source_connect_started', { source: 'spreadsheet' });
     setSheetBusy(true);
     const r = await importFromFile();
     setSheetBusy(false);
-    if (r.canceled) return;
+    if (r.canceled) {
+      void captureEvent('source_connect_failed', { source: 'spreadsheet', reason: 'cancel' });
+      return;
+    }
     if (r.error) {
       setSheetMessage(r.error);
+      void captureEvent('source_connect_failed', { source: 'spreadsheet', reason: 'unavailable' });
       return;
     }
     const changed = r.count > 0 || (r.updated ?? 0) > 0;
@@ -325,6 +363,12 @@ export default function ConnectSources() {
     );
     if (changed) {
       rescoreInBackground();
+      void captureEvent('source_connect_succeeded', {
+        source: 'spreadsheet',
+        added_count: r.count,
+        updated_count: r.updated ?? 0,
+        during_onboarding: isFirstRun,
+      });
       void notifyImportComplete('spreadsheet', { added: r.count, updated: r.updated ?? 0 });
       if (isFirstRun) setFirstRunImported(true);
     }
@@ -368,10 +412,22 @@ export default function ConnectSources() {
   useEffect(() => {
     const prev = prevCalStatus.current;
     prevCalStatus.current = cal.status;
-    if (prev === 'running' && cal.status === 'done' && isFirstRun && cal.imported > 0) {
-      setFirstRunImported(true);
+    if (prev === 'running' && cal.status === 'done') {
+      void captureEvent('source_connect_succeeded', {
+        source: 'calendar',
+        added_count: cal.imported,
+        updated_count: 0,
+        during_onboarding: isFirstRun,
+      });
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reveal the first-run CTA in response to an external import completing (running→done edge)
+      if (isFirstRun && cal.imported > 0) setFirstRunImported(true);
+    } else if (prev === 'running' && cal.status === 'error') {
+      void captureEvent('source_connect_failed', {
+        source: 'calendar',
+        reason: cal.unavailable ? 'unavailable' : 'permission',
+      });
     }
-  }, [cal.status, cal.imported, isFirstRun]);
+  }, [cal.status, cal.imported, cal.unavailable, isFirstRun]);
 
   // Google Calendar OAuth (read-only, scope-specific client) — success handled by the effect below.
   const [calRequest, calResponse, calPrompt] = AuthSession.useAuthRequest(
@@ -421,10 +477,17 @@ export default function ConnectSources() {
       });
       setCalGoogleStatus('connected');
       setCalGoogleMessage(outcome.message);
+      void captureEvent('source_connect_succeeded', {
+        source: 'google_calendar',
+        added_count: outcome.people,
+        updated_count: 0,
+        during_onboarding: isFirstRun,
+      });
       if (isFirstRun && outcome.people > 0) setFirstRunImported(true);
     } catch {
       setCalGoogleStatus('idle');
       setCalGoogleMessage("Couldn't read your calendar — tap to retry");
+      void captureEvent('source_connect_failed', { source: 'google_calendar', reason: 'network' });
     }
   };
 
@@ -514,6 +577,7 @@ export default function ConnectSources() {
   // loopback + PKCE) instead and feed its tokens into the SAME success path as mobile. Off-desktop the
   // bridge is absent, so this falls through to the unchanged `promptAsync` flow.
   const startCalendarOAuth = async () => {
+    void captureEvent('source_connect_started', { source: 'google_calendar' });
     const desktopConnect = getDesktopGoogleCalendarConnect();
     if (desktopConnect) {
       setCalGoogleStatus('connecting');
@@ -526,6 +590,7 @@ export default function ConnectSources() {
         // crash. `res.error` is a diagnostic string; we keep the soft, retry-oriented copy.
         setCalGoogleStatus('idle');
         setCalGoogleMessage("Couldn't connect — tap to retry");
+        void captureEvent('source_connect_failed', { source: 'google_calendar', reason: 'cancel' });
         return;
       }
       // The desktop bridge requests offline access, so a refresh token should be present (persisted
@@ -683,7 +748,10 @@ export default function ConnectSources() {
                       kind="secondary"
                       busy={iphoneBusy}
                       disabled={iphoneUnavailable}
-                      onPress={() => startCalendarImport()}
+                      onPress={() => {
+                        void captureEvent('source_connect_started', { source: 'calendar' });
+                        startCalendarImport();
+                      }}
                       accessibilityLabel="Sync your iPhone calendar"
                     />
                   </View>
@@ -803,7 +871,10 @@ export default function ConnectSources() {
                   label="Sync"
                   kind="primary"
                   busy={contactsBusy}
-                  onPress={() => startContactsImport()}
+                  onPress={() => {
+                    void captureEvent('source_connect_started', { source: 'contacts' });
+                    startContactsImport();
+                  }}
                   accessibilityLabel="Sync your contacts"
                 />
               </View>
@@ -946,7 +1017,10 @@ export default function ConnectSources() {
                           label="Import the ZIP"
                           kind="primary"
                           busy={metaBusy(target)}
-                          onPress={() => startMetaImport(target)}
+                          onPress={() => {
+                            void captureEvent('source_connect_started', { source: 'meta' });
+                            startMetaImport(target);
+                          }}
                           accessibilityLabel={`Import your ${name} ZIP`}
                         />
                       </View>

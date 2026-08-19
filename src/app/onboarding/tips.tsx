@@ -1,4 +1,5 @@
 import { useRouter } from 'expo-router';
+import { useEffect } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
@@ -8,6 +9,7 @@ import { Screen } from '@/components/Screen';
 import { Body, Display, DisplayEm, Eyebrow, Muted } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
 import { useIsDark, useThemedStyles } from '@/hooks/use-theme';
+import { captureEvent } from '@/lib/analytics';
 
 /** The four relationship signals Dunbar cross-references. */
 type Signal = { key: string; label: string; glyph: string; color: string };
@@ -119,6 +121,10 @@ function SignalIntersection() {
 export default function Tips() {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
+  // Second onboarding step view (non-PII activation-funnel event); best-effort.
+  useEffect(() => {
+    void captureEvent('onboarding_step_viewed', { step: 'tips' });
+  }, []);
   return (
     <Screen contentStyle={styles.content}>
       <View style={styles.top}>

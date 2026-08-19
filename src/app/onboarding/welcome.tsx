@@ -1,4 +1,5 @@
 import { useRouter } from 'expo-router';
+import { useEffect } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 
@@ -8,10 +9,17 @@ import { Screen } from '@/components/Screen';
 import { Body, Display, Eyebrow } from '@/components/Text';
 import { type Palette, Spacing } from '@/constants/theme';
 import { useCircleColors, useThemedStyles } from '@/hooks/use-theme';
+import { captureEvent } from '@/lib/analytics';
 
 export default function Welcome() {
   const styles = useThemedStyles(makeStyles);
   const circleColors = useCircleColors();
+  // First onboarding screen: mark the funnel start (once per mount) and record the
+  // first step view. Both are non-PII activation-funnel events; best-effort.
+  useEffect(() => {
+    void captureEvent('onboarding_started');
+    void captureEvent('onboarding_step_viewed', { step: 'welcome' });
+  }, []);
   // Rings run outer → inner; the center "You" node is rendered by the diagram's
   // own center label. All diagram labels use the app's sans/system font.
   const rings = [

@@ -18,6 +18,12 @@ jest.mock('@/data/repository', () => ({
 // The web re-sort prompt now goes through the app's ConfirmDialog bridge instead
 // of window.confirm; mock the bridge so we can assert it's invoked with Yes/No.
 jest.mock('@/hooks/use-resort-prompt', () => ({ requestResortPrompt: jest.fn() }));
+
+// notifyImportComplete is the funnel choke point that fires `import_completed`;
+// mock analytics so no real network capture runs, and so the payload can be asserted.
+jest.mock('@/lib/analytics', () => ({ captureEvent: jest.fn() }));
+import { captureEvent } from '@/lib/analytics';
+const mockedCaptureEvent = captureEvent as jest.MockedFunction<typeof captureEvent>;
 const mockedRequestResortPrompt = requestResortPrompt as jest.MockedFunction<
   typeof requestResortPrompt
 >;
@@ -57,6 +63,34 @@ describe('notifyImportComplete', () => {
     expect(alertSpy).not.toHaveBeenCalled();
     // The source is recorded so the next connection is treated as "new/existing".
     expect(mockedSetSetting).toHaveBeenCalledWith(CONNECTED_SOURCES_KEY, JSON.stringify(['contacts']));
+  });
+
+  it('should fire import_completed with the source, counts and first_source_ever flag', async () => {
+    mockedGetSetting.mockResolvedValue(undefined);
+
+    await notifyImportComplete('spreadsheet', { added: 12, updated: 3 });
+    await flush();
+
+    expect(mockedCaptureEvent).toHaveBeenCalledWith('import_completed', {
+      source: 'spreadsheet',
+      added: 12,
+      updated: 3,
+      first_source_ever: true,
+    });
+  });
+
+  it('should report first_source_ever false and zero counts when a later source omits counts', async () => {
+    mockedGetSetting.mockResolvedValue(JSON.stringify(['contacts']));
+
+    await notifyImportComplete('calendar');
+    await flush();
+
+    expect(mockedCaptureEvent).toHaveBeenCalledWith('import_completed', {
+      source: 'calendar',
+      added: 0,
+      updated: 0,
+      first_source_ever: false,
+    });
   });
 
   it('should prompt (not auto-sort) when a NEW source is added on top of existing ones', async () => {
