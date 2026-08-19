@@ -23,6 +23,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
+import { checkBundle } from './lib/native-safety.mjs';
 import { CHECKOUT_DIRNAME, createScratch, findStaleScratch, removeScratch } from './lib/ota-scratch.mjs';
 
 /**
@@ -273,6 +274,51 @@ function verifyBundle(outputDir, platform, wipSymbols) {
   }
 }
 
+/**
+ * Refuse to publish a bundle that reaches for a native module the installed binary does not have.
+ *
+ * This is the guard the 1.3.1 OTA needed and did not have. `expo-store-review` was added and shipped
+ * by OTA; its binding runs `requireNativeModule('ExpoStoreReview')` at module scope, and Metro turns
+ * that module-evaluation throw into `ErrorUtils.reportFatalError` WITHOUT rethrowing — so the calling
+ * module's own `try`/`catch` never saw it and Today died on the caught-up card. See
+ * `lib/native-safety.mjs` for the mechanism in full.
+ *
+ * A hard abort rather than a warning: the failure it prevents is a fatal crash for every user who
+ * reaches the code path, and unlike the WIP-symbol scan above there is no minification-driven
+ * false-positive story here — a name only reaches the offender list when the bundle mentions it AND
+ * no package that registers it is linked into the binary.
+ *
+ * The universe comes from the SCRATCH worktree (that node_modules is what actually got bundled)
+ * while linkage comes from the real repo, because `ios/` is a prebuild artifact and is not committed,
+ * so the throwaway checkout has none.
+ */
+function verifyNativeSafety(repoRoot, worktree, outputDir, platform) {
+  const result = checkBundle({
+    repoRoot: worktree,
+    bundleDir: outputDir,
+    podfileLockPath: join(repoRoot, 'ios/Podfile.lock'),
+  });
+
+  if (result.skipped) {
+    warn(`${platform}: native-module safety NOT checked — ${result.skipped}`);
+    return;
+  }
+
+  if (result.offenders.length > 0) {
+    const lines = result.offenders.map((o) => `    ${o.name}  (from ${o.owners.join(', ')})`);
+    throw new GuardError(
+      `${platform} bundle asks for native module(s) the installed binary does not contain:\n` +
+        `${lines.join('\n')}`,
+      `An OTA ships JavaScript only — it cannot add native code. On a device this is a\n` +
+        `FATAL crash, not a caught error: Metro reports a module-evaluation throw through\n` +
+        `ErrorUtils.reportFatalError, so no try/catch in your code can save it.\n\n` +
+        `Ship a native build (runtimeVersion moves with it) before publishing this by OTA,\n` +
+        `or remove the dependency. Do not publish.`,
+    );
+  }
+  ok(`${platform}: all ${result.names.size} native module(s) referenced are linked in the binary`);
+}
+
 function existsAtHead(repoRoot, symbol) {
   try {
     execFileSync('git', ['grep', '--quiet', '--fixed-strings', '-e', symbol, 'HEAD', '--', 'src'], {
@@ -488,6 +534,7 @@ async function main() {
           what: `expo export --platform ${platform}`,
         });
         verifyBundle(outputDir, platform, wipSymbols);
+        verifyNativeSafety(repoRoot, worktree, outputDir, platform);
         // SOURCE MAPS (not automated — see docs/diagnostics.md ▸ "Source maps").
         // This export writes `.map` files next to the bundles, so THIS is the only
         // point in the flow where source maps for HEAD exist on disk — i.e. the

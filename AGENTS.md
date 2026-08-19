@@ -223,6 +223,15 @@ desktop auto-update".
   for `MINT_API_SECRET` injection, and `--platform all` (Android **and** iOS) matches how production
   updates are actually published (verify with `eas update:list --branch production`).
 - **Production OTAs go to both platforms.** Publishing iOS-only silently strands Android users.
+- **Never add a package that ships native code and publish it by OTA.** An OTA carries JavaScript
+  only; the native side is frozen at the installed build, which is what `runtimeVersion` pins. This
+  is not a soft failure — an Expo module binds via `requireNativeModule(...)` at module scope, and
+  Metro turns a module-evaluation throw into `ErrorUtils.reportFatalError` **without rethrowing**, so
+  your own `try`/`catch` cannot catch it and the app takes a fatal. Shipping `expo-store-review` this
+  way crashed the Today tab on the 1.3.1 OTA. `npm run publish:ota` now aborts on this: it scans each
+  exported bundle for native-module names whose package is not linked in `ios/Podfile.lock`
+  (`scripts/lib/native-safety.mjs`). The check needs a local `ios/` prebuild; without one it warns
+  and skips rather than passing silently.
 
 ### Native builds
 
