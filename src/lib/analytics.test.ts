@@ -28,7 +28,7 @@ jest.mock('expo-constants', () => ({
   default: { expoConfig: { version: '9.9.9' } },
 }));
 
-import { captureEvent, normalizeRoute, trackAppOpened, trackScreen } from './analytics';
+import { captureEvent, normalizeRoute, screenName, trackAppOpened, trackScreen } from './analytics';
 import { __setAnalyticsEnabledForTests } from './analytics/consent';
 
 const flush = async () => {
@@ -96,6 +96,38 @@ describe('normalizeRoute', () => {
   });
 });
 
+describe('screenName', () => {
+  it('maps the primary tab routes to curated labels', () => {
+    expect(screenName('/today')).toBe('Today');
+    expect(screenName('/circles')).toBe('Circles');
+    expect(screenName('/insights')).toBe('Insights');
+    expect(screenName('/settings')).toBe('Settings');
+  });
+
+  it('ignores an Expo Router group segment like (tabs)', () => {
+    expect(screenName('/(tabs)/today')).toBe('Today');
+    expect(screenName('/(tabs)/settings')).toBe('Settings');
+  });
+
+  it('labels the person route without leaking the id', () => {
+    expect(screenName('/person/[id]')).toBe('Person');
+  });
+
+  it('labels onboarding routes as "Onboarding: <Step>"', () => {
+    expect(screenName('/onboarding/connect-sources')).toBe('Onboarding: Connect Sources');
+    expect(screenName('/onboarding/welcome')).toBe('Onboarding: Welcome');
+  });
+
+  it('maps the app root to "Home"', () => {
+    expect(screenName('/')).toBe('Home');
+  });
+
+  it('falls back to a Title-Cased label from the last static segment', () => {
+    expect(screenName('/friend-update/[token]')).toBe('Friend Update');
+    expect(screenName('/shared-circle/[id]')).toBe('Shared Circle');
+  });
+});
+
 describe('captureEvent — consent gate', () => {
   it('no-ops (no network) when the user has opted out', async () => {
     __setAnalyticsEnabledForTests(false);
@@ -135,6 +167,7 @@ describe('trackScreen', () => {
 
     expect(body.event).toBe('screen_view');
     expect(body.properties.screen).toBe('/person/[id]');
+    expect(body.properties.$screen_name).toBe('Person');
   });
 
   it('never transmits a raw id when opted out', async () => {
