@@ -31,7 +31,9 @@
  *     every call (cadence reads through the circles registry, refreshed separately), so they are never
  *     stale to begin with.
  *   - `listPeople` / `findDuplicateCandidatesShared` — keyed by the store `version`, so the
- *     `bumpVersion()` that follows this call already invalidates them.
+ *     `bumpVersion()` that follows this call already invalidates them. Both ALSO sit behind a
+ *     change-clock gate in the repository (`tryFoldCirclePatches`, `serveFromReadSet`), and a merged
+ *     snapshot writes person rows, so those gates independently refuse to serve the pre-sync answer.
  */
 
 import { loadUserContactIdSync } from '@/hooks/use-linked-contact';
