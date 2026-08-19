@@ -8,16 +8,16 @@
  * This module has TWO ways to ask, picked at runtime by {@link probeNativeSheet}:
  *
  *   1. `SKStoreReviewController`'s in-app sheet, via the `ExpoStoreReview` native module.
- *      UNREACHABLE ON TODAY'S BINARY — nothing in `ios/Podfile.lock` provides that module, so the
- *      probe returns `null` and this branch never runs. It is here because it costs nothing and it
- *      becomes live THE MOMENT a native build ships containing `expo-store-review`, with NO code
- *      change here: the probe simply starts finding the module. Do not delete it as dead code, and
- *      do not "simplify" it away — it is the whole reason this feature could ship over the air
- *      instead of waiting for the next binary.
+ *      LIVE AS OF THE 1.5.0 BINARY. `expo-store-review` was added in that build, so `ios/Podfile.lock`
+ *      now provides the module and the probe below starts finding it — which is exactly the
+ *      self-upgrade this design was written for, and it happened with NO code change here. On any
+ *      OLDER binary (1.3.1 and before) the probe still returns `null` and path 2 runs instead, so
+ *      both paths remain reachable in the field until every user has updated.
  *
  *   2. A consented deep link: an in-app {@link ConfirmDialog} and, only if the user says yes,
- *      `Linking.openURL` to the App Store's write-review page. Pure JavaScript, so it ships over
- *      the air today. This is what every current user gets.
+ *      `Linking.openURL` to the App Store's write-review page. Pure JavaScript, so it shipped over
+ *      the air. This is what users still on an older binary get, and what a TestFlight build gets
+ *      (see {@link isSheetUsable}).
  *
  * WHY A PROBE IS SAFE WHEN AN IMPORT IS NOT. `expo-store-review`'s own binding does
  * `requireNativeModule('ExpoStoreReview')` at module scope — the THROWING variant. On a binary
@@ -262,10 +262,10 @@ let sheetProbed = false;
 let nativeSheet: StoreReviewSheet | null = null;
 
 /**
- * Look for the in-app review sheet in the RUNNING binary. Returns `null` on every build shipped so
- * far, and a live module on any future build containing `expo-store-review` — which is the entire
- * self-upgrade mechanism described in this file's header. Nothing needs to change here for that to
- * happen; `requireOptionalNativeModule` simply starts finding `ExpoStoreReview` in the registry.
+ * Look for the in-app review sheet in the RUNNING binary. Returns `null` on 1.3.1 and earlier, and a
+ * live module from 1.5.0 on, which is where `expo-store-review` was added — the entire self-upgrade
+ * mechanism described in this file's header. Nothing had to change here for that to happen;
+ * `requireOptionalNativeModule` simply started finding `ExpoStoreReview` in the registry.
  *
  * Cannot throw. `requireOptionalNativeModule` wraps its own resolution in a `try/catch` and reaches
  * the registry through `TurboModuleRegistry.get` (the nullable variant, not the `getEnforcing` one
@@ -288,8 +288,15 @@ function probeNativeSheet(): StoreReviewSheet | null {
  * Whether a probed sheet is actually usable here. `isAvailableAsync()` — NOT `hasAction()` — is the
  * correct gate: `hasAction()` is also true when the app config merely carries a store URL, which
  * routes the request into a Linking fallback we want to own ourselves, with consent, rather than have
- * happen behind our back. A module that reports unusable (a simulator, TestFlight) falls through to
- * the consent dialog, which still works there.
+ * happen behind our back. A module that reports unusable falls through to the consent dialog, which
+ * still works there.
+ *
+ * WHAT `isAvailableAsync` ACTUALLY REPORTS, since the answer is narrower than the name suggests: it
+ * is `!isRunningFromTestFlight()` and nothing else. So it is FALSE only on TestFlight, and TRUE on
+ * the App Store, on a dev build, and on the simulator. Note the simulator case — the sheet path is
+ * taken there and `requestReview` resolves, but iOS draws nothing, so a simulator run records a
+ * delivered ask the tester never saw. That is a testing artifact, not a production one; verify the
+ * sheet on a real device or an App Store build, never on the simulator.
  */
 async function isSheetUsable(sheet: StoreReviewSheet): Promise<boolean> {
   if (typeof sheet.isAvailableAsync !== 'function') return true;
@@ -445,7 +452,7 @@ async function recordDeliveredAsk(
  */
 async function deliverAsk(trigger: StoreReviewTrigger, deps: StoreReviewDeps): Promise<void> {
   try {
-    // FUTURE NATIVE BUILD ONLY (see this file's header): null on every binary shipped so far.
+    // Live from 1.5.0 on; null on 1.3.1 and earlier (see this file's header).
     const sheet = deps.sheet();
     if (sheet && (await isSheetUsable(sheet))) {
       await sheet.requestReview();

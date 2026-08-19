@@ -255,6 +255,14 @@ desktop auto-update".
 
 ### Native builds
 
+**`expo-store-review` is pinned EXACTLY, not with `~`.** `package.json` says `"56.0.3"`, and the
+missing caret/tilde is deliberate — do not "fix" it, and do not re-run `npx expo install
+expo-store-review`, which will happily resolve `56.0.4` again. `56.0.4` (published 2026-08-17) rewrote
+`StoreReviewModule.swift` to use `SceneGeometry`, a type that does not exist in the
+`expo-modules-core` this SDK pins (`56.0.17`), so the pod fails to compile with `cannot find
+'SceneGeometry' in scope` and takes the whole iOS build down. `~56.0.3` does NOT protect you: it
+permits `56.0.4`. Revisit only when `expo-modules-core` moves.
+
 Native releases go through EAS with the **`production`** profile → TestFlight (`eas.json`;
 `appVersionSource: "remote"` auto-increments `buildNumber`, so only bump `expo.version` in
 `app.json`). A new native build is required for anything not OTA-able (new native modules/targets,

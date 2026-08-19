@@ -3,9 +3,12 @@
 Opt-out-able crash and error reporting for the **mobile app**, on
 [`@sentry/react-native`](https://docs.sentry.io/platforms/react-native/).
 
-**Status: dormant.** No DSN is configured, so the subsystem is completely inert — `Sentry.init` is
-never called. Nothing needs to be done to keep it that way; this document is the runbook for the day
-someone decides to switch it on.
+**Status: dormant, but no longer blocked.** No DSN is configured, so the subsystem is still
+completely inert — `Sentry.init` is never called. What changed with the **1.5.0 native build** is
+that the two things which could only be done by a binary are now done: `@sentry/react-native` is
+linked into the app (`RNSentry` in `ios/Podfile.lock`) and its Expo config plugin is in `app.json`.
+Arming is therefore now a pure configuration step — set `SENTRY_DSN` (and the upload credentials, see
+step 2) in the EAS `production` environment — with no further native build required.
 
 Code lives in [`src/lib/diagnostics/`](../src/lib/diagnostics/):
 
@@ -100,19 +103,30 @@ the repo carries no account binding.
 The DSN gate is what makes the interim safe: until a DSN is set, `Sentry.init` is never called, so an
 OTA published before the native build never touches the SDK.
 
-This step is also where the **Expo config plugin** comes in. `npx expo install @sentry/react-native`
-asks you to add:
+This step is also where the **Expo config plugin** comes in:
 
 ```json
 { "plugins": ["@sentry/react-native"] }
 ```
 
-**It is deliberately NOT in `app.json` today.** With no Sentry account and no `SENTRY_ORG` /
-`SENTRY_PROJECT` / auth token, adding it changes the native build and installs a source-map upload
-build phase that has nothing to authenticate to — risking EAS build failures to buy nothing while
-the feature is dormant. Add it as part of *this* step, together with the org/project/auth-token
-configuration, because it is what wires native crash capture and automatic source-map upload for
-**native builds**. (OTA updates need the separate upload described below.)
+**✅ DONE as of the 1.5.0 native build** — it is now in `app.json`, and `expo-store-review` /
+`expo-localization` landed in the same build. `ios/Podfile.lock` links `RNSentry`, so the JS is no
+longer looking for a native module the binary lacks.
+
+> [!WARNING]
+> **The plugin's upload phase fails builds when it has no credentials.** It adds Xcode build phases
+> that run `sentry-cli` to upload source maps and debug symbols, and those scripts emit `error:`
+> (not a warning) when the upload fails — see `scripts/sentry-xcode.sh` and
+> `scripts/sentry-xcode-debug-files.sh` in the package. With no `SENTRY_ORG` / `SENTRY_PROJECT` /
+> `SENTRY_AUTH_TOKEN` there is nothing to authenticate to, so **until those exist every build must
+> set `SENTRY_DISABLE_AUTO_UPLOAD=true`** in its environment, which makes both phases skip with a
+> notice. The 1.5.0 verification build was made that way. Set the three credentials in the EAS
+> `production` environment at the same time you set `SENTRY_DSN`, then drop the variable — **until
+> you do, crash reports arrive un-symbolicated.**
+
+Note what the plugin is and is not responsible for. Native crash capture works from autolinking plus
+the `Sentry.init` this repo already calls; the plugin's job is the source-map and debug-symbol
+upload that makes those reports *readable*. (OTA updates need the separate upload described below.)
 
 ### 3. Set `SENTRY_DSN` and publish
 
