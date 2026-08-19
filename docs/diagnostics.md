@@ -118,11 +118,34 @@ longer looking for a native module the binary lacks.
 > that run `sentry-cli` to upload source maps and debug symbols, and those scripts emit `error:`
 > (not a warning) when the upload fails — see `scripts/sentry-xcode.sh` and
 > `scripts/sentry-xcode-debug-files.sh` in the package. With no `SENTRY_ORG` / `SENTRY_PROJECT` /
-> `SENTRY_AUTH_TOKEN` there is nothing to authenticate to, so **until those exist every build must
-> set `SENTRY_DISABLE_AUTO_UPLOAD=true`** in its environment, which makes both phases skip with a
-> notice. The 1.5.0 verification build was made that way. Set the three credentials in the EAS
-> `production` environment at the same time you set `SENTRY_DSN`, then drop the variable — **until
-> you do, crash reports arrive un-symbolicated.**
+> `SENTRY_AUTH_TOKEN` there is nothing to authenticate to, so a build without them must set
+> `SENTRY_DISABLE_AUTO_UPLOAD=true` in its environment, which makes both phases skip with a notice.
+> The 1.5.0 *verification* build was made that way.
+
+**✅ The EAS `production` environment now has all three**, so `SENTRY_DISABLE_AUTO_UPLOAD` is **not**
+set for production builds and the upload phases run for real:
+
+| Variable | Value | Visibility |
+| --- | --- | --- |
+| `SENTRY_ORG` | `loi-27` | plaintext |
+| `SENTRY_PROJECT` | `dunbar-mobile` | plaintext |
+| `SENTRY_AUTH_TOKEN` | organization auth token, `org:ci` scope | sensitive |
+
+`org:ci` is the right scope and deliberately narrow: it can create releases and upload artifacts, but
+**cannot read or delete them**. `sentry-cli projects list`, `releases delete` and the project `keys/`
+endpoint all return 403 with it — that is expected, not a misconfiguration. Verify uploads through the
+Sentry UI or with a broader token.
+
+> [!IMPORTANT]
+> **This org has EU data residency** (note the `ingest.de.sentry.io` host in the DSN). Do **not** set
+> `SENTRY_URL` to work around it. The organization auth token embeds its own `region_url`
+> (`https://de.sentry.io`), `sentry-cli` routes there automatically, and a manually-set `SENTRY_URL`
+> is *overridden* with a warning. The generated `ios/sentry.properties` says
+> `defaults.url=https://sentry.io/`, which looks wrong but is harmless for the same reason.
+
+Builds that are **not** run against the `production` environment — a local `expo run:ios --configuration
+Release`, or the `development` / `preview` EAS profiles — still have no credentials, and so still need
+`SENTRY_DISABLE_AUTO_UPLOAD=true` in the environment to keep the Xcode phase from failing the build.
 
 Note what the plugin is and is not responsible for. Native crash capture works from autolinking plus
 the `Sentry.init` this repo already calls; the plugin's job is the source-map and debug-symbol
