@@ -5,7 +5,6 @@ import { AppState, InteractionManager, Platform } from 'react-native';
 import { getUserDataVersion } from '@/data/store';
 import { noteSyncUnreachable, resetSyncUnreachable } from '@/hooks/use-sync-unreachable';
 import { runPairedCallHome, type ReviewCoords } from '@/lib/paired-callhome';
-import { noteDesktopSyncOutcome } from '@/lib/store-review';
 import { markSyncSuccess, withinPostSyncGraceAndSettled } from '@/lib/sync-recency';
 
 /**
@@ -75,10 +74,6 @@ export function usePairedCallHome(ready: boolean): void {
       // Defer off the first paint so a foreground never blocks launch/UI; the orchestration guards
       // its own re-entry (the echo/loop flag), so overlapping foregrounds collapse to one pass.
       InteractionManager.runAfterInteractions(() => {
-        // Wall-clock start of the pass, for the review prompt's slow-sync guard only (see
-        // STORE_REVIEW_MAX_SYNC_PASS_MS). Deliberately inside `runAfterInteractions` so it times the
-        // PASS and not the deferral we chose to pay.
-        const passStartedAt = Date.now();
         void runPairedCallHome({
           navigateToReview,
           // Report an unreachable pass through the ACTIONABLE notice instead of the module's default
@@ -90,12 +85,6 @@ export function usePairedCallHome(ready: boolean): void {
           // no noisier than before (see `use-sync-unreachable`).
           onUnreachable: () => noteSyncUnreachable(callHome),
         }).then((outcome) => {
-          // A sync that SUCCEEDED, actually changed something, and didn't make the user wait is one of
-          // the app's better moments to ask for a review. Self-gating and fire-and-forget: the trigger
-          // rejects a failed pass, the routine no-op that runs on every foreground return, and a pass
-          // whose wall-clock duration says the user sat through it; the policy handles the cooldown and
-          // the cap (see `@/lib/store-review`).
-          noteDesktopSyncOutcome(outcome, Date.now() - passStartedAt);
           // Arm the recency throttle after a pass that REACHED the Mac (settled/decided) OR found it
           // UNREACHABLE. Arming on unreachable is the complement to the module's dormant backoff: it
           // stops a normally-off Mac from re-running the pass on every foreground within the window,

@@ -6,19 +6,16 @@ import {
   STORE_REVIEW_CAUGHT_UP_USED_KEY,
   STORE_REVIEW_COOLDOWN_DAYS,
   STORE_REVIEW_MAX_ASKS_PER_YEAR,
-  STORE_REVIEW_MAX_SYNC_PASS_MS,
   STORE_REVIEW_MIN_APP_RUNS,
   STORE_REVIEW_SETTLE_DELAY_MS,
   STORE_REVIEW_YEAR_DAYS,
   maybeAskForReview,
   noteCaughtUpReached,
-  noteDesktopSyncOutcome,
+  noteDevicePaired,
   parseAskLedger,
   pruneAskLedger,
   resetStoreReviewSessionForTests,
   shouldAskForReview,
-  syncOutcomeChangedSomething,
-  syncPassWasBriskEnough,
 } from './store-review';
 
 // A mutable stand-in for the SQLite settings table, so the ledger genuinely persists across calls
@@ -185,60 +182,6 @@ describe('shouldAskForReview', () => {
   });
 });
 
-describe('syncPassWasBriskEnough', () => {
-  it('should accept a pass that finished well inside the threshold', () => {
-    expect(syncPassWasBriskEnough(0)).toBe(true);
-    expect(syncPassWasBriskEnough(1_200)).toBe(true);
-  });
-
-  it('should refuse a pass slower than the threshold', () => {
-    expect(syncPassWasBriskEnough(STORE_REVIEW_MAX_SYNC_PASS_MS * 2)).toBe(false);
-  });
-
-  it('should treat the boundary as inclusive, refusing only what EXCEEDS it', () => {
-    // Documented behaviour, pinned so a later `<` vs `<=` edit can't drift from the docs.
-    expect(syncPassWasBriskEnough(STORE_REVIEW_MAX_SYNC_PASS_MS - 1)).toBe(true);
-    expect(syncPassWasBriskEnough(STORE_REVIEW_MAX_SYNC_PASS_MS)).toBe(true);
-    expect(syncPassWasBriskEnough(STORE_REVIEW_MAX_SYNC_PASS_MS + 1)).toBe(false);
-  });
-
-  it('should refuse an unmeasurable duration rather than assume it was fast', () => {
-    // A caller that couldn't measure the pass has given us no evidence of a good moment. Refusing is
-    // the direction that can only cost a missed ask.
-    expect(syncPassWasBriskEnough(Number.NaN)).toBe(false);
-    expect(syncPassWasBriskEnough(Number.POSITIVE_INFINITY)).toBe(false);
-    expect(syncPassWasBriskEnough(-1)).toBe(false);
-  });
-});
-
-describe('syncOutcomeChangedSomething', () => {
-  it('should accept a sync that succeeded and committed a non-empty union', () => {
-    expect(syncOutcomeChangedSomething({ status: 'decided', decision: 'auto-apply' })).toBe(true);
-  });
-
-  it('should reject a FAILED sync', () => {
-    // Prompting for a review right after telling the user we couldn't reach their Mac is the most
-    // reliable way to buy a one-star review.
-    expect(syncOutcomeChangedSomething({ status: 'unreachable' })).toBe(false);
-  });
-
-  it('should reject the no-op pass that runs on every foreground return', () => {
-    // Both shapes of "nothing changed": the digest short-circuit that never merged at all, and a
-    // completed merge whose delta was empty (`hasSnapshotDelta` false → `noop`).
-    expect(syncOutcomeChangedSomething({ status: 'unchanged' })).toBe(false);
-    expect(syncOutcomeChangedSomething({ status: 'decided', decision: 'noop' })).toBe(false);
-  });
-
-  it('should reject a pass that changed nothing locally or settled nothing', () => {
-    expect(syncOutcomeChangedSomething({ status: 'pushed-only' })).toBe(false);
-    expect(syncOutcomeChangedSomething({ status: 'decided', decision: 'prompt-conflicts' })).toBe(false);
-    expect(syncOutcomeChangedSomething({ status: 'decided', decision: 'prompt-enrichment' })).toBe(false);
-    expect(syncOutcomeChangedSomething({ status: 'decided', decision: 'full-preview' })).toBe(false);
-    expect(syncOutcomeChangedSomething({ status: 'not-paired' })).toBe(false);
-    expect(syncOutcomeChangedSomething({ status: 'already-running' })).toBe(false);
-  });
-});
-
 describe('maybeAskForReview', () => {
   it('should book an ask and record the attempt in the ledger', async () => {
     const booked = await maybeAskForReview('caught-up', { now: () => NOW, schedule: () => {} });
@@ -255,7 +198,7 @@ describe('maybeAskForReview', () => {
         return { then: jest.fn(), done: jest.fn(), cancel: jest.fn() } as never;
       });
 
-    await maybeAskForReview('desktop-sync', { now: () => NOW });
+    await maybeAskForReview('device-paired', { now: () => NOW });
 
     // Nothing fires in the same beat as the success moment.
     expect(mockRequestReview).not.toHaveBeenCalled();
@@ -295,7 +238,7 @@ describe('maybeAskForReview', () => {
     const first = await maybeAskForReview('caught-up', { now: () => NOW, schedule: () => {} });
     // A different trigger, minutes later in the same sitting, and well clear of the cooldown check
     // (there is only one prior attempt, and it's from this same session).
-    const second = await maybeAskForReview('desktop-sync', {
+    const second = await maybeAskForReview('device-paired', {
       now: () => NOW + 5 * 60_000,
       schedule: () => {},
     });
@@ -311,7 +254,7 @@ describe('maybeAskForReview', () => {
     // a second prompt, which is exactly the loophole the cooldown exists to close.
     resetStoreReviewSessionForTests();
 
-    const tooSoon = await maybeAskForReview('desktop-sync', {
+    const tooSoon = await maybeAskForReview('device-paired', {
       now: () => NOW + (STORE_REVIEW_COOLDOWN_DAYS - 1) * DAY_MS,
       schedule: () => {},
     });
@@ -325,7 +268,7 @@ describe('maybeAskForReview', () => {
     resetStoreReviewSessionForTests();
     const later = NOW + (STORE_REVIEW_COOLDOWN_DAYS + 1) * DAY_MS;
 
-    const booked = await maybeAskForReview('desktop-sync', { now: () => later, schedule: () => {} });
+    const booked = await maybeAskForReview('device-paired', { now: () => later, schedule: () => {} });
 
     expect(booked).toBe(true);
     expect(storedLedger()).toEqual([NOW, later]);
@@ -342,7 +285,7 @@ describe('maybeAskForReview', () => {
     );
     resetStoreReviewSessionForTests();
 
-    const booked = await maybeAskForReview('desktop-sync', { now: () => NOW, schedule: () => {} });
+    const booked = await maybeAskForReview('device-paired', { now: () => NOW, schedule: () => {} });
 
     expect(booked).toBe(false);
     expect(storedLedger()).toHaveLength(STORE_REVIEW_MAX_ASKS_PER_YEAR);
@@ -397,70 +340,71 @@ describe('noteCaughtUpReached', () => {
   });
 });
 
-describe('noteDesktopSyncOutcome', () => {
-  /** A pass duration comfortably inside the slow-sync guard, for the cases that aren't about timing. */
-  const BRISK_MS = 900;
+describe('noteDevicePaired', () => {
+  // Unlike the sync trigger this replaced, the qualifying conditions ("did the pairing genuinely
+  // succeed") are screen state and are enforced by the CALLER — see the `import.test.tsx` suite for
+  // the failed / cancelled / un-converged cases. What this trigger owns is spending the ask, so what
+  // is pinned here is the budget: it books one, and every gate that can refuse one still does.
 
-  it('should not prompt after a sync that FAILED', async () => {
-    noteDesktopSyncOutcome({ status: 'unreachable' }, BRISK_MS);
-    await flush();
-
-    expect(storedLedger()).toEqual([]);
-    expect(mockRequestReview).not.toHaveBeenCalled();
-  });
-
-  it('should not prompt after the no-op pass that changed nothing', async () => {
-    noteDesktopSyncOutcome({ status: 'unchanged' }, BRISK_MS);
-    noteDesktopSyncOutcome({ status: 'decided', decision: 'noop' }, BRISK_MS);
-    await flush();
-
-    expect(storedLedger()).toEqual([]);
-    expect(mockRequestReview).not.toHaveBeenCalled();
-  });
-
-  it('should prompt after a FAST sync that succeeded and changed something', async () => {
-    noteDesktopSyncOutcome({ status: 'decided', decision: 'auto-apply' }, BRISK_MS);
+  it('should spend an ask when a pairing completes', async () => {
+    noteDevicePaired();
     await flush();
 
     expect(storedLedger()).toHaveLength(1);
   });
 
-  it('should NOT prompt after a slow sync, even though it succeeded and changed something', async () => {
-    // The pass did everything right and the user still sat through it. Asking on the far side of a
-    // stall is how a good feature earns a one-star review.
-    noteDesktopSyncOutcome(
-      { status: 'decided', decision: 'auto-apply' },
-      STORE_REVIEW_MAX_SYNC_PASS_MS + 1,
+  it('should NOT burn the once-ever caught-up flag on the way past', async () => {
+    // That flag belongs to the caught-up card alone. A pairing spending it would silently disable the
+    // guaranteed first ask for a user who has never seen the Today deck settle.
+    noteDevicePaired();
+    await flush();
+
+    expect(mockSettings[STORE_REVIEW_CAUGHT_UP_USED_KEY]).toBeUndefined();
+  });
+
+  // The `note*` entry points take no injectable clock (they are fire-and-forget by contract), so the
+  // ledger has to be seeded against the same clock the policy will read.
+  it('should stay silent while the cooldown since the last ask is still running', async () => {
+    // Re-pairing (a new Mac, or the user unpairing to fix something) is a repeatable action, so the
+    // cooldown is the only thing standing between it and a user prompted afresh every time.
+    const recent = Date.now() - (STORE_REVIEW_COOLDOWN_DAYS - 1) * DAY_MS;
+    seedLedger(recent);
+    resetStoreReviewSessionForTests();
+
+    noteDevicePaired();
+    await flush();
+
+    expect(storedLedger()).toEqual([recent]);
+    expect(mockRequestReview).not.toHaveBeenCalled();
+  });
+
+  it('should stay silent once the rolling-year cap is spent', async () => {
+    // Every entry is older than the cooldown but still inside the rolling year, so only the cap can be
+    // refusing this one.
+    seedLedger(
+      ...Array.from(
+        { length: STORE_REVIEW_MAX_ASKS_PER_YEAR },
+        (_, i) => Date.now() - (STORE_REVIEW_COOLDOWN_DAYS + 1 + i) * DAY_MS,
+      ),
     );
+    resetStoreReviewSessionForTests();
+
+    noteDevicePaired();
+    await flush();
+
+    expect(storedLedger()).toHaveLength(STORE_REVIEW_MAX_ASKS_PER_YEAR);
+    expect(mockRequestReview).not.toHaveBeenCalled();
+  });
+
+  it('should stay silent on a device too new to have met the day-one guard', async () => {
+    // The open question this trigger ships with: pairing plausibly happens on an install that hasn't
+    // cold-started three times yet, and when it does the guard — not the pairing — decides.
+    mockAppRuns = STORE_REVIEW_MIN_APP_RUNS - 1;
+
+    noteDevicePaired();
     await flush();
 
     expect(storedLedger()).toEqual([]);
     expect(mockRequestReview).not.toHaveBeenCalled();
-  });
-
-  it('should still prompt for a pass sitting exactly ON the threshold', async () => {
-    noteDesktopSyncOutcome(
-      { status: 'decided', decision: 'auto-apply' },
-      STORE_REVIEW_MAX_SYNC_PASS_MS,
-    );
-    await flush();
-
-    expect(storedLedger()).toHaveLength(1);
-  });
-
-  it('should leave the ask unspent when a slow pass is refused, so a later fast one can take it', async () => {
-    // The refusal must be free: a slow pass writes no ledger entry and must not consume the
-    // once-per-session allowance, or one bad LAN moment would cost the whole session's ask.
-    noteDesktopSyncOutcome(
-      { status: 'decided', decision: 'auto-apply' },
-      STORE_REVIEW_MAX_SYNC_PASS_MS + 5_000,
-    );
-    await flush();
-    expect(storedLedger()).toEqual([]);
-
-    noteDesktopSyncOutcome({ status: 'decided', decision: 'auto-apply' }, BRISK_MS);
-    await flush();
-
-    expect(storedLedger()).toHaveLength(1);
   });
 });

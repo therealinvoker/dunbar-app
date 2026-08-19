@@ -18,12 +18,10 @@
 
 import { InteractionManager } from 'react-native';
 
-import type { CallHomeOutcome } from '@/lib/paired-callhome';
-
 /**
  * The repository, the launch counter and `expo-store-review` are all loaded LAZILY, inside the
  * functions that need them (the same `require(...) as typeof import(...)` form `db-handoff.ts` uses
- * for its native-only modules). This module is imported by the sync trigger and the answer-poll —
+ * for its native-only modules). This module is imported by the pairing screen and the answer-poll —
  * both of which sit in import graphs that deliberately never open SQLite or touch `expo-constants` —
  * so pulling those in at module scope would drag a whole database and a native constants bridge into
  * every one of their callers. Nothing here loads until a success moment actually fires a trigger.
@@ -79,40 +77,15 @@ export const STORE_REVIEW_SETTLE_DELAY_MS = 1_500;
  * first ask early enough to be about a user who is actually using the app. Free to evaluate:
  * `app_run_count` is already persisted per device and already held in memory by
  * `use-onboarding-hints`.
+ *
+ * KNOWN TENSION, left deliberately unresolved: the guard is written for the caught-up card, which a
+ * user reaches with ZERO effort, but it applies to every trigger — including {@link noteDevicePaired},
+ * which a user can only reach by doing real cross-device work. A Mac-first user is shown a pairing QR
+ * during the DESKTOP's own onboarding, so their phone can plausibly pair on run 1 or 2 and be refused
+ * here. Exempting pairing is a one-line change at the `shouldAskForReview` call in
+ * {@link maybeAskForReview}; it has not been made, because it is a policy call, not a bug.
  */
 export const STORE_REVIEW_MIN_APP_RUNS = 3;
-
-/**
- * Maximum WALL-CLOCK duration of a paired call-home pass that may still earn a review ask. A pass
- * slower than this settles as a success, but not a success we want to celebrate — the user just
- * watched the "Syncing…" chip spin.
- *
- * BE CLEAR WHAT THIS MEASURES. It is the elapsed real time around the single `runPairedCallHome` call
- * (see `use-paired-call-home.ts`) — NOT JS-thread block time, and NOT a jank measurement. The pass
- * deliberately yields the thread between its heavy phases, so a long pass may have blocked the UI
- * barely at all; conversely this also catches a stalled Mac, a slow LAN, a Wi-Fi handover mid-transfer
- * or an mDNS re-discovery leg. That breadth is intentional here: every one of those is a sync the user
- * experienced as slow, whatever the cause. If you want jank specifically, this is the wrong number.
- *
- * WHY 10s. It is sized off the patience budgets the sync path already encodes, not off a guess:
- *   - The ~3s reachability probe (`DESKTOP_REACHABILITY_TIMEOUT_MS`) and the 4s digest probe
- *     (`DIGEST_PROBE_TIMEOUT_MS`) are the pass's front legs, and a healthy Mac answers both well
- *     inside them.
- *   - The one multi-MB transfer — the ~20MB snapshot — gets a 30s deadline (`fetchRemoteSnapshotText`),
- *     and its own docs describe a healthy body as taking "seconds". 10s is a third of that deadline, so
- *     a transfer that needed more than a third of its patience is treated as unhealthy.
- *   - The apply is no longer the expensive part: the prepared-statement work took a production-sized
- *     apply from ~6.9s of JS query-building "down to a fraction of it" (`sync-devices.ts`).
- *   - 10s is the same scale as `START_SERVER_TIMEOUT_MS`, which this codebase documents as "far longer
- *     than a healthy start" for a sub-second operation — i.e. already "stuck, not slow" territory.
- *   - It stays clear of the ~38s failure walk (30s dead-IP fetch + 8s mDNS browse) that the
- *     reachability pre-check exists to avoid.
- *
- * The bet is deliberately asymmetric. Refusing a healthy-but-slow pass costs one missed ask, and the
- * triggers come round again; asking after a pass the user sat through costs a one-star review that
- * can't be taken back. When in doubt this constant should go DOWN, not up.
- */
-export const STORE_REVIEW_MAX_SYNC_PASS_MS = 10_000;
 
 /**
  * Settings key holding the attempt ledger: a JSON array of epoch-ms timestamps, one per ask we
@@ -137,8 +110,8 @@ export type StoreReviewTrigger =
   | 'caught-up'
   /** a friend answered an Assistant info request and the answer was written to their contact */
   | 'assistant-answer'
-  /** a desktop sync that succeeded AND changed something locally */
-  | 'desktop-sync';
+  /** this phone finished pairing with a Mac and both devices converged on the union */
+  | 'device-paired';
 
 /** Everything {@link shouldAskForReview} is a pure function of. */
 export type StoreReviewDecisionInput = {
@@ -201,43 +174,6 @@ export function shouldAskForReview(input: StoreReviewDecisionInput): boolean {
   if (last !== undefined && input.now - last < STORE_REVIEW_COOLDOWN_DAYS * DAY_MS) return false;
 
   return true;
-}
-
-/**
- * Whether a paired call-home pass SUCCEEDED AND CHANGED SOMETHING on this device — the qualifying
- * shape for the post-sync ask.
- *
- * This reuses the sync's own settled verdict rather than inventing a second notion of "changed".
- * `decideSyncAction` derives `emptyDelta` from `hasSnapshotDelta(local, merged)` — the same computed
- * signal that keeps the desktop success banner and the mobile syncing pill quiet on a no-op pass — so
- * `auto-apply` is exactly "the union differed from ours and we committed it".
- *
- * Everything else is excluded, and each exclusion is load-bearing:
- *   - `unreachable` is a FAILED pass. Prompting after a sync that couldn't find the Mac is the single
- *     most reliable way to earn a one-star review.
- *   - `unchanged`, and `decided`/`noop`, are the routine no-op passes that run on every foreground
- *     return. There is no success moment there for the prompt to follow.
- *   - `pushed-only` reached the Mac and delivered our edits, but nothing changed HERE, so there is
- *     nothing the user just saw happen.
- *   - `prompt-conflicts` / `prompt-enrichment` hand the user a decision to make. Nothing is settled
- *     yet, and interrupting a review screen with a review prompt is precisely the wrong moment.
- *   - `not-paired` / `already-running` did no sync at all.
- */
-export function syncOutcomeChangedSomething(outcome: CallHomeOutcome): boolean {
-  return outcome.status === 'decided' && outcome.decision === 'auto-apply';
-}
-
-/**
- * Whether a pass was quick enough to be worth celebrating — see {@link STORE_REVIEW_MAX_SYNC_PASS_MS}
- * for what the duration measures and why the threshold is where it is.
- *
- * The boundary is inclusive: a pass of exactly the threshold still qualifies, and only one that
- * EXCEEDS it is refused. A duration that isn't a finite, non-negative number means the caller couldn't
- * measure the pass, which resolves to "refuse" — an unmeasured pass is not evidence of a fast one.
- */
-export function syncPassWasBriskEnough(passDurationMs: number): boolean {
-  if (!Number.isFinite(passDurationMs) || passDurationMs < 0) return false;
-  return passDurationMs <= STORE_REVIEW_MAX_SYNC_PASS_MS;
 }
 
 // ── Session state ────────────────────────────────────────────────────────────
@@ -404,19 +340,21 @@ export function noteAssistantAnswerApplied(): void {
 }
 
 /**
- * A paired call-home pass finished, having taken `passDurationMs` of wall-clock time. Asks only when
- * the pass SUCCEEDED, CHANGED something locally, and was QUICK about it:
- *   - {@link syncOutcomeChangedSomething} covers the first two — why every other outcome, a failed
- *     pass most of all, is excluded.
- *   - {@link syncPassWasBriskEnough} covers the third. Sync is where this app's recent lag problems
- *     lived, and a review prompt served on the far side of a stall is a reliable way to earn a
- *     one-star review; a slow pass therefore settles silently.
+ * This phone finished pairing with a Mac: the union was committed here, the pairing record was
+ * persisted, and the Mac acknowledged the converge so BOTH devices hold the same data.
  *
- * `passDurationMs` is required rather than optional on purpose: there is exactly one production caller,
- * and an optional duration would let a future one drop the guard without the type system noticing.
+ * The best-earned moment the app has. Pairing is deliberate, multi-device work — find the Mac app,
+ * open its Pair devices panel, scan a QR, wait out a merge — and it ends on a screen that reports
+ * exactly what the user just gained ("N people now on this device"). Unlike the routine sync this
+ * replaced, it can't fire on a background pass the user never asked for: there is no such thing as an
+ * accidental pairing.
+ *
+ * The CALLER owns "did it genuinely succeed" (see `applyAndCloseLoop` in `app/import.tsx`), because
+ * every fact that decides it — the local commit, the persisted record, the peer's converge ack — is
+ * screen state that never reaches this module. Notably a converge that did NOT ack is excluded: the
+ * phone is paired, but the screen is telling the user to go finish the job on their Mac, and handing
+ * someone homework is not the moment to ask them for a review.
  */
-export function noteDesktopSyncOutcome(outcome: CallHomeOutcome, passDurationMs: number): void {
-  if (!syncOutcomeChangedSomething(outcome)) return;
-  if (!syncPassWasBriskEnough(passDurationMs)) return;
-  void maybeAskForReview('desktop-sync');
+export function noteDevicePaired(): void {
+  void maybeAskForReview('device-paired');
 }

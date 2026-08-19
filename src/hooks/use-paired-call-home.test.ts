@@ -35,13 +35,15 @@ jest.mock('@/hooks/use-sync-unreachable', () => ({
   resetSyncUnreachable: () => mockResetSyncUnreachable(),
 }));
 
-// The review prompt is a fire-and-forget policy module of its own (cooldown, yearly cap, slow-sync
-// guard — all tested in `lib/store-review.test.ts`). Mocked here so this file asserts only the WIRING:
-// that the hook hands it the outcome plus a wall-clock duration measured around the pass itself.
-const mockNoteDesktopSyncOutcome = jest.fn();
-jest.mock('@/lib/store-review', () => ({
-  noteDesktopSyncOutcome: (...args: unknown[]) => mockNoteDesktopSyncOutcome(...args),
-}));
+// Syncing no longer feeds the review prompt at ALL — that trigger moved to PAIRING (`app/import.tsx`).
+// Every trigger the policy exports is spied so re-wiring ANY of them back into this hook fails here,
+// rather than quietly shipping an ask on a background pass the user never asked for.
+const mockStoreReviewTriggers = {
+  noteCaughtUpReached: jest.fn(),
+  noteAssistantAnswerApplied: jest.fn(),
+  noteDevicePaired: jest.fn(),
+};
+jest.mock('@/lib/store-review', () => mockStoreReviewTriggers);
 
 // Drive `useRouter()`'s reference from the test so we can simulate expo-router handing back a NEW object
 // on navigation (the regression's root cause). `mock`-prefixed names are allowed in a jest.mock factory.
@@ -83,7 +85,7 @@ describe('usePairedCallHome', () => {
     mockRemove.mockClear();
     mockNoteSyncUnreachable.mockClear();
     mockResetSyncUnreachable.mockClear();
-    mockNoteDesktopSyncOutcome.mockClear();
+    for (const trigger of Object.values(mockStoreReviewTriggers)) trigger.mockClear();
     mockRouter = { push: mockPush };
     appStateListener = null;
 
@@ -520,10 +522,7 @@ describe('usePairedCallHome', () => {
     });
   });
 
-  describe('review-prompt reporting', () => {
-    // The hook's only job here is to hand the review policy the outcome plus how long the pass really
-    // took; whether that duration EARNS an ask (threshold, cooldown, cap) is `lib/store-review`'s.
-
+  describe('review prompt', () => {
     /** Let the `.then` that reacts to the resolved outcome run. */
     const flushSync = async () => {
       await act(async () => {
@@ -532,56 +531,31 @@ describe('usePairedCallHome', () => {
       });
     };
 
-    /** A pass that resolves `outcome` after `elapsedMs` of (fake) wall-clock time has gone by. */
-    const passTaking = (elapsedMs: number, outcome: unknown) => {
-      mockRunPairedCallHome.mockImplementation(() => {
-        jest.setSystemTime(Date.now() + elapsedMs);
-        return Promise.resolve(outcome);
-      });
-    };
+    // Every outcome the orchestration can settle on, including the one that USED to earn an ask
+    // (`decided`/`auto-apply` — a background pass that silently changed data the user never asked to
+    // change) and the failure that must never earn one.
+    const OUTCOMES = [
+      { status: 'decided', decision: 'auto-apply' },
+      { status: 'decided', decision: 'noop' },
+      { status: 'decided', decision: 'prompt-conflicts' },
+      { status: 'unchanged' },
+      { status: 'pushed-only' },
+      { status: 'unreachable' },
+      { status: 'not-paired' },
+      { status: 'already-running' },
+    ];
 
-    it('should report the outcome and the measured wall-clock duration of the pass', async () => {
-      jest.useFakeTimers();
-      jest.setSystemTime(0);
-      const outcome = { status: 'decided', decision: 'auto-apply' };
-      passTaking(4_321, outcome);
+    it('should never ask for a review off a sync pass, whatever the outcome', async () => {
+      for (const outcome of OUTCOMES) {
+        mockRunPairedCallHome.mockResolvedValue(outcome);
 
-      mountHost(true);
-      await flushSync();
+        mountHost(true);
+        await flushSync();
+      }
 
-      expect(mockNoteDesktopSyncOutcome).toHaveBeenCalledWith(outcome, 4_321);
-    });
-
-    it('should EXCLUDE the runAfterInteractions deferral from the reported duration', async () => {
-      // The bracket sits inside `runAfterInteractions` on purpose: waiting for an idle gap is a delay we
-      // chose, not one the sync imposed, and billing it to the pass would make a healthy sync look slow
-      // (and silently suppress the ask) on a busy launch.
-      jest.useFakeTimers();
-      jest.setSystemTime(0);
-      jest.spyOn(InteractionManager, 'runAfterInteractions').mockImplementation((task: unknown) => {
-        jest.setSystemTime(Date.now() + 30_000); // a long wait for the interaction path to clear
-        (task as () => void)();
-        return { then: jest.fn(), done: jest.fn(), cancel: jest.fn() } as never;
-      });
-      passTaking(750, { status: 'decided', decision: 'auto-apply' });
-
-      mountHost(true);
-      await flushSync();
-
-      expect(mockNoteDesktopSyncOutcome).toHaveBeenCalledWith(expect.anything(), 750);
-    });
-
-    it('should report every pass, leaving which outcomes qualify to the policy', async () => {
-      // The hook deliberately does NOT pre-filter by status: `syncOutcomeChangedSomething` owns that
-      // judgement, so a change to what counts as a good moment is a one-file change.
-      jest.useFakeTimers();
-      jest.setSystemTime(0);
-      passTaking(120, { status: 'unreachable' });
-
-      mountHost(true);
-      await flushSync();
-
-      expect(mockNoteDesktopSyncOutcome).toHaveBeenCalledWith({ status: 'unreachable' }, 120);
+      expect(mockStoreReviewTriggers.noteDevicePaired).not.toHaveBeenCalled();
+      expect(mockStoreReviewTriggers.noteCaughtUpReached).not.toHaveBeenCalled();
+      expect(mockStoreReviewTriggers.noteAssistantAnswerApplied).not.toHaveBeenCalled();
     });
   });
 });
