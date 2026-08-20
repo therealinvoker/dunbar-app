@@ -9,8 +9,12 @@
 /**
  * Settings key persisting that the user explicitly declined the location soft-ask
  * ("Not now"). Once set we NEVER auto-prime again — a soft-ask that keeps coming
- * back defeats its purpose. (A future Settings toggle could clear this to re-offer
- * it; that's out of scope here.) Stored as the string '1'.
+ * back defeats its purpose. Settings ▸ Privacy ▸ Location is the way back: turning
+ * that row on clears this key and asks the OS immediately. Stored as the string '1'.
+ *
+ * DEVICE-LOCAL (`data/device-local-settings.ts`): a permission decision belongs to
+ * one device's OS, and the decline path leaves that device's one-shot system prompt
+ * unspent, so a peer must never adopt it.
  */
 export const LOCATION_PRIMING_DECLINED_KEY = 'location_priming_declined';
 
@@ -46,11 +50,43 @@ export function nextPrimingAction(input: {
   const { status, canAskAgain } = input.permission;
   if (status === 'granted') return 'capture';
   // Hard denial or an OS that won't ask again → never show a soft-ask that leads
-  // to a prompt the OS will suppress. (A Settings-deep-link variant is a possible
-  // future nicety; we simply skip for now.)
+  // to a prompt the OS will suppress. Settings ▸ Privacy ▸ Location deep-links
+  // these users to iOS Settings, which is the only route left (see
+  // {@link locationRowState}); the add flow itself stays silent.
   if (status === 'denied' || !canAskAgain) return 'skip';
   // Undetermined: only prime if the user hasn't already waved us off.
   return input.declined ? 'skip' : 'prime';
+}
+
+/**
+ * How the Settings ▸ Privacy ▸ Location row should present and behave, given the
+ * live OS permission. Three states because the routes out of them genuinely differ:
+ *
+ *   - `granted` — shown ON. The OS grant is the single source of truth (there is
+ *     deliberately no second local "capture enabled" flag that could disagree with
+ *     it), so the only way to turn it off is iOS Settings.
+ *   - `ask`     — undetermined and the OS will still ask: the one-shot system
+ *     prompt is UNSPENT. Reachable by declining the soft-ask (which returns before
+ *     `requestForegroundPermissionsAsync` ever runs) or by never having added a
+ *     contact. Turning the row on can therefore clear the decline and ask for real.
+ *   - `blocked` — denied, or the OS won't ask again: the prompt is SPENT, only
+ *     reachable by accepting the soft-ask and then refusing the system dialog. iOS
+ *     Settings is the only route.
+ *
+ * The `ask`/`blocked` split is load-bearing and must not be collapsed: iOS lists an
+ * app under Privacy ▸ Location Services only once it has actually requested, so
+ * deep-linking an `ask` user would land them on a screen with no Dunbar row at all.
+ *
+ * Deliberately does NOT take the decline flag. It changes neither the presentation
+ * (both non-granted states read as off) nor the action (turning on clears the key
+ * whether or not it was set), so taking it would only invite the two reads to drift.
+ */
+export type LocationRowState = 'granted' | 'ask' | 'blocked';
+
+export function locationRowState(permission: PermissionState): LocationRowState {
+  if (permission.status === 'granted') return 'granted';
+  if (permission.status === 'denied' || !permission.canAskAgain) return 'blocked';
+  return 'ask';
 }
 
 /** Default cap for the one-shot position fix so add-flow follow-up never hangs. */

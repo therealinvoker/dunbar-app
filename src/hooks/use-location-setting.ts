@@ -1,0 +1,96 @@
+import * as Location from 'expo-location';
+import { useCallback, useEffect, useState } from 'react';
+import { Linking, Platform } from 'react-native';
+
+import { deleteSetting } from '@/data/repository';
+import { useSurfaceVisible } from '@/hooks/use-surface-visible';
+import {
+  LOCATION_PRIMING_DECLINED_KEY,
+  type LocationRowState,
+  locationRowState,
+} from '@/lib/added-location';
+
+/**
+ * Whether the Settings location row applies to this host. Mirrors the `isNative` gate
+ * `use-added-location` opens with: the capture only ever runs on the phone, so the Mac
+ * has nothing to control and must not be offered a switch for it.
+ */
+export const LOCATION_ROW_SUPPORTED = Platform.OS === 'ios' || Platform.OS === 'android';
+
+export type LocationSetting = {
+  /** `null` until the first permission read lands (or if the module can't answer). */
+  state: LocationRowState | null;
+  /** What the row's switch does, per state — see {@link useLocationSetting}. */
+  toggle: () => void;
+};
+
+/**
+ * Live state + behaviour for Settings ▸ Privacy ▸ Location.
+ *
+ * The OS grant is the ONLY source of truth. There is deliberately no local "capture
+ * enabled" flag beside it: a second switch could disagree with iOS, and then neither
+ * screen would be telling the truth. So the row reads
+ * `getForegroundPermissionsAsync` (which never spends the prompt) and acts three ways,
+ * per {@link locationRowState}:
+ *
+ *   - `granted` / `blocked` → `Linking.openSettings()`. Nothing in-app can grant or
+ *     revoke a permission, and for `blocked` the system prompt is already spent.
+ *   - `ask` → clear the soft-ask decline and fire the REAL prompt right away. The
+ *     user just asked for this; making them go add a contact to find out whether it
+ *     worked would be a pointless delay. The result lands straight back in `state`,
+ *     so the row shows granted or denied without a round trip.
+ *
+ * FRESHNESS: two of the three actions leave the app, and the user can change the
+ * permission while they are away. Re-reading on every return to this surface (the
+ * shared `useSurfaceVisible` singletons, rather than a private `AppState`
+ * subscription) is what stops the row showing a decision iOS has already overruled.
+ */
+export function useLocationSetting(): LocationSetting {
+  const [state, setState] = useState<LocationRowState | null>(null);
+  const visible = useSurfaceVisible('settings');
+
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const permission = await Location.getForegroundPermissionsAsync();
+        // Defensive for the same reason as the capture flow: a host where the module
+        // resolves nothing leaves the row hidden rather than asserting a state.
+        if (!permission || cancelled) return;
+        setState(
+          locationRowState({ status: permission.status, canAskAgain: permission.canAskAgain }),
+        );
+      } catch {
+        // No usable location module — leave the row as it was.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [visible]);
+
+  const toggle = useCallback(() => {
+    if (state === null) return;
+    if (state !== 'ask') {
+      void Linking.openSettings();
+      return;
+    }
+    void (async () => {
+      // Clear the decline FIRST, so the add flow primes again even if the user
+      // dismisses the system dialog without deciding.
+      await deleteSetting(LOCATION_PRIMING_DECLINED_KEY);
+      try {
+        const requested = await Location.requestForegroundPermissionsAsync();
+        if (!requested) return;
+        setState(
+          locationRowState({ status: requested.status, canAskAgain: requested.canAskAgain }),
+        );
+      } catch {
+        // The prompt never resolved — the next return to this surface re-reads.
+      }
+    })();
+  }, [state]);
+
+  return { state, toggle };
+}

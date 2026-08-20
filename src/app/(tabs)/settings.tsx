@@ -36,6 +36,7 @@ import {
   useRemovedPeopleCount,
   useSetting,
 } from '@/hooks/use-dunbar-data';
+import { LOCATION_ROW_SUPPORTED, useLocationSetting } from '@/hooks/use-location-setting';
 import { formatRelative } from '@/lib/format';
 import {
   buildImportHistoryRows,
@@ -52,6 +53,7 @@ import {
   isAnalyticsOn,
   setAnalyticsConsent,
 } from '@/lib/analytics/consent';
+import { type LocationRowState } from '@/lib/added-location';
 import { getDisplayVersion } from '@/lib/app-version';
 import { CIRCLES_TOUR_FLAG_KEY, type SettingsTourStep } from '@/lib/circles-tour';
 import { isDesktopShell } from '@/lib/desktop-shell';
@@ -546,6 +548,58 @@ const PRIVACY_SUB_PHONE =
 const PRIVACY_SUB_DESKTOP =
   'Your people, notes and history live on your Mac. Pair your iPhone and they sync directly between your two devices over your own network, with no server in between. Where searches and the venues on your calendar events go to OpenStreetMap so the map can place them, and the map tiles come from CARTO.';
 
+/**
+ * What the location row says in each of its three states. The `ask` and `blocked`
+ * copy differs because the route out of them differs: `ask` still has an unspent
+ * system prompt, while `blocked` can only be undone in iOS Settings. Promising a
+ * decliner a trip to iOS Settings would be worse than useless — iOS lists an app
+ * there only once it has actually requested, so they would arrive at a screen with
+ * no Dunbar row on it.
+ */
+const LOCATION_ROW_SUB: Record<LocationRowState, string> = {
+  granted:
+    'Adding a contact by hand notes where you are, to about a hundred metres, so they show up on your Where map. Tap to change this in iOS Settings.',
+  ask: 'Note where you are when you add a contact by hand, to about a hundred metres, so they show up on your Where map. iOS will ask you to confirm.',
+  blocked:
+    'Location is off for Dunbar, so contacts you add by hand aren’t placed on your Where map. Tap to turn it back on in iOS Settings.',
+};
+
+/**
+ * Settings ▸ Privacy ▸ Location — the way back in after "Not now" on the soft-ask,
+ * and the way out after "Allow". Before this row existed a decline was permanent:
+ * `nextPrimingAction` skips forever once the flag is set, and nothing cleared it.
+ *
+ * A switch rather than a plain row, to sit with Diagnostics and Analytics — but
+ * unlike those two it is NOT the state, it reflects the OS permission (see
+ * {@link useLocationSetting} for why there is no local flag beside it). In the two
+ * states Dunbar can't change on its own the switch is a deep link, so it stays where
+ * it is until iOS says otherwise.
+ *
+ * Renders nothing until the first permission read lands, so it never flashes a state
+ * it then has to correct.
+ */
+function LocationCard() {
+  const styles = useThemedStyles(makeStyles);
+  const isDark = useIsDark();
+  const { state, toggle } = useLocationSetting();
+  if (state === null) return null;
+  return (
+    <Card padded={false} style={[styles.group, !isDark && styles.cardLight]}>
+      <View style={styles.row}>
+        <View style={styles.rowText}>
+          <Title style={styles.rowTitle}>Location when adding people</Title>
+          <Muted style={styles.rowSub}>{LOCATION_ROW_SUB[state]}</Muted>
+        </View>
+        <Toggle
+          value={state === 'granted'}
+          onValueChange={toggle}
+          accessibilityLabel="Location when adding people"
+        />
+      </View>
+    </Card>
+  );
+}
+
 export default function Settings() {
   const styles = useThemedStyles(makeStyles);
   const isDark = useIsDark();
@@ -956,6 +1010,10 @@ export default function Settings() {
               { title: 'Export my data', value: 'Share', onPress: exportData },
             ]}
           />
+          {/* iPhone-only, for the same reason PRIVACY_SUB_DESKTOP omits the stamp:
+              `useAddedLocation` returns early off-native, so the Mac never captures
+              a location and has nothing to switch. */}
+          {LOCATION_ROW_SUPPORTED ? <LocationCard /> : null}
           <DiagnosticsCard />
           <AnalyticsCard />
         </TourAnchor>

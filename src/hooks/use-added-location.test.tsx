@@ -164,6 +164,32 @@ describe('useAddedLocation', () => {
     expect(mockSaveAddedLocation).not.toHaveBeenCalled();
   });
 
+  it('should prime again once Settings has cleared the decline', async () => {
+    // The recovery the Settings row exists for: `deleteSetting` leaves the read undefined, and
+    // because "Not now" returned before `requestForegroundPermissionsAsync` the OS prompt is
+    // still unspent — so the soft-ask is offered again rather than skipped forever.
+    mockGetForeground.mockResolvedValue({ status: 'undetermined', canAskAgain: true });
+    mockGetSettingSync.mockReturnValue('1');
+
+    const tree = mount();
+    await act(async () => {
+      await box.capture!('p-still-declined');
+    });
+    await flush();
+
+    expect(modalVisible(tree)).toBe(false);
+
+    mockGetSettingSync.mockReturnValue(undefined); // Settings ▸ Privacy ▸ Location turned on
+    act(() => {
+      void box.capture!('p-after-clear');
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(modalVisible(tree)).toBe(true);
+  });
+
   it('should never fire a dead OS prompt when permission is already denied', async () => {
     mockGetForeground.mockResolvedValue({ status: 'denied', canAskAgain: false });
 

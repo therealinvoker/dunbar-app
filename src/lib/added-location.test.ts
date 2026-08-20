@@ -2,6 +2,7 @@
 import {
   ADDED_LOCATION_CAPTURE_TIMEOUT_MS,
   LOCATION_PRIMING_DECLINED_KEY,
+  locationRowState,
   nextPrimingAction,
   type PermissionState,
   withTimeout,
@@ -45,6 +46,55 @@ describe('nextPrimingAction', () => {
     });
 
     expect(action).toBe('skip');
+  });
+});
+
+describe('locationRowState', () => {
+  it('should read as on when the OS has already granted', () => {
+    const state = locationRowState(perm({ status: 'granted' }));
+
+    expect(state).toBe('granted');
+  });
+
+  it('should offer the real prompt when undetermined — the soft-ask decline never spent it', () => {
+    // The load-bearing case: "Not now" returns before `requestForegroundPermissionsAsync`, so this
+    // user still has an unspent system prompt and must be asked, NOT deep-linked.
+    const state = locationRowState(perm({ status: 'undetermined', canAskAgain: true }));
+
+    expect(state).toBe('ask');
+  });
+
+  it('should fall back to iOS Settings once the OS prompt is spent', () => {
+    const denied = locationRowState(perm({ status: 'denied', canAskAgain: false }));
+    const exhausted = locationRowState(perm({ status: 'undetermined', canAskAgain: false }));
+
+    expect(denied).toBe('blocked');
+    expect(exhausted).toBe('blocked');
+  });
+
+  it('should never send an askable user to iOS Settings, which would not list Dunbar yet', () => {
+    // iOS lists an app under Location Services only once it has actually requested. Collapsing
+    // `ask` into `blocked` would land a decliner on a screen with no Dunbar row on it.
+    const askable = locationRowState(perm({ status: 'undetermined', canAskAgain: true }));
+
+    expect(askable).not.toBe('blocked');
+  });
+
+  it('should agree with the add-flow gate on which states can still be asked', () => {
+    // The two decisions read the same permission and must not drift: exactly the states the row
+    // offers to ask for are the states the add flow would still prime in.
+    const askable = ([true, false] as const).flatMap((canAskAgain) =>
+      (['granted', 'denied', 'undetermined'] as const).map((status) => ({
+        status,
+        canAskAgain,
+        row: locationRowState(perm({ status, canAskAgain })),
+        prime: nextPrimingAction({ permission: perm({ status, canAskAgain }), declined: false }),
+      })),
+    );
+
+    for (const s of askable) {
+      expect(s.row === 'ask').toBe(s.prime === 'prime');
+    }
   });
 });
 
