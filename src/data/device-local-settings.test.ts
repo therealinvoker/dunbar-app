@@ -4,18 +4,31 @@
 /// <reference types="jest" />
 
 /**
- * The PINNED VECTOR half of the phone↔desktop lockstep guard.
+ * The phone↔desktop lockstep guard.
  *
  * `dunbar-desktop/lib/deviceLocalSettings.js` mirrors this list because the desktop is plain Node and can't
- * import this TS. Both suites pin the SAME sorted vector, so adding a key on one side without the other
- * fails that side's suite — which matters because an ASYMMETRIC exclusion is worse than no exclusion: the
- * side that keeps sending a row the other omits produces a difference `hasSnapshotDelta` can never resolve,
- * so every pass auto-applies and pushes ~23.9MB forever. That is the same failure shape as the `contact_points`
- * re-mint bug, and it is invisible in normal use — the sync still "works", it just never rests.
+ * import this TS. An ASYMMETRIC exclusion is worse than no exclusion: the side that keeps sending a row the
+ * other omits either produces a difference `hasSnapshotDelta` can never resolve (a churning cursor — every
+ * pass auto-applies and pushes ~23.9MB forever, the same shape as the `contact_points` re-mint bug, and
+ * invisible in normal use because the sync still "works") or, for a static flag, gets SEEDED onto the peer
+ * by `unionByKey`, since `mergeSettings` does not filter its incoming side.
  *
- * If you are here because this test failed after you added a key: add it to the desktop mirror and its
- * pinned vector too, then update the vector below.
+ * THE GUARD IS IN TWO PARTS, and the second is the one with teeth:
+ *   1. The PINNED VECTOR below, carried identically by both repos. It catches a change to THIS repo's list
+ *      that forgets to update THIS repo's vector.
+ *   2. THE SIBLING READ, which parses the desktop's list off disk and asserts it equals that same vector.
+ *
+ * Part 1 was long documented as enforcing the cross-repo contract, and never did — it only compares a list
+ * against a literal in its own repo, so adding a key here and updating the vector below (exactly what you
+ * are supposed to do) left both suites green while the lists diverged. `location_priming_declined` shipped
+ * one-sided that way and no suite noticed. Part 2 is what actually fails on drift.
+ *
+ * If you are here because part 1 failed: add the key to the desktop mirror and its pinned vector too, then
+ * update the vector below. If part 2 failed, the two checkouts genuinely disagree — reconcile them.
  */
+
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { LOCATION_PRIMING_DECLINED_KEY } from '@/lib/added-location';
 
@@ -26,12 +39,7 @@ import {
   withoutDeviceLocalSettings,
 } from './device-local-settings';
 
-/**
- * MUST equal `DEVICE_LOCAL_SETTING_KEYS` in `dunbar-desktop/lib/deviceLocalSettings.js`, in this order —
- * with ONE known exception, `location_priming_declined`, which is listed here and not yet there. See the
- * ⚠️ note in the module doc for why that asymmetry converges instead of treadmilling, and what it still
- * costs until the mirror lands.
- */
+/** MUST equal `DEVICE_LOCAL_SETTING_KEYS` in `dunbar-desktop/lib/deviceLocalSettings.js`, in this order. */
 const PINNED_KEYS = [
   'app_run_count',
   'cal_backfill_through',
@@ -47,6 +55,48 @@ const PINNED_KEYS = [
 
 /** MUST equal `DEVICE_LOCAL_SETTING_PREFIXES` in `dunbar-desktop/lib/deviceLocalSettings.js`. */
 const PINNED_PREFIXES = ['shared_circle_last_pull:'];
+
+/** The desktop mirror in a sibling checkout: `<workspace>/dunbar-desktop` next to `<workspace>/dunbar-app`. */
+const DESKTOP_MIRROR = join(__dirname, '..', '..', '..', 'dunbar-desktop', 'lib', 'deviceLocalSettings.js');
+
+/**
+ * Pull a `const NAME = [ ... ];` list of single-quoted literals out of TS/JS source text.
+ *
+ * Line comments are stripped BEFORE anything else is located, because both lists are densely annotated and
+ * the prose is full of apostrophes ("doesn't", "machine's") that would otherwise read as literal delimiters
+ * and manufacture phantom entries. Anchored on `const NAME` so a mention of the name in the module doc
+ * can't be mistaken for the declaration.
+ */
+function readStringArrayLiteral(source: string, name: string): string[] | null {
+  const opener = new RegExp(`const\\s+${name}[^=]*=\\s*\\[`).exec(source);
+  if (!opener) return null;
+  const rest = source.slice(opener.index + opener[0].length).replace(/\/\/[^\n]*/g, '');
+  const end = rest.indexOf('];');
+  if (end === -1) return null;
+  return [...rest.slice(0, end).matchAll(/'([^']*)'/g)].map((m) => m[1]);
+}
+
+// Skipped rather than failed when there is no sibling checkout, so a bare CI container doesn't red-flag on
+// a repo it was never given. That does mean a developer's push is the enforcement point — which is also
+// where the drift is introduced, so it is the right place to catch it.
+const itWithDesktop = existsSync(DESKTOP_MIRROR) ? it : it.skip;
+
+describe('device-local settings cross-repo mirror', () => {
+  // THE CHECK WITH TEETH. Every other test in this file compares this repo against itself; this is the only
+  // assertion that can observe the desktop, and so the only one that can see the lists diverge.
+  itWithDesktop('should hold the IDENTICAL list to the desktop mirror in the sibling checkout', () => {
+    const source = readFileSync(DESKTOP_MIRROR, 'utf8');
+    const keys = readStringArrayLiteral(source, 'DEVICE_LOCAL_SETTING_KEYS');
+    const prefixes = readStringArrayLiteral(source, 'DEVICE_LOCAL_SETTING_PREFIXES');
+
+    // A parse miss must FAIL rather than quietly pass: the guard is worthless if a refactor on the desktop
+    // side can silently turn it off.
+    expect(keys).not.toBeNull();
+    expect(prefixes).not.toBeNull();
+    expect(keys).toEqual(PINNED_KEYS);
+    expect(prefixes).toEqual(PINNED_PREFIXES);
+  });
+});
 
 describe('device-local settings key list', () => {
   it('should match the pinned vector the desktop mirror pins too', () => {

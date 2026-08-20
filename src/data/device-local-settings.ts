@@ -56,27 +56,24 @@
  *
  * MIRRORED ON THE DESKTOP at `dunbar-desktop/lib/deviceLocalSettings.js`, which is plain Node and cannot
  * import this TS — the same arrangement as `snapshotDigest`/`readSnapshotJson`. The two lists MUST stay
- * identical: if one side omits a key from the body and the other includes it, that row is a permanent
- * one-sided difference and `hasSnapshotDelta` never reads empty again — the same shape as the
- * `contact_points` re-mint bug. Both suites pin the SAME sorted vector
- * (`device-local-settings.test.ts` here, `test/deviceLocalSettings.test.js` there) so adding a key on one
- * side without the other fails that side's suite immediately.
+ * identical, and they fail in two DIFFERENT ways when they don't, depending on the key:
+ *   • A CHURNING cursor one side omits and the other keeps sending is a permanent one-sided difference:
+ *     `hasSnapshotDelta` never reads empty again, so every pass auto-applies and pushes — the same shape
+ *     as the `contact_points` re-mint bug, and just as invisible, because the sync still "works".
+ *   • A STATIC flag converges after a single pass instead of treadmilling, but converges onto the WRONG
+ *     value. `mergeSettings` has NO filter on the incoming side, and `unionByKey` SEEDS a key the local
+ *     side is MISSING, so a peer that still sends the row hands it to a device that never had it. The
+ *     body filter is the ONLY thing between a peer's copy and this device's row, which is why it is
+ *     worth nothing unless both sides apply it.
  *
- * ⚠️ `location_priming_declined` IS CURRENTLY ONE-SIDED — it is listed here and NOT yet in the desktop
- * mirror. That asymmetry is bounded rather than the usual disaster, and only because this key is inert in
- * the two ways that make asymmetry dangerous:
- *   • NO REPEATED PUSH. `peerNeedsOurSnapshot` applies THIS device's filter to BOTH sides (`onWire`), so a
- *     key we omit is invisible on both — the peer's failure to omit it can never read as "the peer needs
- *     our snapshot". The upload gate is protected by our filter alone.
- *   • NO PERMANENT DELTA. The one asymmetric case that moves anything is the Mac holding a stale copy the
- *     phone lacks: `unionByKey` seeds a MISSING key from remote, so `hasSnapshotDelta` is true for exactly
- *     ONE pass, auto-applies, and is equal on every pass after. It converges; it does not treadmill. A
- *     static one-shot flag also cannot re-dirty the digest, which is what made the cursor case perpetual.
- * What the gap DOES cost is the fix itself, on one path: the full-DB byte path already drops an incoming
- * copy (`restoreRelayRegistry` DELETEs every classified key from the peer's bytes and restores ours), but
- * the JSON-snapshot merge path can still seed a stale Mac's decline onto a phone that has none. Mirroring
- * the key into `dunbar-desktop/lib/deviceLocalSettings.js` + its pinned vector closes that and is the
- * required follow-up.
+ * HOW THAT IS ENFORCED. Both suites pin the SAME sorted vector (`device-local-settings.test.ts` here,
+ * `test/deviceLocalSettings.test.js` there) AND each one parses the OTHER repo's list off disk and asserts
+ * it equals that vector. The pinned vector ALONE never enforced the cross-repo contract, though it was
+ * documented for a long time as if it did: it only ever compares a list against a literal in its own repo,
+ * so a key added here — with this repo's vector dutifully updated, exactly as intended — left both suites
+ * green while the lists silently diverged. `location_priming_declined` shipped one-sided that way. The
+ * sibling read is the half that actually fails on drift; it skips when the other checkout is absent, so it
+ * guards a developer's push rather than a bare CI container.
  */
 
 /** Exact-match per-device keys. Keep sorted; the pinned test vector on both ends is sorted. */
