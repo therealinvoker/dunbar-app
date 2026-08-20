@@ -43,6 +43,11 @@ Bidirectional, non-destructive, over the local network:
 3. Transport (LAN server, QR deep link, mDNS discovery, converge hand-back) lives in
    `db-handoff.ts` / `full-db-*.ts` / `mdns-discovery.*.ts` on the phone, and in the desktop shell.
 
+Once the user keeps the devices **paired**, this runs automatically on every foreground rather than
+per-QR-scan, with a digest probe in front of it and a durable outbound push behind it. That loop —
+and the invariants it rests on, one of which prevents silent data loss on the Mac — is documented in
+[`paired-sync.md`](paired-sync.md).
+
 Because the merge is deterministic, applying the same merged snapshot on both devices converges them
 to an identical database. On the phone the flow advances **optimistically** ("Keep these choices" →
 immediate summary, deferred write); the desktop shows progress + a completion toast and backs up the
