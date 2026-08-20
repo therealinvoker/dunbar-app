@@ -33,20 +33,26 @@
  * here, `hydrateFromBytes` on the desktop) drop an incoming per-device row for the same reason rather than
  * unioning it.
  *
- * ADMISSION BAR — a key belongs here only when BOTH hold, because wrongly listing a genuinely shared key
- * would both keep real changes out of the gate AND stop them crossing to the peer at all:
+ * ADMISSION BAR — a key belongs here when bar 1 holds AND EITHER bar 2 or bar 3 does, because wrongly
+ * listing a genuinely shared key would both keep real changes out of the gate AND stop them crossing to
+ * the peer at all:
  *   1. It is per-device BY CONSTRUCTION: a cursor into, or a count of, something that exists only on this
  *      device (its launch history, its address book, its calendar, its notification rotation). The value is
  *      meaningless on the peer, which is why nothing cross-device reads any of them — each is
  *      module-private to the one module that owns it.
- *   2. It advances on a schedule the USER DID NOT DRIVE — a cold start, a timer, a throttle window — so it
- *      can dirty the gate (and the digest) when no user edit happened at all.
+ *   2. CHURN: it advances on a schedule the USER DID NOT DRIVE — a cold start, a timer, a throttle window —
+ *      so it can dirty the gate (and the digest) when no user edit happened at all.
+ *   3. HARM: adopting the peer's value would be WRONG on this device, not merely wasteful. Bar 2 is an
+ *      efficiency argument; bar 3 is a correctness one, and either is sufficient. The one key admitted on
+ *      bar 3 is `location_priming_declined` — see its entry.
  *
  * DELIBERATELY NOT HERE: one-shot flags driven by a user action (`cal_perm`, `cal_backfill_done`,
  * `connected_cal_google`, `anon_id`) — they fail bar 2, and `setSetting`'s identical-value guard already
- * makes re-asserting them free. Also `contact_snapshot_ids`: it is per-device, but it only writes when the
- * address book's membership actually moved, and that same change imports `people` rows which MUST dirty the
- * gate — so listing it would buy nothing and only widen the carve-out.
+ * makes re-asserting them free. They also fail bar 3: unlike a location decision, none of them gates a
+ * ONE-SHOT OS prompt that the adopting device still holds unspent. Also `contact_snapshot_ids`: it is
+ * per-device, but it only writes when the address book's membership actually moved, and that same change
+ * imports `people` rows which MUST dirty the gate — so listing it would buy nothing and only widen the
+ * carve-out.
  *
  * MIRRORED ON THE DESKTOP at `dunbar-desktop/lib/deviceLocalSettings.js`, which is plain Node and cannot
  * import this TS — the same arrangement as `snapshotDigest`/`readSnapshotJson`. The two lists MUST stay
@@ -55,6 +61,22 @@
  * `contact_points` re-mint bug. Both suites pin the SAME sorted vector
  * (`device-local-settings.test.ts` here, `test/deviceLocalSettings.test.js` there) so adding a key on one
  * side without the other fails that side's suite immediately.
+ *
+ * ⚠️ `location_priming_declined` IS CURRENTLY ONE-SIDED — it is listed here and NOT yet in the desktop
+ * mirror. That asymmetry is bounded rather than the usual disaster, and only because this key is inert in
+ * the two ways that make asymmetry dangerous:
+ *   • NO REPEATED PUSH. `peerNeedsOurSnapshot` applies THIS device's filter to BOTH sides (`onWire`), so a
+ *     key we omit is invisible on both — the peer's failure to omit it can never read as "the peer needs
+ *     our snapshot". The upload gate is protected by our filter alone.
+ *   • NO PERMANENT DELTA. The one asymmetric case that moves anything is the Mac holding a stale copy the
+ *     phone lacks: `unionByKey` seeds a MISSING key from remote, so `hasSnapshotDelta` is true for exactly
+ *     ONE pass, auto-applies, and is equal on every pass after. It converges; it does not treadmill. A
+ *     static one-shot flag also cannot re-dirty the digest, which is what made the cursor case perpetual.
+ * What the gap DOES cost is the fix itself, on one path: the full-DB byte path already drops an incoming
+ * copy (`restoreRelayRegistry` DELETEs every classified key from the peer's bytes and restores ours), but
+ * the JSON-snapshot merge path can still seed a stale Mac's decline onto a phone that has none. Mirroring
+ * the key into `dunbar-desktop/lib/deviceLocalSettings.js` + its pinned vector closes that and is the
+ * required follow-up.
  */
 
 /** Exact-match per-device keys. Keep sorted; the pinned test vector on both ends is sorted. */
@@ -95,6 +117,17 @@ export const DEVICE_LOCAL_SETTING_KEYS: readonly string[] = [
   'info_requests_last_pull',
   // Which nudge title THIS device last used, so the next one doesn't repeat it.
   'last_nudge_variant',
+  // Whether the user waved off the add-a-contact location soft-ask ON THIS DEVICE
+  // (`LOCATION_PRIMING_DECLINED_KEY` in `lib/added-location.ts`). Admitted on bar 3, not bar 2: it is a
+  // one-shot user-driven flag that never churns, but it is a PERMISSION decision, and a permission is a
+  // property of one device's OS. It also gates a prompt iOS will surface EXACTLY ONCE — the decline path
+  // returns before `requestForegroundPermissionsAsync`, so a declining device leaves its system prompt
+  // unspent. Adopting a peer's decline therefore silently burns a capability the adopting device still
+  // has and its user never waived: pair a NEW iPhone to an existing Mac and the flag arrives in the first
+  // sync, so that phone never primes despite never having been asked. The Mac cannot even hold a
+  // meaningful value of its own — `useAddedLocation` opens with `if (!isNative) return`, so the desktop
+  // never writes this key and only ever carries a copy the phone pushed.
+  'location_priming_declined',
 ];
 
 /**

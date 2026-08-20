@@ -17,6 +17,8 @@
  * pinned vector too, then update the vector below.
  */
 
+import { LOCATION_PRIMING_DECLINED_KEY } from '@/lib/added-location';
+
 import {
   DEVICE_LOCAL_SETTING_KEYS,
   DEVICE_LOCAL_SETTING_PREFIXES,
@@ -24,7 +26,12 @@ import {
   withoutDeviceLocalSettings,
 } from './device-local-settings';
 
-/** MUST equal `DEVICE_LOCAL_SETTING_KEYS` in `dunbar-desktop/lib/deviceLocalSettings.js`, in this order. */
+/**
+ * MUST equal `DEVICE_LOCAL_SETTING_KEYS` in `dunbar-desktop/lib/deviceLocalSettings.js`, in this order —
+ * with ONE known exception, `location_priming_declined`, which is listed here and not yet there. See the
+ * ⚠️ note in the module doc for why that asymmetry converges instead of treadmilling, and what it still
+ * costs until the mirror lands.
+ */
 const PINNED_KEYS = [
   'app_run_count',
   'cal_backfill_through',
@@ -35,6 +42,7 @@ const PINNED_KEYS = [
   'contacts_last_sync',
   'info_requests_last_pull',
   'last_nudge_variant',
+  'location_priming_declined',
 ];
 
 /** MUST equal `DEVICE_LOCAL_SETTING_PREFIXES` in `dunbar-desktop/lib/deviceLocalSettings.js`. */
@@ -82,6 +90,28 @@ describe('device-local settings key list', () => {
     ].filter(isDeviceLocalSettingKey);
 
     expect(shared).toEqual([]);
+  });
+
+  it('should classify the location soft-ask decline under the key the flow actually writes', () => {
+    // Pins the literal in the list to the constant `use-added-location` reads/writes, so renaming one
+    // without the other cannot silently un-classify a permission decision back into synced user data.
+    const classified = isDeviceLocalSettingKey(LOCATION_PRIMING_DECLINED_KEY);
+
+    expect(classified).toBe(true);
+    expect(PINNED_KEYS).toContain(LOCATION_PRIMING_DECLINED_KEY);
+  });
+
+  it('should keep a declining device from exporting its decline to the peer', () => {
+    // The concrete regression: a phone that declined pushes the flag, a NEW phone paired to the same Mac
+    // adopts it and silently never primes despite holding an unspent OS prompt.
+    const rows = [
+      { key: 'theme_pref', value: 'dark' },
+      { key: LOCATION_PRIMING_DECLINED_KEY, value: '1' },
+    ];
+
+    const filtered = withoutDeviceLocalSettings(rows);
+
+    expect(filtered).toEqual([{ key: 'theme_pref', value: 'dark' }]);
   });
 
   it('should not classify a key that merely CONTAINS a device-local name', () => {
