@@ -202,6 +202,18 @@ own tables *precisely* so they can be classified by table name — the only thin
 hook reports — rather than depending on a suppression scope a late-delivered iOS change event can
 outlast.
 
+**Why `info_requests` is deliberately not on this list**, even though it also carries a poll cursor
+that advances on a schedule the user did not drive. The table is TABLE-granular and the change hook
+reports only a table name, so listing `info_requests` would suppress an arriving **answer** as well
+as the cursor — and because that table rides no snapshot, the full-database push is the only thing
+that would ever carry the answer to the Mac. Suppressing the trigger would therefore mean the answer
+never earns the push that delivers it. The cursor write is instead credited at write time, through a
+column-scoped `runWhileStampingInfoRequestPollCursor` whose caller is obliged to write nothing but
+`checked_at`. Suppressing a *trigger* is not withholding a *row*: what a push contains is unchanged,
+only whether the cursor write earns one. This is the general shape of the problem in this
+subsystem — reach for the narrowest scope that describes the write, and check what transport the
+table has before you suppress anything about it.
+
 ### The trap: carried ONLY by the full-database push
 
 `info_requests` · `place_coords` · `daily_skips` · `new_friends` · `group_circles` ·
@@ -399,18 +411,36 @@ The Mac writes a full backup of every received push to
 `~/Library/Application Support/Dunbar/backups/` before hydrating, retaining 5. This is the only way
 back from a bad hydrate, and at 2.3ms it is the cheapest insurance in the system. Do not remove it.
 
+## Why the imported-touchpoint reconcile runs twice
+
+`reconcileImportedTouchpoints()` runs in **two** places, and the second one exists for a reason worth
+keeping.
+
+`initDatabaseSync()` calls it synchronously during the first render's `useState` initializer
+(`src/data/init.ts`), which is strictly before both the foreground maintenance cascade and the first
+paired call-home pull. On its own that ordering cost a whole extra push per affected cold start: any
+interaction arriving *after* it — a device-sync merge, a re-import, a contacts re-sync, or a redate
+from the Mac's own iMessage ingest — stayed unreconciled until the **next** cold start, and the
+redate then crossed on a push of its own. One captured push moved 20,664,320 bytes in 8,024ms to
+deliver exactly two `occurred_at` redates, both onto values `lastContactAt` had already taken in the
+previous push.
+
+So the pass now runs **again at the tail of the foreground cascade** (`src/app/_layout.tsx`), after
+that foreground's writers and before `whenChangeEventsSettle()`, which lets the redate ride the push
+the move itself already earned.
+
+> [!IMPORTANT]
+> Two properties make the second call safe, and a change to either breaks it. It **reorders** a write
+> and never withholds one — the same rows cross, one pass earlier — so it cannot strand a change. And
+> it is **quiet when clean**: it returns 0 without calling `bumpVersion()` when nothing needs repair,
+> so a converged database does not dirty the change counter and cannot withhold the digest probe.
+> That second property is what makes it safe to run on *every* foreground rather than only at cold
+> start, and it is pinned by `paired-callhome.clean-foreground-gate.test.ts`. If you make this pass
+> bump unconditionally, every foreground will re-pull ~23.9MB.
+
 ## Known gaps
 
 Recorded as known rather than described as if correct.
-
-**`reconcileImportedTouchpoints()` runs a cold start too early.** `initDatabaseSync()` calls it
-synchronously during the first render's `useState` initializer (`src/data/init.ts`), which is
-strictly before both the foreground maintenance cascade and the first paired call-home pull. So any
-interaction that either of those brings in — including redates arriving from the Mac's own iMessage
-ingest — is only reconciled on the **next** cold start. The reconcile's own writes then land outside
-every suppression scope and force an extra push, so an ingest touching an import-anchored person
-costs two pushes instead of one. `reseatMergedWatermark`'s reason 2 stops this becoming a permanent
-treadmill, but it does not remove the extra round trip.
 
 **`hasSnapshotDelta` omits `person_tags`.** `db-merge.ts` merges person tags and
 `peerNeedsOurSnapshot` compares them, but the nine-table comparison feeding `emptyDelta` in
