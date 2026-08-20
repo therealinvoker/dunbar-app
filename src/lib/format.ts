@@ -298,6 +298,28 @@ function stripNameQualifiers(raw: string): string {
   return s;
 }
 
+// The token rules below are UNICODE-AWARE, matching the convention already used by
+// `lib/diagnostics/scrub.ts`. `[A-Za-z0-9]` does not mean "a name character" — it means
+// "an ASCII name character" — so an ASCII-only edge trim silently DELETES the accented
+// edge of a name ("Blondé" → "Blond", "Émile" → "mile") and erases a wholly non-Latin
+// token ("Иванова", "李") outright. We keep any Unicode letter, combining mark or digit,
+// which also makes the trim honour both the precomposed (U+00E9) and combining
+// (`e` + U+0301) spellings of the same name. The `u` flag additionally makes these
+// operate on CODE POINTS, so an astral-plane letter is never split mid-surrogate.
+const NAME_EDGE_JUNK_RE = /^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu;
+
+/**
+ * True when a TRAILING token is noise rather than a name: a middle initial ("M.",
+ * "É."), or a token with no letters at all. Counted in Unicode letters, with one
+ * carve-out — a lone UNCASED letter (`\p{Lo}`: Han, Arabic, Hebrew, Thai…) is a
+ * whole name component, never an initial, so "小明 王" keeps its one-character
+ * surname while "Jane Doe M" still drops the initial.
+ */
+function isTrailingNameNoise(token: string): boolean {
+  const letters = token.match(/\p{L}/gu) ?? [];
+  return letters.length < 2 && !letters.some((ch) => /\p{Lo}/u.test(ch));
+}
+
 /**
  * Ordered name tokens with original casing preserved, after: stripping a
  * trailing "@ location"/parenthetical qualifier, reordering a classic
@@ -325,14 +347,14 @@ export function personNameParts(raw: string): string[] {
     // "@" and dotted domain are still intact, and after unwrapping any
     // `<addr@domain>`/quote wrapper so bracketed forms are recognized too.
     .filter((t) => !EMAIL_TOKEN.test(unwrapEmailToken(t)))
-    .map((t) => t.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ''))
+    .map((t) => t.replace(NAME_EDGE_JUNK_RE, ''))
     .filter(Boolean);
   // Drop leading honorifics ("Dr", "Mr.").
   while (parts.length > 1 && HONORIFICS.has(parts[0].toLowerCase().replace(/\./g, ''))) {
     parts = parts.slice(1);
   }
   // Drop trailing single-letter / punctuation-only noise (keep ≥2-letter tokens).
-  while (parts.length > 1 && parts[parts.length - 1].replace(/[^A-Za-z]/g, '').length < 2) {
+  while (parts.length > 1 && isTrailingNameNoise(parts[parts.length - 1])) {
     parts = parts.slice(0, -1);
   }
   return parts;
@@ -374,10 +396,23 @@ export function prettifyLocalPartName(raw: string): string {
  * Lowercase, letters-only MATCH tokens for a person name, in first→last order
  * after cleaning (see `personNameParts`). Sort the result for an
  * order-independent key so "Finnegan, Tara" and "Tara Finnegan" line up.
+ *
+ * Diacritics are FOLDED (decompose, then drop the combining marks) rather than
+ * deleted, so "José" keys as `jose` and matches a plainly-spelled "Jose" — an
+ * ASCII `[^a-z]` filter keyed it as `jos` and matched neither spelling. Letters
+ * outside Latin survive the fold, so a Cyrillic or Han name gets a real key
+ * instead of an empty one. Folding is right HERE (a match key is meant to be
+ * lossy) and wrong on the display path, which keeps the name verbatim.
  */
 export function nameTokens(raw: string): string[] {
   return personNameParts(raw)
-    .map((t) => t.toLowerCase().replace(/[^a-z]/g, ''))
+    .map((t) =>
+      t
+        .normalize('NFD')
+        .replace(/\p{M}+/gu, '')
+        .toLowerCase()
+        .replace(/\P{L}+/gu, ''),
+    )
     .filter(Boolean);
 }
 
