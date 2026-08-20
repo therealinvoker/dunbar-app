@@ -23,12 +23,31 @@ import {
 } from './full-db-wire';
 
 /**
- * Body is written in ≤64KB slices, advancing only when each write's completion callback fires, so a
- * payload larger than the OS send buffer (~128KB) transmits IN FULL. Writing the whole multi-MB buffer
- * at once and closing immediately truncated it at the send-buffer boundary — the peer got HTTP 200 +
- * Content-Length but only ~128KB of body and hung forever waiting for the rest.
+ * Body slice size. What makes a multi-MB body transmit IN FULL is the CONTRACT, not this number:
+ * advance to the next slice only when the previous write's completion callback fires, and close only
+ * after the final one. Writing the whole buffer at once and closing immediately truncated it at the
+ * OS send-buffer boundary (~128KB) — the peer got HTTP 200 + Content-Length but a partial body and
+ * hung forever waiting for the rest. On this path a truncated push is DATA LOSS, because the desktop
+ * applies what it receives wholesale (`hydrateFromBytes`) and anything missing is deleted there.
+ *
+ * That callback is size-independent, which is why the slice may safely grow: on iOS
+ * `GCDAsyncSocket writeData:withTimeout:-1` fires `didWriteDataWithTag:` only once the WHOLE slice has
+ * reached the kernel, however many writability waits that takes, and on Android the blocking
+ * `OutputStream.write(byte[])` on the write executor returns only after the same. A slow or congested
+ * socket just makes the callback take longer; it never fires on a partial slice, and neither platform
+ * caps a single write.
+ *
+ * Sized at 768KB rather than 64KB because this path is latency-bound per slice, not bandwidth-bound: a
+ * 20.6MB push took 13.3s — 315 round trips at ~42ms each — while the JS cost of a slice (`Buffer.from`
+ * plus the base64 encode `react-native-tcp-socket` performs before every bridge call) measures flat at
+ * ~175MB/s whatever the slice size, i.e. ~120ms for the whole 20.6MB however it is cut up. The
+ * per-slice bridge round trip dominates, so the fix is fewer, larger slices. 768KB is the knee: it
+ * removes 91% of the round trips (316 → 27) and is the largest slice whose base64 expansion — the
+ * string that actually crosses the bridge, 4/3 the byte length — still fits within 1MB. Larger slices
+ * buy progressively less while doubling both the transient allocation and the contiguous JS-thread
+ * block each slice costs.
  */
-const WRITE_CHUNK_BYTES = 64 * 1024;
+const WRITE_CHUNK_BYTES = 768 * 1024;
 
 /**
  * Phase 2 — full-DB sync, NATIVE LAN SERVER (phone → desktop OR phone → phone).
