@@ -39,6 +39,10 @@ describe('LocationPrimingModal', () => {
     expect(rendered).toContain('Where map');
     expect(rendered).toContain('Cannes');
     expect(rendered).toContain('never tracks you in the background');
+    expect(rendered).toContain('about a hundred metres');
+    // The captured position is NOT geocoded — only typed Where queries and calendar
+    // venues are. Saying otherwise would over-disclose, which is its own inaccuracy.
+    expect(rendered).toContain('never sent to a mapping or search service');
   });
 
   it('should call onAllow when the primary button is pressed', () => {

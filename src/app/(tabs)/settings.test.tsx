@@ -490,22 +490,30 @@ describe('Settings ▸ Privacy ▸ On-device data', () => {
   const hasCopy = (tree: TestRenderer.ReactTestRenderer, text: string): boolean =>
     tree.root.findAll((n) => n.props.children === text).length > 0;
 
-  it('should promise the data stays on the iPhone on native', () => {
+  const IPHONE_COPY =
+    'Your people, notes and history live on your iPhone. Pair a Mac and they sync directly between your two devices over your own network, with no server in between. Adding a contact by hand also notes where you are, to about a hundred metres — that reading never goes to a mapping service. Where searches and the venues on your calendar events do, so the map can place them.';
+  const MAC_COPY =
+    'Your people, notes and history live on your Mac. Pair your iPhone and they sync directly between your two devices over your own network, with no server in between. Where searches and the venues on your calendar events go to OpenStreetMap so the map can place them, and the map tiles come from CARTO.';
+
+  it('should name the iPhone and disclose the add-contact location stamp on native', () => {
     (Platform as { OS: string }).OS = 'ios';
 
     const tree = render();
 
-    expect(hasCopy(tree, 'Everything stays on your iPhone')).toBe(true);
+    expect(hasCopy(tree, IPHONE_COPY)).toBe(true);
   });
 
-  it('should promise the data stays on the Mac inside the desktop shell', () => {
+  // The stamp is iPhone-only (`useAddedLocation` returns early off native) and the
+  // CARTO tiles are web-only, so the desktop shell must not inherit the phone's
+  // disclosure — it is a different set of facts, not a different device name.
+  it('should name the Mac and drop the phone-only location stamp in the desktop shell', () => {
     (Platform as { OS: string }).OS = 'web';
     shellWindow.__DUNBAR_SQLJS_CLIENT__ = {};
 
     const tree = render();
 
-    expect(hasCopy(tree, 'Everything stays on your Mac')).toBe(true);
-    expect(hasCopy(tree, 'Everything stays on your iPhone')).toBe(false);
+    expect(hasCopy(tree, MAC_COPY)).toBe(true);
+    expect(hasCopy(tree, IPHONE_COPY)).toBe(false);
   });
 });
 

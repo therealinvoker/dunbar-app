@@ -212,7 +212,7 @@ export const SETTINGS_TOUR_STEPS: readonly SettingsTourStep[] = [
     key: 'privacy',
     anchor: 'privacy',
     title: 'On-device data',
-    body: 'Everything stays on your phone — your data never leaves the device.',
+    body: 'Your people, notes and history live on this device. Pair your phone and Mac and they sync directly between the two, over your own network with no server in between. Adding a contact by hand on your phone also notes where you are, to about a hundred metres — that reading never goes to a mapping service.',
   },
   {
     key: 'backup',

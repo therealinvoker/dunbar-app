@@ -1060,7 +1060,9 @@ export default function ConnectSources() {
           </View>
 
           <View style={styles.notes}>
-            <Muted style={styles.note}>Your data stays on your device — you&apos;re in control.</Muted>
+            <Muted style={styles.note}>
+              Everything you connect stays on your device — you&apos;re in control.
+            </Muted>
             <Muted style={styles.note}>Add more connections anytime in Settings.</Muted>
           </View>
         </View>

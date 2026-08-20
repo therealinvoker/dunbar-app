@@ -518,6 +518,34 @@ function ImportHistoryCard() {
   );
 }
 
+/**
+ * The Privacy ▸ "On-device data" disclosure, written out per surface rather than
+ * as one string with the device name swapped in — the two surfaces genuinely
+ * disclose different things:
+ *
+ *   - The add-a-contact location stamp is iPhone-ONLY. `useAddedLocation` opens
+ *     with `if (!isNative) return`, so a contact added on the Mac is never
+ *     stamped and saying otherwise there would be false.
+ *   - The basemap tiles come from CARTO only on the web/desktop map
+ *     (`WhereMap.web.tsx`); the phone renders Apple MapKit.
+ *
+ * Both name the paired-device sync instead of claiming the data never leaves,
+ * because it does leave: `readLocalSnapshot` selects every column of `people`,
+ * `addedLat`/`addedLng` included, so the stamp rides the ordinary snapshot sync
+ * to the paired Mac. It goes device-to-device over the LAN with no server in
+ * between, which is what the copy says.
+ *
+ * Neither claims the user's OWN captured position is sent to a geocoder, because
+ * it isn't — only typed Where queries and calendar venue strings/coordinates go
+ * out (`forward-geocode.ts`, `meeting-guess-run.ts`). Over-disclosing here would
+ * be its own inaccuracy.
+ */
+const PRIVACY_SUB_PHONE =
+  'Your people, notes and history live on your iPhone. Pair a Mac and they sync directly between your two devices over your own network, with no server in between. Adding a contact by hand also notes where you are, to about a hundred metres — that reading never goes to a mapping service. Where searches and the venues on your calendar events do, so the map can place them.';
+
+const PRIVACY_SUB_DESKTOP =
+  'Your people, notes and history live on your Mac. Pair your iPhone and they sync directly between your two devices over your own network, with no server in between. Where searches and the venues on your calendar events go to OpenStreetMap so the map can place them, and the map tiles come from CARTO.';
+
 export default function Settings() {
   const styles = useThemedStyles(makeStyles);
   const isDark = useIsDark();
@@ -915,8 +943,10 @@ export default function Settings() {
               {
                 title: 'On-device data',
                 // This bundle also ships as the Expo Web export the Mac shell
-                // embeds, where "iPhone" is simply the wrong device to name.
-                sub: `Everything stays on your ${isDesktopShell() ? 'Mac' : 'iPhone'}`,
+                // embeds, where "iPhone" is simply the wrong device to name —
+                // and where a different set of facts is true. See the two
+                // constants above.
+                sub: isDesktopShell() ? PRIVACY_SUB_DESKTOP : PRIVACY_SUB_PHONE,
               },
               {
                 title: 'Backup & sync',

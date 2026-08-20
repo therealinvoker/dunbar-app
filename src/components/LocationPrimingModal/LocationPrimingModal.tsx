@@ -22,7 +22,10 @@ type Props = {
  * understanding it (the iOS/Android best-practice pattern). Only the two buttons
  * act — there's no accidental backdrop dismissal — but Android hardware-back maps
  * to "Not now" so the user is never trapped. The copy mirrors the
- * `NSLocationWhenInUseUsageDescription` reason in app.json.
+ * `NSLocationWhenInUseUsageDescription` reason in app.json — but only from the
+ * next native build onward: this sheet is JS and ships by OTA, while that reason
+ * is baked into the installed binary, so between builds the two can diverge and
+ * this one is the corrected side.
  */
 export function LocationPrimingModal({ visible, onAllow, onDismiss }: Props) {
   const styles = useThemedStyles(makeStyles);
@@ -42,8 +45,12 @@ export function LocationPrimingModal({ visible, onAllow, onDismiss }: Props) {
             map and in place searches — like finding everyone you met in Cannes.
           </Body>
           <Body style={styles.body}>
-            It’s optional, only captures a spot the moment you add a contact, and never tracks
-            you in the background.
+            It’s optional. Dunbar takes one reading the moment you add someone — accurate to
+            about a hundred metres, and it never tracks you in the background.
+          </Body>
+          <Body style={styles.body}>
+            That reading is never sent to a mapping or search service. It stays here, and syncs
+            to your Mac if you’ve paired one.
           </Body>
           <View style={styles.actions}>
             <Button label="Allow location" onPress={onAllow} style={styles.action} />
