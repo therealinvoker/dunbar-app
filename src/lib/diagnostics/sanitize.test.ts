@@ -258,6 +258,61 @@ describe('sanitizeEvent — what it keeps', () => {
     expect(frames[1].filename).not.toContain('s3cret');
   });
 
+  /**
+   * The symbolication contract, and the reason it is asserted here rather than
+   * left to `scrub.test.ts`.
+   *
+   * A released bundle is minified Hermes bytecode, so Sentry can only name a
+   * frame by pairing the bundle with its source map. The pairing key is the
+   * debug ID, which the SDK reports in `debug_meta.images[]` — each image naming
+   * the file it identifies in `code_file`. Sentry then matches an image to a
+   * frame by comparing `code_file` against the frame's `filename`, as STRINGS.
+   *
+   * `beforeSend` runs after `debug_meta` is populated, so it can break that
+   * match from one side only: rewrite `filename` and the frame no longer claims
+   * any image, leaving it minified. That is not hypothetical — the basename rule
+   * used to turn `index.android.bundle` into `[id]` (20 characters trips the
+   * "long segment is an id" heuristic), so every Android frame silently lost its
+   * debug image while iOS, whose `main.jsbundle` is short enough to survive, was
+   * fine. Both halves are asserted below.
+   */
+  it('leaves the debug_meta ↔ filename pairing that symbolication matches on', () => {
+    const withImages: Event = {
+      debug_meta: {
+        images: [
+          { type: 'sourcemap', code_file: 'app:///index.android.bundle', debug_id: 'c061553a-906a-4fc6-8ae8-b2f8aacc6f24' },
+          { type: 'sourcemap', code_file: 'app:///main.jsbundle', debug_id: 'd172664b-a17b-5b07-9bf9-c3e9bbd0e735' },
+        ],
+      },
+      exception: {
+        values: [
+          {
+            type: 'TypeError',
+            stacktrace: {
+              frames: [
+                { filename: 'app:///index.android.bundle', lineno: 1, colno: 452710 },
+                { filename: 'app:///main.jsbundle', lineno: 1, colno: 88214 },
+              ],
+            },
+          },
+        ],
+      },
+    };
+
+    const out = sanitizeEvent(withImages, 'dev_abc');
+    const frames = out.exception?.values?.[0]?.stacktrace?.frames ?? [];
+    const images = out.debug_meta?.images ?? [];
+
+    // The images survive with their debug IDs — without these the maps are unreachable.
+    expect(images.map((image) => image.debug_id)).toEqual([
+      'c061553a-906a-4fc6-8ae8-b2f8aacc6f24',
+      'd172664b-a17b-5b07-9bf9-c3e9bbd0e735',
+    ]);
+    // And every frame still names an image, which is what makes them usable.
+    const codeFiles = new Set(images.map((image) => 'code_file' in image && image.code_file));
+    for (const frame of frames) expect(codeFiles).toContain(frame.filename);
+  });
+
   it('does not throw on a minimal event', () => {
     const empty: Event = {};
     expect(() => sanitizeEvent(empty, null)).not.toThrow();

@@ -293,10 +293,14 @@ describe('scrubFrameLocation — a frame path that names a person', () => {
     // database, and the frames that are not paths at all. None may lose anything.
     expect(scrubFrameLocation('app:///main.jsbundle')).toBe('app:///main.jsbundle');
     // `index.android.bundle` is 20 characters, so the generic "long path segment
-    // is an id" rule claims it — a fidelity loss that predates this change and
-    // costs nothing (every Android frame names the same bundle). It must not
-    // become `[file]`, which would mean the basename rule had misjudged a script.
-    expect(scrubFrameLocation('app:///index.android.bundle')).toBe('app:///[id]');
+    // is an id" rule used to claim it and this asserted `app:///[id]` — on the
+    // reasoning that the fidelity loss cost nothing, since every Android frame
+    // names the same bundle. That reasoning was wrong. Symbolication matches a
+    // frame to its source map through `debug_meta.images[].code_file`, which is
+    // recorded from the filename BEFORE `beforeSend` scrubs it, so a rewritten
+    // filename no longer matches its own debug image and every Android report
+    // stayed minified. The filename is kept now; see `preservedFrameBasename`.
+    expect(scrubFrameLocation('app:///index.android.bundle')).toBe('app:///index.android.bundle');
     expect(scrubFrameLocation('/var/containers/Bundle/Application/2B1C/Dunbar.app/main.jsbundle')).toBe(
       '/var/containers/Bundle/Application/2B1C/Dunbar.app/main.jsbundle',
     );
@@ -318,6 +322,34 @@ describe('scrubFrameLocation — a frame path that names a person', () => {
     expect(
       scrubFrameLocation('/var/mobile/Containers/Data/Application/9F2C/Documents/Jane Smith.vcf:12:3'),
     ).toBe('/var/mobile/Containers/Data/Application/9F2C/Documents/[file]:12:3');
+  });
+
+  /**
+   * Keeping a bundle filename intact means exempting it from the id rule, and an
+   * exemption is where a leak hides. The licence is narrow — it covers a basename
+   * that is a known data file or carries a code extension, and it buys that
+   * basename nothing except escape from the id rule. Names and emails still fall,
+   * an unlicensed basename is still dropped whole, and the rest of the path
+   * (directories, and any query string) is scrubbed exactly as before.
+   */
+  it('does not let a preserved filename smuggle anything past the other rules', () => {
+    setRedactionVocabulary(['Jane Smith']);
+
+    // A code extension is not a licence to keep a person's name…
+    expect(scrubFrameLocation('app:///Jane Smith.json')).toBe('app:///[name] [name].json');
+    expect(scrubFrameLocation('app:///jane.smith@example.com.js')).toBe('app:///[email]');
+    // …and an unlicensed basename is still dropped whole, name or not.
+    expect(scrubFrameLocation('app:///Jane Smith CV.pdf')).toBe('app:///[file]');
+    // The directories around a kept filename are scrubbed as they always were.
+    expect(scrubFrameLocation('/Users/jane.smith/dunbar-app/src/data/repository.ts')).toBe(
+      '/Users/[user]/dunbar-app/src/data/repository.ts',
+    );
+    // And a signed OTA URL keeps only the parts that identify the bundle. The
+    // hashed filename is the debug image's `code_file`, so it has to survive the
+    // id rule too; the signature must not.
+    expect(
+      scrubFrameLocation('https://u.expo.dev/ac60/bundles/ios-9f2c3d4e5a6b7c8d9e0f.js?sig=s3cretvalue'),
+    ).toBe('https://u.expo.dev/ac60/bundles/ios-9f2c3d4e5a6b7c8d9e0f.js?[redacted]');
   });
 });
 

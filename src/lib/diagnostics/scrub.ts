@@ -538,6 +538,39 @@ function scrubFrameBasename(location: string): string {
 }
 
 /**
+ * Split a frame location whose FILENAME must survive scrubbing verbatim, into
+ * `{ head, base, suffix }` — or null when there is no such filename.
+ *
+ * WHY THIS IS NEEDED, with a delivered failure as the evidence. {@link
+ * scrubFrameBasename} decides whether a basename is one of OUR scripts and keeps
+ * it — but the id rules downstream then judged the same segment again, on length
+ * alone, and `looksLikeId` treats any path segment of 16+ characters as opaque.
+ * `index.android.bundle` is 20, so every Android release frame arrived as
+ * `app:///[id]`, while iOS's 13-character `main.jsbundle` came through intact.
+ *
+ * That is not cosmetic. Symbolication associates a frame with its source map by
+ * matching the frame's filename against `debug_meta.images[].code_file`, and
+ * `code_file` is recorded from the UNSCRUBBED frame before `beforeSend` runs. A
+ * filename rewritten here no longer matches the debug image built from it, so
+ * Android reports stayed minified no matter what was uploaded.
+ *
+ * Preserving the basename is safe precisely because {@link CODE_LOCATION_RE} is
+ * the same test that already licenses keeping it: a location outside that set
+ * still loses its filename to `[file]`. The two rules that never guess — the name
+ * vocabulary and the email rule — are still applied to what is kept, so a
+ * `Jane Smith.json` cannot ride through on the strength of its extension.
+ */
+function preservedFrameBasename(location: string): { head: string; base: string; suffix: string } | null {
+  const suffix = LOCATION_SUFFIX_RE.exec(location)?.[0] ?? '';
+  const head = suffix === '' ? location : location.slice(0, -suffix.length);
+  const cut = Math.max(head.lastIndexOf('/'), head.lastIndexOf('\\'));
+  if (cut === -1) return null;
+  const base = head.slice(cut + 1);
+  if (base === '' || !(KNOWN_DATA_FILENAMES.has(base) || CODE_LOCATION_RE.test(base))) return null;
+  return { head: head.slice(0, cut + 1), base, suffix };
+}
+
+/**
  * Scrub a stack-frame location (a file path or bundle URL).
  *
  * Frames are the most valuable thing in a report and usually the least likely to
@@ -564,13 +597,34 @@ export function scrubFrameLocation(raw: unknown): string {
   if (raw == null) return '';
   const text = typeof raw === 'string' ? raw : String(raw);
   if (text === '') return '';
+
   // The basename rule runs BEFORE `scrubUrl` on this branch, so it judges the
   // real filename rather than whatever the id rules have already rewritten it to.
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
-    return applyVocabulary(scrubUrl(scrubFrameBasename(text)));
-  }
-  const cleaned = applyVocabulary(scrubPathish(text).replace(EMAIL_RE, '[email]'));
-  return truncate(scrubFrameBasename(cleaned), MAX_URL_LENGTH);
+  const scrubLocation = (value: string): string =>
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(value)
+      ? applyVocabulary(scrubUrl(scrubFrameBasename(value)))
+      : truncate(
+          scrubFrameBasename(applyVocabulary(scrubPathish(value).replace(EMAIL_RE, '[email]'))),
+          MAX_URL_LENGTH,
+        );
+
+  // Scrub the whole location normally, then put back a filename the basename rule
+  // had already licensed. Repairing AFTERWARDS rather than holding the filename
+  // out of the pipeline is deliberate: everything else — the home-directory rules,
+  // and above all `scrubUrl` replacing a signed OTA query string with
+  // `?[redacted]` — still applies to the full location. Only the one segment
+  // symbolication matches on is restored. See {@link preservedFrameBasename}.
+  const scrubbed = scrubLocation(text);
+  const preserved = preservedFrameBasename(text);
+  if (!preserved) return scrubbed;
+
+  const suffix = LOCATION_SUFFIX_RE.exec(scrubbed)?.[0] ?? '';
+  const head = suffix === '' ? scrubbed : scrubbed.slice(0, -suffix.length);
+  const cut = Math.max(head.lastIndexOf('/'), head.lastIndexOf('\\'));
+  if (cut === -1) return scrubbed;
+
+  const base = applyVocabulary(preserved.base.replace(EMAIL_RE, '[email]'));
+  return truncate(`${head.slice(0, cut + 1)}${base}${suffix}`, MAX_URL_LENGTH);
 }
 
 /**
