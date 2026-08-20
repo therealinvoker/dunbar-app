@@ -8,7 +8,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,7 @@ import {
   nativeModuleUniverse,
   packageOfPath,
   parseNativeModuleName,
+  prebuildRuntimeVersion,
   unlinkedNames,
 } from './native-safety.mjs';
 
@@ -255,5 +256,80 @@ describe('checkBundle', () => {
     const repoRoot = scratch();
     const result = checkBundle({ repoRoot, bundleDir: scratch() });
     assert.match(result.skipped, /Podfile\.lock/);
+  });
+});
+
+/**
+ * `ios/` is gitignored, so linkage is read from whatever the last local prebuild produced. These
+ * cover the reconciliation that turns that standing assumption into a checked one.
+ */
+describe('prebuildRuntimeVersion', () => {
+  function prebuild(runtime) {
+    const root = scratch();
+    const dir = join(root, 'ios/Dunbar/Supporting');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, 'Expo.plist'),
+      `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>\n` +
+        `<key>EXUpdatesRuntimeVersion</key>\n<string>${runtime}</string>\n` +
+        `<key>EXUpdatesURL</key>\n<string>https://u.expo.dev/x</string>\n</dict></plist>\n`,
+    );
+    writeFileSync(join(root, 'ios/Podfile.lock'), 'PODS:\n');
+    // Empty rather than absent: `rg` exits 2 on a missing directory, which the scan treats as a real
+    // error, so a fixture without this would fail for a reason unrelated to what is being tested.
+    mkdirSync(join(root, 'node_modules'), { recursive: true });
+    return root;
+  }
+
+  test('reads the runtime the prebuild was generated for', () => {
+    assert.equal(prebuildRuntimeVersion(join(prebuild('1.5.0'), 'ios')), '1.5.0');
+  });
+
+  test('returns null when there is no prebuild to ask', () => {
+    assert.equal(prebuildRuntimeVersion(join(scratch(), 'ios')), null);
+  });
+
+  test('a lock prebuilt for another runtime is a MISMATCH, not a pass', () => {
+    // The scenario this exists for: prebuild on the 1.3.1 fix-forward branch, come back here, and
+    // publish 1.5.0. The lock would answer questions about a binary this update never lands on.
+    const result = checkBundle({
+      repoRoot: prebuild('1.3.1'),
+      bundleDir: scratch(),
+      targetRuntimeVersion: '1.5.0',
+    });
+    assert.equal(result.skipped, null);
+    assert.deepEqual(result.mismatch, { prebuilt: '1.3.1', target: '1.5.0' });
+  });
+
+  test('a lock prebuilt for the runtime being published proceeds to a real check', () => {
+    const result = checkBundle({
+      repoRoot: prebuild('1.5.0'),
+      bundleDir: scratch(),
+      targetRuntimeVersion: '1.5.0',
+    });
+    assert.equal(result.mismatch, null);
+    assert.deepEqual(result.offenders, []);
+  });
+
+  test('a lock that cannot say what it is for is reported as unchecked, not as agreement', () => {
+    const root = scratch();
+    mkdirSync(join(root, 'ios'), { recursive: true });
+    writeFileSync(join(root, 'ios/Podfile.lock'), 'PODS:\n');
+    const result = checkBundle({ repoRoot: root, bundleDir: scratch(), targetRuntimeVersion: '1.5.0' });
+    assert.match(result.skipped, /no Expo\.plist records which runtime/);
+  });
+
+  test('omitting the target runtime leaves the reconciliation off, for existing callers', () => {
+    const result = checkBundle({ repoRoot: prebuild('1.3.1'), bundleDir: scratch() });
+    assert.equal(result.mismatch, null);
+    assert.deepEqual(result.offenders, []);
+  });
+
+  test('this repo\u2019s own prebuild agrees with the runtime in app.json', () => {
+    // Live consistency check. If this fails, the working tree cannot validate an OTA for the runtime
+    // it is about to publish, which is exactly what the guard now refuses to do quietly.
+    const declared = JSON.parse(readFileSync(join(REPO_ROOT, 'app.json'), 'utf8')).expo.runtimeVersion;
+    const prebuilt = prebuildRuntimeVersion(join(REPO_ROOT, 'ios'));
+    if (typeof declared === 'string' && prebuilt !== null) assert.equal(prebuilt, declared);
   });
 });

@@ -298,16 +298,36 @@ function verifyBundle(outputDir, platform, wipSymbols) {
  * while linkage comes from the real repo, because `ios/` is a prebuild artifact and is not committed,
  * so the throwaway checkout has none.
  */
-function verifyNativeSafety(repoRoot, worktree, outputDir, platform) {
+function verifyNativeSafety(repoRoot, worktree, outputDir, platform, targetRuntimeVersion) {
   const result = checkBundle({
     repoRoot: worktree,
     bundleDir: outputDir,
     podfileLockPath: join(repoRoot, 'ios/Podfile.lock'),
+    iosDir: join(repoRoot, 'ios'),
+    targetRuntimeVersion,
   });
 
   if (result.skipped) {
     warn(`${platform}: native-module safety NOT checked — ${result.skipped}`);
     return;
+  }
+
+  if (result.mismatch) {
+    // Not "unknown" — known to be answering about the wrong binary, so it aborts rather than warns.
+    // `ios/` is gitignored, so the lock is only ever as current as the last `expo prebuild` on this
+    // machine. Publishing 1.5.0 against a lock prebuilt for a runtime with more native modules would
+    // approve exactly the modules the target binary lacks, which is the failure this gate exists for.
+    throw new GuardError(
+      `${platform}: the local prebuild describes runtime ${result.mismatch.prebuilt}, but this update ` +
+        `targets runtime ${result.mismatch.target}.`,
+      `Linkage is read from ios/Podfile.lock, and ios/ is a gitignored prebuild artifact — it\n` +
+        `describes whatever runtime you last prebuilt, not necessarily the one you are publishing.\n` +
+        `Validating against the wrong one is worse than not checking: if the prebuilt runtime has\n` +
+        `native modules the target binary lacks, the gate would approve precisely those.\n\n` +
+        `Re-prebuild for the runtime you are publishing, then re-run:\n` +
+        `  npx expo prebuild -p ios\n` +
+        `Do not publish until these agree.`,
+    );
   }
 
   if (result.offenders.length > 0) {
@@ -532,6 +552,10 @@ async function main() {
   // installed build matches.
   const headExpo = JSON.parse(git(['show', 'HEAD:app.json'], repoRoot)).expo;
   const headVersion = headExpo.version;
+  // The bare value, for comparing against what the local prebuild says it is for. `headRuntime`
+  // below annotates the policy case for display, and that annotation must never reach a comparison.
+  const headRuntimeExact =
+    typeof headExpo.runtimeVersion === 'string' ? headExpo.runtimeVersion : headVersion;
   const headRuntime =
     typeof headExpo.runtimeVersion === 'string'
       ? headExpo.runtimeVersion
@@ -640,7 +664,7 @@ async function main() {
           { what: `expo export --platform ${platform}` },
         );
         verifyBundle(outputDir, platform, wipSymbols);
-        verifyNativeSafety(repoRoot, worktree, outputDir, platform);
+        verifyNativeSafety(repoRoot, worktree, outputDir, platform, headRuntimeExact);
         verifyDebugIds(outputDir, platform);
         // Removed so `eas update` re-bundles with the production environment
         // applied; see the note below on why we do not reuse these artifacts.
