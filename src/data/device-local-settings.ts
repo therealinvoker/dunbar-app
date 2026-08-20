@@ -54,6 +54,23 @@
  * imports `people` rows which MUST dirty the gate — so listing it would buy nothing and only widen the
  * carve-out.
  *
+ * SEEDING IS THE REAL DISCRIMINATOR, and it is what decides whether a key on this list is exposed at
+ * all. Local-wins already protects any key a fresh install SEEDS (`SETTINGS_DEFAULTS` in `data/seed.ts`,
+ * written by `seedIfNeeded` inside `initDatabaseSync` before the router renders, so strictly before any
+ * merge): the device holds its own value and `unionByKey` discards the peer's. Only a key that is NEVER
+ * seeded is absent on a fresh install, and absent is precisely the case where the union takes the
+ * remote's value instead. That is why `onboarding_complete` was never at risk and
+ * `location_priming_declined` was.
+ *
+ * Which matters because STRIPPING IS DONE BY THE SENDER. Both filters live in the code that serves a
+ * body, so listing a key here buys this device nothing until the PEER ships the same list — until then
+ * the peer keeps serving the row and `mergeSettings` has no filter on the incoming side to refuse it.
+ * SEEDING the key to a value that reads as "unset" is therefore belt-and-braces: it works immediately,
+ * unilaterally, and without waiting on the other platform's release. It is not a substitute for
+ * classification (which is what stops this device exporting the row, and what the byte paths key off),
+ * but for a never-seeded key admitted on bar 3 it is the half that protects the user today.
+ * `location_priming_declined` is seeded to '0' for exactly this reason.
+ *
  * MIRRORED ON THE DESKTOP at `dunbar-desktop/lib/deviceLocalSettings.js`, which is plain Node and cannot
  * import this TS — the same arrangement as `snapshotDigest`/`readSnapshotJson`. The two lists MUST stay
  * identical, and they fail in two DIFFERENT ways when they don't, depending on the key:
@@ -123,7 +140,8 @@ export const DEVICE_LOCAL_SETTING_KEYS: readonly string[] = [
   // has and its user never waived: pair a NEW iPhone to an existing Mac and the flag arrives in the first
   // sync, so that phone never primes despite never having been asked. The Mac cannot even hold a
   // meaningful value of its own — `useAddedLocation` opens with `if (!isNative) return`, so the desktop
-  // never writes this key and only ever carries a copy the phone pushed.
+  // never writes this key and only ever carries a copy the phone pushed. Also SEEDED to '0' (see the
+  // seeding note above), which is what closes that pairing case without waiting on a desktop release.
   'location_priming_declined',
 ];
 

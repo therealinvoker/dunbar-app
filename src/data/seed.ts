@@ -11,6 +11,11 @@ export const SETTINGS_DEFAULTS = {
   paused: '0',
   new_friends_target: '5',
   onboarding_complete: '0',
+  // Not a preference anyone reads as a default — `use-added-location` tests `=== '1'`, so '0' and
+  // absent behave identically. It is here to make the row PRESENT on a fresh install, which is what
+  // makes the merge's local-wins rule protect it: an absent key is the one case `unionByKey` fills
+  // from the peer. See the seeding note in `data/device-local-settings.ts`.
+  location_priming_declined: '0',
 } as const;
 
 function alreadySeeded(): boolean {
