@@ -404,14 +404,28 @@ Hydrate is dominated by `restoreRelayRegistry` (819ms) and the post-hydrate dige
 The receive phase is the wire, not the Mac — its event loop was idle throughout — so optimising the
 Mac's hydrate work attacks 15% of the problem.
 
-**Pulls cost roughly twice what pushes do**: 287MB against 145MB in one evening session.
+**Pulls cost roughly twice what pushes do**: 287MB against 145MB in one evening session. That session
+predates the digest warm below, which removes one full pull per desktop restart — so treat the ratio
+as the pre-warm baseline rather than the current one, and re-measure before optimising against it.
 
-Two structural facts drive the pull volume:
+Two structural facts drove the pull volume. The first is now closed, and it is worth understanding
+why it cost what it did, because the shape recurs:
 
-- The desktop's `snapshotDigestCache` is module-scoped and **starts empty at every launch**. It is
-  filled only inside `readSnapshotJson()` — which happens when serving `/sync-snapshot.json`, and in
-  the deliberate "quiet" refill at the end of `hydrateFromBytes`. So the first probe after any
-  desktop restart answers `digest: null` and forces one full 23.9MB pull, which then fills the cache.
+- The desktop's `snapshotDigestCache` is module-scoped and starts empty at every launch. It is filled
+  only inside `readSnapshotJson()` — which happens when serving `/sync-snapshot.json`, and in the
+  deliberate "quiet" refill at the end of `hydrateFromBytes`. So the first probe after any desktop
+  restart used to answer `digest: null`, and a `null` is not "no change": `parseSnapshotDigest`
+  collapses it to *learned nothing*, the pass falls through to a full 23.9MB pull, and the pull is
+  what finally filled the cache. Every desktop restart bought one whole transfer, however converged
+  the two sides already were — the cache could only be populated by the work it existed to avoid.
+
+  Desktop `0f324e4` warms the cache **before the sync server binds**, so no probe can observe the
+  empty state. Measured on a live launch: the warm cost **263ms**, the first probe served a real
+  digest (`1fd03f8-431e84f4-16d6dc4`), and the pass that followed moved no snapshot and no push at
+  all — ~90-byte probes only, against 23.9MB for the same launch before. The 263ms is not free, and
+  the startup path is the only place it can go: it must not land on the probe, for the reason the
+  next point ends on.
+
 - The cache is keyed by a stamp including `dbGeneration`, which every hydrate bumps. Before the quiet
   refill existed, the cycle was: snapshot served (cache filled) → push → hydrate (cache dropped) →
   next probe answers `null` → full transfer again, every pass, with the phone's gate armed the whole
@@ -513,6 +527,13 @@ tbl=<table>:<count>` — that `dunbar-desktop/lib/clientIdentity.js` logs once p
 > gated by construction and cannot attach it by forgetting to ask. It is also empty on web, because a
 > non-safelisted request header turns every cross-origin sync `fetch` into a preflighted one and the
 > desktop's LAN server answers 404 to the `OPTIONS`.
+
+That same safelisting constraint governs `X-Dunbar-Client`, the separate identity header
+`clientIdentity.js` reads. The app view can **never** send it — attaching a non-safelisted header
+would preflight every cross-origin sync `fetch`, and the LAN server answers 404 to the `OPTIONS`, so
+sync would stop rather than degrade. The desktop used to read an absent identity as *the phone
+changed bundles*; it no longer does, because absence is the permanent, correct state for one of the
+two clients rather than evidence about either.
 
 Read `gate=`, `v=` and `merged=` together: `gate=withheld` now means only that the memo was
 genuinely cold (first-ever pairing, or a relaunch with nothing persisted). Whether the phone also
