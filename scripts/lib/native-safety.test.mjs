@@ -10,18 +10,23 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test, { after, describe } from 'node:test';
 
 import {
   bundleFiles,
   checkBundle,
+  COMMENTED_CALL_FORMS,
   linkedPackagesFromPodfileLock,
   namesInBundle,
+  nativeModuleUniverse,
   packageOfPath,
   parseNativeModuleName,
   unlinkedNames,
 } from './native-safety.mjs';
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 
 const temps = [];
 function scratch() {
@@ -45,6 +50,97 @@ describe('parseNativeModuleName', () => {
   test('ignores lines that only mention a native module', () => {
     assert.equal(parseNativeModuleName(`// see requireNativeModule for details`), null);
     assert.equal(parseNativeModuleName(`const x = requireNativeModule(name)`), null);
+  });
+
+  test('reads a GENERIC type argument on the require forms', () => {
+    // ~80 sites in node_modules use this shape, `expo-image-manipulator`'s binding among them. The
+    // generic used to be allowed only on TurboModuleRegistry, so every one of them was invisible —
+    // and a call form this pattern cannot see is a module the gate cannot protect.
+    assert.equal(
+      parseNativeModuleName(`requireNativeModule<ImageManipulator>('ExpoImageManipulator')`),
+      'ExpoImageManipulator',
+    );
+    assert.equal(
+      parseNativeModuleName(`requireOptionalNativeModule<Spec>("ExpoContactsNext")`),
+      'ExpoContactsNext',
+    );
+  });
+
+  test('reads the transpiled CJS call shape', () => {
+    assert.equal(
+      parseNativeModuleName(`(0, _expoModulesCore.requireNativeModule)('ExpoDevice')`),
+      'ExpoDevice',
+    );
+  });
+
+  test('reads getEnforcing when downlevelling has aliased the receiver', () => {
+    // TypeScript compiles `TurboModuleRegistry?.getEnforcing(x)` to this. Anchoring on the receiver
+    // missed it, and getEnforcing is the form that THROWS, so a miss here is the dangerous direction.
+    assert.equal(
+      parseNativeModuleName(`(_a = RN.TurboModuleRegistry) === void 0 ? void 0 : _a.getEnforcing('RNSentry')`),
+      'RNSentry',
+    );
+  });
+
+  test('does not confuse getEnforcing with the shorter get form', () => {
+    assert.equal(parseNativeModuleName(`TurboModuleRegistry.getEnforcing('Appearance')`), 'Appearance');
+    assert.equal(parseNativeModuleName(`TurboModuleRegistry.get('DevSettings')`), 'DevSettings');
+  });
+
+  test('does not read an import of the helper, or an unrelated .get call, as a call site', () => {
+    // A literal `(` is required before the quoted name, which is what keeps these out.
+    assert.equal(parseNativeModuleName(`import { requireNativeModule } from 'expo'`), null);
+    assert.equal(parseNativeModuleName(`export { requireOptionalNativeModule } from './x'`), null);
+    // `.get(` stays receiver-anchored precisely so ordinary map/cache lookups do not match.
+    assert.equal(parseNativeModuleName(`cache.get('ExpoDevice')`), null);
+    assert.equal(parseNativeModuleName(`new Map().get('some-key')`), null);
+  });
+});
+
+describe('COMMENTED_CALL_FORMS', () => {
+  const isComment = (line) => new RegExp(COMMENTED_CALL_FORMS, 'm').test(line);
+
+  test('matches a call form written in a comment', () => {
+    // The real line from jest-expo that broke a clean publish once generics were accepted.
+    assert.equal(isComment(`    // Matches requireNativeModule<OptionalGeneric>("ModuleName")`), true);
+    // JSDoc and block-comment continuations, and Swift comments in a package's ios/ sources —
+    // expo-router documents `requireNativeModule('ExpoHead')` in exactly that way.
+    assert.equal(isComment(` * export default requireNativeModule('ExpoFoo');`), true);
+    assert.equal(isComment(`    // accessible from \`requireNativeModule('ExpoHead')\` in JavaScript.`), true);
+  });
+
+  test('does NOT match real code, including a minified line containing a URL', () => {
+    assert.equal(isComment(`export default requireNativeModule('ExpoStoreReview');`), false);
+    // The reason this is anchored at line start. A "contains // before the match" test would treat
+    // any minified line carrying an https:// URL as a comment and silently drop a real call site.
+    assert.equal(
+      isComment(`var e="https://x.dev/api";var m=requireNativeModule('ExpoStoreReview');`),
+      false,
+    );
+  });
+});
+
+describe('nativeModuleUniverse', () => {
+  // Runs against this repo's real node_modules: the point is the interaction between the widened
+  // pattern and the comment filter, which fixtures cannot represent honestly.
+  const universe = nativeModuleUniverse(REPO_ROOT);
+
+  test('gains the generic-form bindings the old pattern could not see', () => {
+    assert.equal(universe.has('ExpoImageManipulator'), true);
+    assert.deepEqual([...universe.get('ExpoImageManipulator')], ['expo-image-manipulator']);
+  });
+
+  test('does not admit a name that only ever appears in a comment', () => {
+    // `ModuleName` is jest-expo's documentation placeholder. It is owned by a devDependency that is
+    // never bundled, yet the string does occur in a release bundle's table — so admitting it failed
+    // the publish outright. `ExpoHead` is the same story from a Swift comment in expo-router.
+    assert.equal(universe.has('ModuleName'), false);
+    assert.equal(universe.has('ExpoHead'), false);
+  });
+
+  test('still knows the ordinary bindings', () => {
+    assert.equal(universe.has('ExpoStoreReview'), true);
+    assert.equal(universe.has('ExpoDevice'), true);
   });
 });
 

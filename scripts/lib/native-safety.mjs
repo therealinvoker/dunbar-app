@@ -45,10 +45,54 @@ import { join } from 'node:path';
 /**
  * The four ways JS names a native module. Two capture groups because a single alternation cannot
  * reuse one group number; callers read whichever matched.
+ *
+ * THREE SYNTACTIC SHAPES, all verified by enumerating every call site in `node_modules` rather than
+ * assumed. An earlier form of this pattern only matched the first, and the misses were in the one
+ * direction that matters — a name this pattern does not see is a name the gate cannot protect:
+ *
+ *     requireNativeModule('ExpoDevice')                       // plain
+ *     requireNativeModule<ImageManipulator>('ExpoImageMani…')  // generic type argument
+ *     (0, _expoModulesCore.requireNativeModule)('ExpoDevice')  // transpiled CJS
+ *
+ * The generic was allowed only on `TurboModuleRegistry` before, so ~80 `requireNativeModule<T>(…)`
+ * sites went unseen — `expo-image-manipulator`'s binding among them. Hence the optional `<…>` and the
+ * optional `)` on every form. The generic body excludes parens so a malformed match cannot run past
+ * the argument list, and a literal `(` is still required before the quoted name, so
+ * `import { requireNativeModule } from 'expo'` is not read as a call.
+ *
+ * `getEnforcing` is matched WITHOUT its receiver, deliberately. Downlevelling aliases the receiver —
+ * TypeScript turns `TurboModuleRegistry?.getEnforcing(x)` into
+ * `(_a = …) === null || _a === void 0 ? void 0 : _a.getEnforcing(x)` — so anchoring on
+ * `TurboModuleRegistry.` misses it. The name is distinctive enough for a bare match to be safe.
+ *
+ * `TurboModuleRegistry.get` KEEPS its receiver anchor, and that asymmetry is the point: a bare
+ * `.get(` would match every `Map` and cache lookup in the tree. The cost is that an aliased `_a.get(…)`
+ * goes unseen, which is acceptable only because `get` returns null instead of throwing — so a name
+ * reached solely that way cannot crash a module's evaluation. Never relax `getEnforcing` to match it.
  */
 export const NATIVE_MODULE_CALL_FORMS =
-  String.raw`(?:requireNativeModule|requireOptionalNativeModule|requireNativeViewManager)\(\s*['"]([\w.]+)['"]` +
-  String.raw`|TurboModuleRegistry\.(?:getEnforcing|get)(?:<[^>]*>)?\(\s*['"]([\w.]+)['"]`;
+  String.raw`(?:\brequireNativeModule|\brequireOptionalNativeModule|\brequireNativeViewManager|\bgetEnforcing)\s*(?:<[^>()]*>)?\s*\)?\s*\(\s*['"]([\w.]+)['"]` +
+  String.raw`|\bTurboModuleRegistry\s*\??\.\s*get\s*(?:<[^>()]*>)?\s*\)?\s*\(\s*['"]([\w.]+)['"]`;
+
+/**
+ * The same forms, but only where they appear on a COMMENT line.
+ *
+ * Widening the pattern to accept generics turned a documentation example into a reported offender:
+ * `jest-expo`'s test preset carries the line
+ *
+ *     // Matches requireNativeModule<OptionalGeneric>("ModuleName")
+ *
+ * which is indistinguishable from a real call site by syntax alone. `jest-expo` is a devDependency
+ * that is never bundled, but the placeholder name `ModuleName` still entered the universe with
+ * `jest-expo` as its only owner — and that string does occur in a release bundle's table, so the gate
+ * failed a clean publish. Packages will keep documenting these APIs, so this is filtered as a class.
+ *
+ * Anchored at the START of the line, which is the load-bearing detail. A looser "the line contains
+ * `//` before the match" test would discard REAL call sites in minified code, where any `https://`
+ * earlier on a megabyte-long line would trip it — and dropping a real call site is the one direction
+ * that must never happen. A line whose first non-space characters open a comment cannot be code.
+ */
+export const COMMENTED_CALL_FORMS = String.raw`^\s*(?://|\*|/\*).*?(?:${NATIVE_MODULE_CALL_FORMS})`;
 
 /** Pull the module name out of one matching line. */
 export function parseNativeModuleName(text) {
@@ -79,29 +123,57 @@ export function linkedPackagesFromPodfileLock(lockText) {
   return linked;
 }
 
-/** Map of native-module name → Set of packages that request it, across all of `node_modules`. */
-export function nativeModuleUniverse(repoRoot) {
+/** Every `file → name` occurrence of `pattern` under `node_modules`, one entry per match. */
+function scanForCallSites(repoRoot, pattern) {
   let raw;
   try {
     raw = execFileSync(
       'rg',
-      ['--no-heading', '--no-line-number', '-o', '-r', '$0', '-e', NATIVE_MODULE_CALL_FORMS, 'node_modules'],
+      ['--no-heading', '--no-line-number', '-o', '-r', '$0', '-e', pattern, 'node_modules'],
       { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 },
     );
   } catch (error) {
     // rg exits 1 on "no matches", which for this query means node_modules is missing or empty.
-    if (error.status === 1) return new Map();
+    if (error.status === 1) return [];
     throw error;
   }
 
-  const owners = new Map();
+  const found = [];
   for (const line of raw.split('\n')) {
     if (!line) continue;
     const sep = line.indexOf(':');
     if (sep < 0) continue;
     const name = parseNativeModuleName(line.slice(sep + 1));
-    const pkg = packageOfPath(line.slice(0, sep));
-    if (!name || !pkg) continue;
+    if (name) found.push({ file: line.slice(0, sep), name });
+  }
+  return found;
+}
+
+/**
+ * Map of native-module name → Set of packages that request it, across all of `node_modules`.
+ *
+ * Two passes, subtracting the commented occurrences from the total per `file → name` pair. A pair is
+ * kept only if it survives, i.e. it occurs at least once OUTSIDE a comment. Subtracting per pair
+ * rather than per name is what keeps this safe: a package that both documents a call in a comment and
+ * makes it for real still registers the name.
+ */
+export function nativeModuleUniverse(repoRoot) {
+  const tally = new Map();
+  const key = (file, name) => `${file}\u0000${name}`;
+  for (const { file, name } of scanForCallSites(repoRoot, NATIVE_MODULE_CALL_FORMS)) {
+    tally.set(key(file, name), (tally.get(key(file, name)) ?? 0) + 1);
+  }
+  for (const { file, name } of scanForCallSites(repoRoot, COMMENTED_CALL_FORMS)) {
+    const k = key(file, name);
+    if (tally.has(k)) tally.set(k, tally.get(k) - 1);
+  }
+
+  const owners = new Map();
+  for (const [k, count] of tally) {
+    if (count <= 0) continue;
+    const [file, name] = k.split('\u0000');
+    const pkg = packageOfPath(file);
+    if (!pkg) continue;
     if (!owners.has(name)) owners.set(name, new Set());
     owners.get(name).add(pkg);
   }
