@@ -86,6 +86,17 @@ jest.mock('@/lib/analytics/consent', () => ({
   setAnalyticsConsent: (...args: unknown[]) => mockSetAnalyticsConsent(...args),
 }));
 
+// The location row mirrors a live OS permission, so drive its three states directly
+// rather than through expo-location. `null` is the real pre-read default and keeps the
+// row hidden for every other test on this screen, exactly as it is before the first
+// permission read lands.
+const mockLocationActivate = jest.fn();
+let mockLocationState: 'granted' | 'ask' | 'blocked' | null = null;
+jest.mock('@/hooks/use-location-setting', () => ({
+  LOCATION_ROW_SUPPORTED: true,
+  useLocationSetting: () => ({ state: mockLocationState, activate: mockLocationActivate }),
+}));
+
 // The guided walkthrough is inert for these assertions (phase stays idle), so the
 // tour overlay never mounts.
 jest.mock('@/hooks/use-circles-tour-phase', () => ({
@@ -514,6 +525,116 @@ describe('Settings ▸ Privacy ▸ On-device data', () => {
 
     expect(hasCopy(tree, MAC_COPY)).toBe(true);
     expect(hasCopy(tree, IPHONE_COPY)).toBe(false);
+  });
+});
+
+// Deliberately a chevron row and not a switch, unlike the Diagnostics and Analytics
+// cards beside it: this row reflects an OS permission Dunbar doesn't own, and in the
+// one state that looks toggleable the user can refuse the system dialog and send a
+// switch straight back to off on its own. These tests pin the divergence.
+describe('Settings ▸ Privacy ▸ Location', () => {
+  beforeEach(() => {
+    mockLocationActivate.mockClear();
+    mockLocationState = null;
+  });
+
+  afterEach(() => {
+    mockLocationState = null;
+  });
+
+  // `deep: false` so a Pressable counts once, rather than once per nested instance
+  // that inherits its accessibility props.
+  const locationRows = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
+    tree.root.findAll(
+      (n) =>
+        n.props.accessibilityRole === 'button' &&
+        typeof n.props.accessibilityLabel === 'string' &&
+        n.props.accessibilityLabel.startsWith('Location when adding people'),
+      { deep: false },
+    );
+
+  const hasText = (tree: TestRenderer.ReactTestRenderer, text: string): boolean =>
+    tree.root.findAll((n) => n.props.children === text).length > 0;
+
+  it('should render nothing until the first permission read lands', () => {
+    const tree = render();
+
+    // Anything else would flash a state the very next read might have to correct.
+    expect(locationRows(tree)).toHaveLength(0);
+    expect(hasText(tree, 'Location when adding people')).toBe(false);
+  });
+
+  it('should offer a chevron row rather than a switch in every state', () => {
+    for (const state of ['granted', 'ask', 'blocked'] as const) {
+      mockLocationState = state;
+
+      const tree = render();
+
+      expect(locationRows(tree)).toHaveLength(1);
+      expect(
+        tree.root.findAll(
+          (n) =>
+            n.props.accessibilityRole === 'switch' &&
+            typeof n.props.accessibilityLabel === 'string' &&
+            n.props.accessibilityLabel.startsWith('Location when adding people'),
+        ),
+      ).toHaveLength(0);
+      // The same trailing chevron the neighbouring "Export my data" row uses.
+      expect(locationRows(tree)[0].findAll((n) => n.props.children === '›').length).toBeGreaterThan(
+        0,
+      );
+    }
+  });
+
+  it('should name iOS Settings and say the permission is on when granted', () => {
+    mockLocationState = 'granted';
+
+    const tree = render();
+
+    expect(hasText(tree, 'On · iOS Settings')).toBe(true);
+    expect(locationRows(tree)[0].props.accessibilityLabel).toBe(
+      'Location when adding people, on. Opens iOS Settings.',
+    );
+  });
+
+  it('should promise an ask, not a grant, while the system prompt is unspent', () => {
+    mockLocationState = 'ask';
+
+    const tree = render();
+
+    // This is the one state that acts in place — so it must not read as a trip out
+    // to iOS Settings, where an app that has never requested has no row at all.
+    expect(hasText(tree, 'Ask iOS')).toBe(true);
+    expect(hasText(tree, 'On · iOS Settings')).toBe(false);
+    expect(hasText(tree, 'Off · iOS Settings')).toBe(false);
+    expect(locationRows(tree)[0].props.accessibilityLabel).toBe(
+      'Location when adding people, off. Asks iOS for permission.',
+    );
+  });
+
+  it('should name iOS Settings and say the permission is off when blocked', () => {
+    mockLocationState = 'blocked';
+
+    const tree = render();
+
+    expect(hasText(tree, 'Off · iOS Settings')).toBe(true);
+    expect(locationRows(tree)[0].props.accessibilityLabel).toBe(
+      'Location when adding people, off. Opens iOS Settings.',
+    );
+  });
+
+  it('should hand a tap to the hook in every state, which owns the three-way branch', () => {
+    for (const state of ['granted', 'ask', 'blocked'] as const) {
+      mockLocationActivate.mockClear();
+      mockLocationState = state;
+      const tree = render();
+
+      act(() => {
+        locationRows(tree)[0].props.onPress();
+      });
+
+      expect(mockLocationActivate).toHaveBeenCalledTimes(1);
+    }
   });
 });
 

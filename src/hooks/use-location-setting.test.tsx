@@ -112,7 +112,7 @@ describe('useLocationSetting', () => {
 
       await mount();
       await act(async () => {
-        box.setting?.toggle();
+        box.setting?.activate();
       });
       await flush();
 
@@ -120,6 +120,11 @@ describe('useLocationSetting', () => {
       // whether it worked, and asking alone would leave the add flow still suppressed.
       expect(mockDeleteSetting).toHaveBeenCalledWith('location_priming_declined');
       expect(mockRequestForeground).toHaveBeenCalledTimes(1);
+      // And in that order: a dialog dismissed without a decision must still leave the
+      // add flow free to prime again, which only holds if the clear already landed.
+      expect(mockDeleteSetting.mock.invocationCallOrder[0]).toBeLessThan(
+        mockRequestForeground.mock.invocationCallOrder[0],
+      );
       // The prompt is the whole point here — this state must NOT deep-link.
       expect(openSettings).not.toHaveBeenCalled();
     });
@@ -130,7 +135,7 @@ describe('useLocationSetting', () => {
 
       await mount();
       await act(async () => {
-        box.setting?.toggle();
+        box.setting?.activate();
       });
       await flush();
 
@@ -143,7 +148,7 @@ describe('useLocationSetting', () => {
 
       await mount();
       await act(async () => {
-        box.setting?.toggle();
+        box.setting?.activate();
       });
       await flush();
 
@@ -156,7 +161,7 @@ describe('useLocationSetting', () => {
 
       await mount();
       await act(async () => {
-        box.setting?.toggle();
+        box.setting?.activate();
       });
       await flush();
 
@@ -172,7 +177,7 @@ describe('useLocationSetting', () => {
 
       await mount();
       await act(async () => {
-        box.setting?.toggle();
+        box.setting?.activate();
       });
       await flush();
 
@@ -187,7 +192,7 @@ describe('useLocationSetting', () => {
 
       await mount();
       await act(async () => {
-        box.setting?.toggle();
+        box.setting?.activate();
       });
       await flush();
 

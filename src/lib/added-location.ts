@@ -62,13 +62,13 @@ export function nextPrimingAction(input: {
  * How the Settings ▸ Privacy ▸ Location row should present and behave, given the
  * live OS permission. Three states because the routes out of them genuinely differ:
  *
- *   - `granted` — shown ON. The OS grant is the single source of truth (there is
+ *   - `granted` — reads as on. The OS grant is the single source of truth (there is
  *     deliberately no second local "capture enabled" flag that could disagree with
  *     it), so the only way to turn it off is iOS Settings.
  *   - `ask`     — undetermined and the OS will still ask: the one-shot system
  *     prompt is UNSPENT. Reachable by declining the soft-ask (which returns before
  *     `requestForegroundPermissionsAsync` ever runs) or by never having added a
- *     contact. Turning the row on can therefore clear the decline and ask for real.
+ *     contact. Tapping the row can therefore clear the decline and ask for real.
  *   - `blocked` — denied, or the OS won't ask again: the prompt is SPENT, only
  *     reachable by accepting the soft-ask and then refusing the system dialog. iOS
  *     Settings is the only route.
@@ -78,8 +78,9 @@ export function nextPrimingAction(input: {
  * deep-linking an `ask` user would land them on a screen with no Dunbar row at all.
  *
  * Deliberately does NOT take the decline flag. It changes neither the presentation
- * (both non-granted states read as off) nor the action (turning on clears the key
- * whether or not it was set), so taking it would only invite the two reads to drift.
+ * (neither non-granted state reads as on) nor the action (tapping in `ask` clears
+ * the key whether or not it was set), so taking it would only invite the two reads
+ * to drift.
  */
 export type LocationRowState = 'granted' | 'ask' | 'blocked';
 

@@ -13,15 +13,19 @@ import {
 /**
  * Whether the Settings location row applies to this host. Mirrors the `isNative` gate
  * `use-added-location` opens with: the capture only ever runs on the phone, so the Mac
- * has nothing to control and must not be offered a switch for it.
+ * has nothing to control and must not be offered the row at all.
  */
 export const LOCATION_ROW_SUPPORTED = Platform.OS === 'ios' || Platform.OS === 'android';
 
 export type LocationSetting = {
   /** `null` until the first permission read lands (or if the module can't answer). */
   state: LocationRowState | null;
-  /** What the row's switch does, per state — see {@link useLocationSetting}. */
-  toggle: () => void;
+  /**
+   * What tapping the row does, per state — see {@link useLocationSetting}. Named for
+   * activation rather than toggling because two of the three states don't toggle
+   * anything: they hand the decision to iOS.
+   */
+  activate: () => void;
 };
 
 /**
@@ -70,7 +74,7 @@ export function useLocationSetting(): LocationSetting {
     };
   }, [visible]);
 
-  const toggle = useCallback(() => {
+  const activate = useCallback(() => {
     if (state === null) return;
     if (state !== 'ask') {
       void Linking.openSettings();
@@ -92,5 +96,5 @@ export function useLocationSetting(): LocationSetting {
     })();
   }, [state]);
 
-  return { state, toggle };
+  return { state, activate };
 }

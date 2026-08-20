@@ -565,38 +565,66 @@ const LOCATION_ROW_SUB: Record<LocationRowState, string> = {
 };
 
 /**
+ * The affordance text where the neighbouring cards put a switch — what tapping
+ * DOES, not merely what the permission currently is. `granted` and `blocked` both
+ * hand the decision to iOS, so they name that destination and carry the on/off the
+ * missing switch used to show. `ask` is the one state that acts in place, so it
+ * names the act instead: Dunbar asks, iOS decides. Nothing here says Dunbar turns
+ * the permission on or off, because it can't.
+ */
+const LOCATION_ROW_VALUE: Record<LocationRowState, string> = {
+  granted: 'On · iOS Settings',
+  ask: 'Ask iOS',
+  blocked: 'Off · iOS Settings',
+};
+
+/**
+ * Spoken label for the row. Losing the switch loses the state a screen reader used
+ * to get for free from its checked/unchecked value, so each label states where the
+ * permission stands AND what activating the row will do.
+ */
+const LOCATION_ROW_LABEL: Record<LocationRowState, string> = {
+  granted: 'Location when adding people, on. Opens iOS Settings.',
+  ask: 'Location when adding people, off. Asks iOS for permission.',
+  blocked: 'Location when adding people, off. Opens iOS Settings.',
+};
+
+/**
  * Settings ▸ Privacy ▸ Location — the way back in after "Not now" on the soft-ask,
  * and the way out after "Allow". Before this row existed a decline was permanent:
  * `nextPrimingAction` skips forever once the flag is set, and nothing cleared it.
  *
- * A switch rather than a plain row, to sit with Diagnostics and Analytics — but
- * unlike those two it is NOT the state, it reflects the OS permission (see
- * {@link useLocationSetting} for why there is no local flag beside it). In the two
- * states Dunbar can't change on its own the switch is a deep link, so it stays where
- * it is until iOS says otherwise.
+ * A CHEVRON ROW, deliberately NOT the switch its neighbours use — please don't
+ * "fix" it back. {@link DiagnosticsCard} and {@link AnalyticsCard} each write the
+ * same synced settings row their runtime gate reads, so their switch IS the state
+ * and it stays where the user puts it, on this device and on the paired Mac. This
+ * row is the inverse on every count: it mirrors an OS permission Dunbar doesn't
+ * own, it can't sync because that permission belongs to one device's iOS, and even
+ * in `ask` — the only state that looks like a real toggle — the user can refuse the
+ * system dialog and the switch would flip straight back to off on its own. An
+ * affordance that can bounce back is the wrong affordance, and looking like the
+ * neighbours is what made this row read as something Dunbar controls. So it uses
+ * the ordinary {@link SettingsGroup} row instead: value text plus a chevron, like
+ * Export my data. The visual divergence is the point.
  *
  * Renders nothing until the first permission read lands, so it never flashes a state
  * it then has to correct.
  */
 function LocationCard() {
-  const styles = useThemedStyles(makeStyles);
-  const isDark = useIsDark();
-  const { state, toggle } = useLocationSetting();
+  const { state, activate } = useLocationSetting();
   if (state === null) return null;
   return (
-    <Card padded={false} style={[styles.group, !isDark && styles.cardLight]}>
-      <View style={styles.row}>
-        <View style={styles.rowText}>
-          <Title style={styles.rowTitle}>Location when adding people</Title>
-          <Muted style={styles.rowSub}>{LOCATION_ROW_SUB[state]}</Muted>
-        </View>
-        <Toggle
-          value={state === 'granted'}
-          onValueChange={toggle}
-          accessibilityLabel="Location when adding people"
-        />
-      </View>
-    </Card>
+    <SettingsGroup
+      rows={[
+        {
+          title: 'Location when adding people',
+          sub: LOCATION_ROW_SUB[state],
+          value: LOCATION_ROW_VALUE[state],
+          onPress: activate,
+          accessibilityLabel: LOCATION_ROW_LABEL[state],
+        },
+      ]}
+    />
   );
 }
 
