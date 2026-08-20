@@ -168,55 +168,88 @@ To turn it back off: unset `SENTRY_DSN` and publish. The whole subsystem goes in
 
 ## Source maps (required to read any report)
 
-Released JS is minified, so a stack trace arrives as `index.android.bundle:1:452710` unless Sentry
-has the matching source map. **This is not automated — it is the one manual step an OTA publish
-needs, and without it a crash report is close to unreadable.**
+Released JS is minified Hermes bytecode, so a stack trace arrives as
+`index.android.bundle:1:452710` unless Sentry has the matching source map. **This is automated on
+both paths now** — the Xcode build phase for native builds, `scripts/publish-ota.mjs` for OTAs.
 
-Symbolication matches on the `release`/`dist` pair. `src/lib/diagnostics/index.ts` sets:
+### What actually does the matching: the debug ID
+
+Symbolication pairs a bundle with its map by **debug ID** — a UUID that Expo's Metro serializer
+derives from the bundle's content hash and writes into the `.map` as `debugId`. It only becomes
+usable if the *bundle* also announces the same ID at runtime, which is what the Sentry serialization
+plugin adds:
+
+```js
+// metro.config.js
+const { getSentryExpoConfig } = require('@sentry/react-native/metro');
+const config = getSentryExpoConfig(__dirname);
+```
+
+> [!WARNING]
+> **Use `getSentryExpoConfig`, not the `withSentryConfig(config)` wrapper** from Sentry's generic
+> React Native docs. The wrapper replaces `serializer.customSerializer` with one that expects a
+> classic `{ code, map }` return; Expo SDK 56 serializes to a multi-artifact result, so every export
+> dies with `TypeError: Cannot read properties of undefined (reading 'match')` before writing
+> anything. `getSentryExpoConfig` is a drop-in for `getDefaultConfig` that registers Sentry through
+> Expo's own `unstable_beforeAssetSerializationPlugins` hook instead.
+
+Grep the shipped bundle for `sentry-dbid-` to confirm it is there. Note the spelling: older Sentry
+bundler plugins used `__sentry_debug_ids__`, and searching a bundle for *that* name reports a false
+negative — @sentry/react-native 7.x emits `_sentryDebugIds` and `sentry-dbid-<uuid>`.
+
+**This is what build 36 was missing.** Its maps uploaded correctly (a 23.2 MB `main.jsbundle.map`
+under debug ID `c061553a-…`), but `metro.config.js` was not wired up, so the shipped bundle
+announced no ID and nothing ever resolved against them. Its *embedded* bundle stays that way
+permanently — it cannot be fixed without a new binary. A device that takes an OTA runs the OTA
+bundle, which is symbolicated.
+
+### `release` / `dist` no longer gate symbolication
+
+`src/lib/diagnostics/index.ts` still sets them, and they are still worth having for grouping:
 
 - `release` = `dunbar-app@<expo.version>`
 - `dist` = the OTA `updateId` when running an OTA, else the native build number, else `dev`
 
-**A source map must be uploaded against exactly those two values.** Changing that shape means
-changing the upload, which is why the pair is asserted in `sanitize.test.ts`.
+They are asserted in `sanitize.test.ts`. Note that they **do not agree with what the native build
+uploads**: sentry-cli's Xcode phase files maps under its own convention,
+`com.dunbarapp.mobile@1.5.0+36`. That discrepancy is cosmetic now that debug IDs do the matching, and
+it is deliberately left alone — renaming the runtime release would fragment the Sentry release
+history and change shipped behaviour for no functional gain. If you want them to line up, set
+`SENTRY_RELEASE` (and `SENTRY_DIST`) in the EAS build environment so the *upload* adopts the app's
+name; that takes effect on the next native build, not by OTA.
 
-### Where this hooks into `scripts/publish-ota.mjs`
+### How an OTA uploads its maps
 
-The script builds from a throwaway detached worktree at `HEAD` and, unless `--skip-verify` is passed,
-already runs a full `expo export` per platform to verify the bundle:
+The Xcode phase only runs for native builds. `eas update` re-bundles with Metro and never touches
+Xcode, so an OTA needs its own upload — `scripts/upload-sourcemaps.mjs`, which
+`scripts/publish-ota.mjs` runs automatically after a successful publish:
 
-```js
-const outputDir = join(worktree, `dist-${platform}`);
-run('npx', ['expo', 'export', '--platform', platform, '--output-dir', outputDir], worktree, { … });
-verifyBundle(outputDir, platform, wipSymbols);
-// ← source maps for this export exist HERE, and are deleted on the next line
-rmSync(outputDir, { recursive: true, force: true });
+```
+npx eas env:exec production "node scripts/upload-sourcemaps.mjs <worktree>/dist"
 ```
 
-That export writes `.map` files alongside the bundles, so the hook point is **between
-`verifyBundle()` and `rmSync()`** — the only moment in the flow where maps for HEAD exist on disk.
+Three details make that work:
 
-The obstacle is that these are *not* the published artifacts. The script deliberately re-bundles
-through `eas update` rather than reusing this export, because `MINT_API_SECRET` is only injected
-server-side during `eas update --environment production` (see the long `NOTE` above `easArgs`). The
-verification export therefore has a different `dist`, so its maps cannot be uploaded against the
-published update's `updateId`.
+- **It uploads what actually shipped.** `eas update` leaves its export in `--input-dir` (default
+  `dist`) inside the same scratch worktree, so those are the published bytes and their maps carry the
+  debug IDs devices will report. No inference required. (The old objection here — that a local
+  verification export has a different `dist` from the published update — dissolved with debug IDs,
+  and in any case `extra.*` values like `MINT_API_SECRET` travel in the update manifest rather than
+  the bundle, so they do not change the bundle hash at all.)
+- **Credentials come from EAS, not the machine.** `SENTRY_AUTH_TOKEN` / `SENTRY_ORG` /
+  `SENTRY_PROJECT` live in the EAS `production` environment, so the upload runs under
+  `eas env:exec production`.
+- **It is never fatal.** By the time it runs the update is live; a failed upload costs readable
+  stack traces and nothing else, so it warns through the script's `warnings` channel and the operator
+  can re-run the command by hand.
 
-Two workable options, neither implemented:
+The upload is keyed by debug ID alone — no `--release`, no `--dist` — so it creates **no Sentry
+release**. `--debug-id-reference` is required because a Hermes `.hbc` is a binary blob that
+`sentry-cli` cannot scan for an ID; it takes the one from the linked map.
 
-1. **Upload after publishing (preferred).** Parse the `updateId` out of `eas update`'s output (add
-   `--json`), then upload the maps from a matching local export with
-   `npx sentry-expo-upload-sourcemaps` (or `sentry-cli releases files … upload-sourcemaps`) using
-   `release=dunbar-app@<version>` and `dist=<updateId>`. This is the only option that gets `dist`
-   provably right.
-2. **Let the Sentry Expo plugin do it.** With the config plugin installed and `SENTRY_AUTH_TOKEN`
-   in the EAS environment, Sentry's Metro integration can upload on `eas update` automatically.
-   Fewer moving parts, but it only covers builds/updates that run through EAS with the plugin active,
-   and it needs the plugin decision in step 2 above made first.
-
-Whichever is chosen, do it **inside the existing worktree block** so provenance still comes from a
-verified-clean `HEAD`, and keep the upload non-fatal: a failed source-map upload should warn (the
-script already has a `warnings` channel) and must never abort a publish that has already shipped.
+`publish-ota.mjs` also checks each verification export for a debug ID before publishing and warns if
+one is missing, so a future regression in `metro.config.js` shows up at publish time rather than the
+next time someone tries to read a crash.
 
 ## The Settings toggle
 

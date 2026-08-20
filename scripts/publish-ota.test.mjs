@@ -228,6 +228,20 @@ describe('publish-ota exit paths', () => {
     assert.match(result.stdout, /nothing was published/);
   });
 
+  test('prints the source-map upload it would run, without uploading', () => {
+    const { repo } = makeRepo();
+
+    const result = runScript(repo, DRY);
+
+    // Debug IDs alone do not make a crash report readable — the maps have to reach
+    // Sentry too, and the Xcode phase that does it for native builds never runs on
+    // this path. The credentials come from the EAS environment, not the machine.
+    assert.match(
+      result.stdout,
+      /npx eas env:exec production 'node \S+\/scripts\/upload-sourcemaps\.mjs \S+\/dist' --non-interactive/,
+    );
+  });
+
   test('cleans up when a child process exits nonzero', () => {
     const { repo } = makeRepo();
 

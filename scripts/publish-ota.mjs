@@ -25,6 +25,7 @@ import { createInterface } from 'node:readline/promises';
 
 import { checkBundle } from './lib/native-safety.mjs';
 import { CHECKOUT_DIRNAME, createScratch, findStaleScratch, removeScratch } from './lib/ota-scratch.mjs';
+import { collectBundleGroups, debugIdFromBundle, debugIdFromSourceMap } from './upload-sourcemaps.mjs';
 
 /**
  * Production OTA parameters, hardcoded rather than exposed as flags. Every value
@@ -206,6 +207,11 @@ ${bold('Publishes with')}
   \`--platform ${OTA.platform}\` means Android and iOS, matching every recent
   production update group. These values are hardcoded on purpose — see the
   comment on \`OTA\` in this file for why each one is what it is.
+
+${bold('Then')}
+  Uploads the published bundles' source maps to Sentry, so crash reports from the
+  update symbolicate. This never blocks or fails a publish: if it does not work the
+  update is still live and healthy, and re-running the upload later is enough.
 `);
 }
 
@@ -317,6 +323,100 @@ function verifyNativeSafety(repoRoot, worktree, outputDir, platform) {
     );
   }
   ok(`${platform}: all ${result.names.size} native module(s) referenced are linked in the binary`);
+}
+
+/**
+ * Confirm the bundle carries a Sentry DEBUG ID, and that its source map declares
+ * the same one.
+ *
+ * This is the half that was missing when build 36 shipped. Source maps uploaded
+ * during that build just fine, but `metro.config.js` did not run the bundle
+ * through Sentry's serialization plugin, so the shipped JS registered no ID at
+ * runtime and every uploaded map sat there unmatched. Symbolication pairs on this
+ * ID and nothing else, which is also why it does not matter that the app reports
+ * `dunbar-app@<version>` while the native build filed its maps under
+ * `com.dunbarapp.mobile@<version>+<build>`.
+ *
+ * A warning, not an abort. A bundle without a debug ID is perfectly good code —
+ * the only casualty is the readability of a crash report that may never happen,
+ * and blocking a publish over it would be a worse outcome than shipping it.
+ */
+function verifyDebugIds(outputDir, platform) {
+  const groups = collectBundleGroups(outputDir).filter((group) => group.sourceMap);
+  if (groups.length === 0) {
+    warn(`${platform}: no source maps in the export — cannot check debug IDs`);
+    return;
+  }
+
+  for (const { bundle, sourceMap } of groups) {
+    const name = bundle.replace(`${outputDir}/`, '');
+    const inBundle = debugIdFromBundle(bundle);
+    const inMap = debugIdFromSourceMap(sourceMap);
+
+    if (!inBundle) {
+      warn(
+        `${platform}: ${name} carries NO Sentry debug ID — crash reports from this update will ` +
+          `arrive minified. Check that metro.config.js still builds its config with ` +
+          `getSentryExpoConfig().`,
+      );
+    } else if (inBundle !== inMap) {
+      warn(`${platform}: ${name} debug ID ${inBundle} does not match its source map (${inMap}).`);
+    } else {
+      ok(`${platform}: debug ID ${inBundle} present in bundle and source map`);
+    }
+  }
+}
+
+/**
+ * Upload the published bundles' source maps to Sentry.
+ *
+ * WHY HERE, AND NOT FROM THE VERIFICATION EXPORT ABOVE. `eas update` re-bundles
+ * rather than reusing our export, and leaves the result in its `--input-dir`
+ * (default `dist`) inside this same worktree. Those are the exact bytes that just
+ * shipped, so their maps are the ones guaranteed to carry the debug IDs devices
+ * will report. Uploading the verification export's maps instead would be a bet
+ * that both exports hash identically; uploading these is not a bet.
+ *
+ * Credentials are not on the operator's machine — they live in the EAS production
+ * environment next to `SENTRY_DSN`, so the upload is run through `eas env:exec`
+ * against the same environment the publish used.
+ *
+ * NEVER FATAL. By the time this runs the update is already live for real users;
+ * a failed upload costs readable stack traces, and re-running it later fixes that
+ * with no republish. Aborting here would achieve nothing except a scary exit code.
+ */
+function uploadSourceMaps(worktree, { dryRun }) {
+  const distDir = join(worktree, 'dist');
+  const script = join(worktree, 'scripts/upload-sourcemaps.mjs');
+  const command = `node ${shellQuote(script)} ${shellQuote(distDir)}`;
+  const easArgs = ['eas', 'env:exec', OTA.environment, command, '--non-interactive'];
+
+  step('Uploading source maps to Sentry');
+
+  if (dryRun) {
+    console.log(`  ${yellow('DRY RUN')} — would run, in ${worktree}:`);
+    console.log(`\n    npx ${easArgs.map(shellQuote).join(' ')}\n`);
+    return;
+  }
+
+  if (!existsSync(distDir)) {
+    warn(
+      `eas update left no bundle at ${distDir}, so source maps were NOT uploaded. ` +
+        `Crash reports from this update will arrive minified until you re-export and run: ${command}`,
+    );
+    return;
+  }
+
+  console.log(dim(`  $ npx ${easArgs.map(shellQuote).join(' ')}`));
+  try {
+    execFileSync('npx', easArgs, { cwd: worktree, stdio: 'inherit' });
+    ok('source maps uploaded');
+  } catch (error) {
+    warn(
+      `source-map upload failed (exit ${error.status ?? '?'}). The update IS published and healthy; ` +
+        `only symbolication is affected. Re-run it from a fresh export with: ${command}`,
+    );
+  }
 }
 
 function existsAtHead(repoRoot, symbol) {
@@ -530,20 +630,18 @@ async function main() {
       for (const platform of OTA.verifyPlatforms) {
         step(`Building and verifying the ${platform} bundle from HEAD`);
         const outputDir = join(worktree, `dist-${platform}`);
-        run('npx', ['expo', 'export', '--platform', platform, '--output-dir', outputDir], worktree, {
-          what: `expo export --platform ${platform}`,
-        });
+        // `--dump-sourcemap` matches what `eas update` passes when it bundles, and
+        // is what lets `verifyDebugIds` check the bundle against its own map. The
+        // maps themselves are not uploaded from here — see `uploadSourceMaps`.
+        run(
+          'npx',
+          ['expo', 'export', '--platform', platform, '--output-dir', outputDir, '--dump-sourcemap'],
+          worktree,
+          { what: `expo export --platform ${platform}` },
+        );
         verifyBundle(outputDir, platform, wipSymbols);
         verifyNativeSafety(repoRoot, worktree, outputDir, platform);
-        // SOURCE MAPS (not automated — see docs/diagnostics.md ▸ "Source maps").
-        // This export writes `.map` files next to the bundles, so THIS is the only
-        // point in the flow where source maps for HEAD exist on disk — i.e. the
-        // hook point for a Sentry upload. It is not as simple as adding a command
-        // here: these are not the published artifacts (we re-bundle through
-        // `eas update` for the secret injection described below), so their `dist`
-        // does not match the published update's `updateId`, which is what
-        // symbolication matches on. Until that is resolved, a released crash
-        // report arrives minified. The doc spells out the two options.
+        verifyDebugIds(outputDir, platform);
         // Removed so `eas update` re-bundles with the production environment
         // applied; see the note below on why we do not reuse these artifacts.
         rmSync(outputDir, { recursive: true, force: true });
@@ -581,6 +679,7 @@ async function main() {
       console.log(`  ${yellow('DRY RUN')} — would run, in ${worktree}:`);
       console.log(`\n    npx ${easArgs.map(shellQuote).join(' ')}\n`);
       ok('dry run complete — nothing was published');
+      uploadSourceMaps(worktree, { dryRun: true });
     } else {
       if (!opts.yes) {
         console.log(`\n  About to publish ${bold(headShort)} to ${bold(OTA.branch)} for real users.`);
@@ -592,6 +691,9 @@ async function main() {
       }
       run('npx', easArgs, worktree, { what: 'eas update' });
       ok(`published ${headShort} to branch ${OTA.branch}`);
+      // Must happen before the `finally` deletes the worktree: `eas update` left
+      // the published bundles and their maps in `<worktree>/dist`.
+      uploadSourceMaps(worktree, { dryRun: false });
     }
   } finally {
     cleanupScratch();

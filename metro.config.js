@@ -1,9 +1,48 @@
 // Learn more: https://docs.expo.dev/guides/customizing-metro/
 const path = require('path');
 
-const { getDefaultConfig } = require('expo/metro-config');
+const { getSentryExpoConfig } = require('@sentry/react-native/metro');
 
-const config = getDefaultConfig(__dirname);
+/**
+ * Give every bundle a Sentry DEBUG ID (SYMBOLICATION FIX).
+ *
+ * A released bundle is minified Hermes bytecode, so a crash arrives as
+ * `index.android.bundle:1:452710` unless Sentry can pair it with the matching
+ * source map. The pairing is done by a debug ID: Expo's serializer already
+ * derives one per output chunk from the chunk's content hash and writes it into
+ * the `.map` as `debugId`. What was missing is the runtime half — this plugin
+ * prepends a module that registers the same ID as `_sentryDebugIds` (findable in
+ * the built bundle as the string `sentry-dbid-<uuid>`), which is how the SDK
+ * knows to report it with every event. Maps upload against that ID, so
+ * symbolication stops depending on `release`/`dist` agreeing.
+ *
+ * Build 36 shipped without this: source maps uploaded fine, but the bundle
+ * announced no debug ID, so nothing ever resolved against them.
+ *
+ * Do not grep a bundle for `__sentry_debug_ids__` — that is the older Sentry
+ * bundler-plugin spelling and reports a false negative here.
+ *
+ * WHY `getSentryExpoConfig` AND NOT `withSentryConfig`. The wrapper form
+ * (`module.exports = withSentryConfig(config)`) is the one in Sentry's generic
+ * React Native docs, and it does NOT work on this Expo version — it replaces
+ * `serializer.customSerializer` with one that expects the classic
+ * `{ code, map }` return, while Expo SDK 56 serializes to a multi-artifact
+ * result. Every export dies before writing anything:
+ *
+ *     TypeError: Cannot read properties of undefined (reading 'match')
+ *       at determineDebugIdFromBundleSource (…/tools/utils.js:37:24)
+ *
+ * `getSentryExpoConfig` is the Expo-specific entry point for exactly this
+ * reason: it calls Expo's own `getDefaultConfig` with an extra
+ * `unstable_beforeAssetSerializationPlugins` hook, so Expo keeps its serializer
+ * and Sentry contributes one premodule. Do not "simplify" this back to the
+ * wrapper form.
+ *
+ * It is a drop-in for `getDefaultConfig(__dirname)` and returns a plain Metro
+ * config, so the two customisations below still apply on top of it and are
+ * still the last word.
+ */
+const config = getSentryExpoConfig(__dirname);
 
 /**
  * Keep co-located `*.test.*` / `*.spec.*` files OUT OF THE APP BUNDLE.
