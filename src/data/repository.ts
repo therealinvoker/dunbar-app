@@ -544,6 +544,10 @@ let peopleSnapshot: {
   changeSeqAll: number;
   changeSeqInput: number;
   changeSeqUnknown: number;
+  // Rows we wrote ourselves to people-irrelevant tables, counted at write time (see
+  // {@link peopleIrrelevantWriteRows}), so the fold can account for churn whose change event iOS has
+  // not delivered yet.
+  irrelevantWriteRows: number;
 } | null = null;
 
 /**
@@ -625,6 +629,26 @@ const PEOPLE_IRRELEVANT_TABLES = new Set<string>([
 let changeSeqAll = 0;
 let changeSeqInput = 0;
 let changeSeqUnknown = 0;
+
+/**
+ * Rows THIS PROCESS wrote to a {@link PEOPLE_IRRELEVANT_TABLES} table, counted SYNCHRONOUSLY as each
+ * write runs (see {@link countPeopleIrrelevantWrite}) rather than when its change event is delivered.
+ *
+ * WHY A SECOND LEDGER, when the change listener already classifies by table: the listener is the only
+ * thing that can classify a write, and on iOS it runs 640–840ms LATE. Every repository mutator, by
+ * contrast, calls `bumpVersion()` in the same tick as its write — so the reload it triggers reaches the
+ * fold while `total_changes()` has already moved and NOT ONE event has arrived. That is the
+ * `SCAN cause=events-in-flight tables=[none] delta=1 seenAll=0` line in the device log: the app racing
+ * its own change stream and losing, then rescanning 8.3k people to reconcile a write it made itself.
+ * Relaxing the in-flight gate cannot fix it — with `seenAll=0` there is genuinely nothing to classify.
+ *
+ * Counting at WRITE time sidesteps delivery entirely, which is the same move
+ * {@link readSetUnchanged}'s first proof already makes with {@link circleOnlyWriteRows}: a count we
+ * take ourselves, synchronously, is immune to both directions of the stream's skew. The two ledgers
+ * never mix — this one is only ever used to explain the part of a `total_changes()` delta that the
+ * event stream has NOT accounted for, so a row can never be credited twice.
+ */
+let peopleIrrelevantWriteRows = 0;
 
 /**
  * Attribution for a FORCED full scan: the tables observed changing since the last
@@ -750,6 +774,32 @@ function readTotalRowChanges(): number | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Run a write that touches ONLY {@link PEOPLE_IRRELEVANT_TABLES}, adding the rows it actually changed
+ * to {@link peopleIrrelevantWriteRows}.
+ *
+ * The count is READ OFF `total_changes()` either side of the write rather than assumed from the
+ * statement, because the ledger is only sound while it is EXACT. A wrapper that credited "1 row" per
+ * call would over-count the moment a write turned out to be a no-op — `setSetting`'s identical-value
+ * guard skips the write entirely, and a `DELETE` of an absent key changes nothing — and an over-credit
+ * is the one error that matters here: it would let the fold explain away a row somebody ELSE wrote, and
+ * that row could be a people edit. Bracketing the real counter can only ever credit rows that genuinely
+ * changed. The bracket is airtight because the write is synchronous and JS is single-threaded, so no
+ * other write (and no listener callback) can land between the two reads.
+ *
+ * CALLER'S OBLIGATION: `run` must not write anything outside {@link PEOPLE_IRRELEVANT_TABLES}. There
+ * are no SQLite triggers in this schema, so a single-table statement touches exactly that table.
+ */
+function countPeopleIrrelevantWrite<T>(run: () => T): T {
+  const before = readTotalRowChanges();
+  const out = run();
+  const after = readTotalRowChanges();
+  // No counter on this platform (web host) → credit nothing. The fold's own `total_changes()` gate is
+  // unavailable there too, so it degrades to exactly today's behaviour rather than guessing.
+  if (before != null && after != null && after > before) peopleIrrelevantWriteRows += after - before;
+  return out;
 }
 
 /**
@@ -1010,7 +1060,22 @@ function tryFoldCirclePatches(): Person[] | null {
   const delta = total - snap.totalChanges;
   // Fewer changes than we recorded should be impossible; treat as unsafe.
   if (delta < recorded) return noteScanCause('delta<recorded', `delta=${delta} recorded=${recorded}`);
-  if (delta !== recorded) {
+  // Rows WE wrote to a people-irrelevant table since the snapshot, counted synchronously at write time
+  // (see {@link peopleIrrelevantWriteRows}) — so unlike the per-table stream below this needs no change
+  // event to have been delivered.
+  const selfIrrelevant = Math.max(0, peopleIrrelevantWriteRows - snap.irrelevantWriteRows);
+  // CLOSED PROOF, delivery-independent: every row that changed since the snapshot is either one of our
+  // recorded circle moves or one of our own writes to a people-irrelevant table. The two counts are
+  // exact (`total_changes()` is SQLite's own tally; `selfIrrelevant` is read off that same counter
+  // around each write), so their sum matching the delta leaves NO room for a third writer — the same
+  // inference the `delta === recorded` fast path already makes, with a term subtracted for churn we can
+  // attribute to ourselves. This is what the event-stream gates below cannot do: they need the write's
+  // event, and a mutator's own synchronous `bumpVersion()` always beats it here by ~700ms.
+  //
+  // It is strictly an ACCOUNTING relaxation, never a classification one. If anything else wrote — a
+  // people edit, a touchpoint, an unrecognised table — its rows are in `delta` but in neither term, the
+  // sum misses, and we fall through to the conservative gates exactly as before.
+  if (delta !== recorded && delta !== recorded + selfIrrelevant) {
     // Writes landed since the snapshot beyond our recorded circle moves. Fold /
     // reuse only if we can PROVE (via the observed per-table change stream) that
     // every one of them missed the people inputs — else fall back to a full scan.
@@ -1107,6 +1172,7 @@ function computePeople(version: number): Person[] {
     changeSeqAll,
     changeSeqInput,
     changeSeqUnknown,
+    irrelevantWriteRows: peopleIrrelevantWriteRows,
   };
   pendingCirclePatchIds.clear();
   pendingCirclePatchRowCount = 0;
@@ -9435,12 +9501,21 @@ export async function setSetting(key: string, value: string): Promise<void> {
     // still isn't a user edit a sync must carry — so keep it out of the change-detection gate. See
     // `data/device-local-settings.ts` for the admission bar and why this can't live in the
     // change listener (the native update hook reports a table, never a key).
+    // Counted for the people fold as it runs: `settings` is people-IRRELEVANT, but this write is
+    // followed by a synchronous `bumpVersion()` that re-runs `computePeople` long before iOS delivers
+    // the row's change event — so without a write-time count the fold cannot tell this apart from an
+    // unobserved people edit and rescans every person. The throttle cursors are the worst of these:
+    // they store a fresh `Date.now()`, so the identical-value guard above can never absorb them, and
+    // `info_requests_last_pull` alone fired a ~600ms full scan every 3 minutes on an idle foreground
+    // app. See {@link countPeopleIrrelevantWrite}.
     const write = () =>
-      db!
-        .insert(schema.settings)
-    .values({ key, value })
-    .onConflictDoUpdate({ target: schema.settings.key, set: { value } })
-    .run();
+      countPeopleIrrelevantWrite(() =>
+        db!
+          .insert(schema.settings)
+          .values({ key, value })
+          .onConflictDoUpdate({ target: schema.settings.key, set: { value } })
+          .run(),
+      );
     if (isDeviceLocalSettingKey(key)) runWhileWritingDeviceLocalSetting(write);
     else write();
   }
@@ -9456,8 +9531,13 @@ export async function setSetting(key: string, value: string): Promise<void> {
 /** Remove a persisted setting so a reactive `useSetting` reader reverts to undefined. */
 export async function deleteSetting(key: string): Promise<void> {
   if (!db) return;
-  // Same gate exemption as `setSetting`: clearing a per-device cursor isn't a user edit either.
-  const write = () => db!.delete(schema.settings).where(eq(schema.settings.key, key)).run();
+  // Same gate exemption as `setSetting`: clearing a per-device cursor isn't a user edit either — and
+  // the same write-time count for the people fold, which credits nothing when the key was absent and
+  // the DELETE therefore changed no row.
+  const write = () =>
+    countPeopleIrrelevantWrite(() =>
+      db!.delete(schema.settings).where(eq(schema.settings.key, key)).run(),
+    );
   if (isDeviceLocalSettingKey(key)) runWhileWritingDeviceLocalSetting(write);
   else write();
   // Same reactivity contract as setSetting: bump so `useSetting` readers revert

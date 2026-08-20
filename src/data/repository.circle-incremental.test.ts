@@ -32,8 +32,9 @@ import {
   removeFromCircle,
   setCircle,
   setCircleQuiet,
+  setSetting,
 } from './repository';
-import { bumpVersion } from './store';
+import { __resetRunawayBumpDetector, bumpVersion } from './store';
 
 let mockClient: SqlJsClient | null = null;
 let mockDrizzle: ReturnType<typeof drizzle> | null = null;
@@ -117,6 +118,11 @@ beforeEach(() => {
   // Discard any snapshot/total_changes baseline captured against a PRIOR test's
   // (now-closed) sql.js connection, so each test starts from a clean fold state.
   __resetPeopleReloadStats();
+  // The runaway-bump detector watches for >30 bumps within a wall-clock second, which is a render
+  // feedback loop in production and simply the pace of a fast suite here — every test in this file
+  // writes and bumps, and they run in single-digit milliseconds each. Reset the rolling window so the
+  // accumulated count can't cross the threshold and log a false positive.
+  __resetRunawayBumpDetector();
 });
 
 afterEach(() => {
@@ -641,5 +647,111 @@ describe('listPeople — incremental circle-move fold', () => {
     expect(after.fullReloads).toBe(before.fullReloads); // the freeze path is gone
     expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
     expect(__getLastScanCause()?.cause).not.toBe('events-in-flight');
+  });
+
+  // ── a write we made OURSELVES, whose change event has not been delivered yet ──────────────────
+  //
+  // The 180-second idle full scan. `pullInfoRequestAnswers` re-stamps its `info_requests_last_pull`
+  // throttle cursor every 3 minutes for as long as the app is merely OPEN, and `setSetting` bumps the
+  // store synchronously. iOS delivers that row's change event ~700ms later, so the reload the bump
+  // triggers arrives with `total_changes()` already moved and NOTHING yet classified —
+  // `SCAN cause=events-in-flight tables=[none] delta=1 seenAll=0`, then a ~600ms rescan of 8,279
+  // people, three times an hour on an idle foreground app. Relaxing the in-flight gate could never
+  // reach this: with `seenAll=0` there is genuinely nothing to classify. What makes it safe is that we
+  // counted the row ourselves as we wrote it.
+  //
+  // The sql.js host fires no change events at all, so these two tests reproduce the device's
+  // `seenAll=0` condition exactly — the difference between them is only WHO wrote the row.
+
+  it('should reuse the snapshot for a settings write whose change event has NOT been delivered', async () => {
+    await listPeople(); // baseline snapshot
+    const before = __getPeopleReloadStats();
+
+    // The real production writer, and the real key: the info-request poll's 3-minute throttle cursor.
+    // It stores a fresh timestamp, so `setSetting`'s identical-value guard cannot absorb it, and it
+    // bumps the store itself — no `bumpVersion()` here, exactly as on device.
+    await setSetting('info_requests_last_pull', String(NOW));
+
+    const people = await listPeople();
+    const after = __getPeopleReloadStats();
+
+    expect(people.find((p) => p.id === 'p3')?.circle).toBe('network'); // snapshot still correct
+    expect(after.fullReloads).toBe(before.fullReloads); // reused, not rescanned
+    expect(after.incrementalFolds).toBe(before.incrementalFolds + 1);
+  });
+
+  // The guard on the test above, and the reason it is an ACCOUNTING relaxation rather than a blanket
+  // pass for `delta=1 seenAll=0`: an unobserved row that WE did not write is still entirely
+  // unclassified, and could be the people edit that folding past would drop off the screen. Identical
+  // delivery conditions, opposite verdict — narrowing the in-flight gate to make this fold would be
+  // the over-relaxation this pins against.
+  it('should still full-scan an UNOBSERVED people write under the same delivery conditions', async () => {
+    await listPeople();
+    const before = __getPeopleReloadStats();
+
+    // Same shape as the settings write above — one row, no change event delivered — but on a people
+    // INPUT table and from a writer the fold has no account of.
+    mockDrizzle!
+      .update(schema.people)
+      .set({ name: 'Carl E. Sagan' })
+      .where(eq(schema.people.id, 'p3'))
+      .run();
+    bumpVersion();
+
+    const people = await listPeople();
+    const after = __getPeopleReloadStats();
+
+    expect(people.find((p) => p.id === 'p3')?.name).toBe('Carl E. Sagan'); // picked up, not stale
+    expect(after.fullReloads).toBe(before.fullReloads + 1); // conservative: scanned
+    expect(after.incrementalFolds).toBe(before.incrementalFolds);
+    expect(__getLastScanCause()?.cause).toBe('events-in-flight');
+  });
+
+  // The write-time count explains ONLY the rows it covers. A people edit landing in the same window
+  // leaves the delta unaccounted for, so the fold must still fall back — otherwise the credit for our
+  // own cursor write would be spent hiding somebody else's row.
+  it('should still full-scan when an unobserved settings write is bundled with a people edit', async () => {
+    await listPeople();
+    const before = __getPeopleReloadStats();
+
+    await setSetting('info_requests_last_pull', String(NOW));
+    mockDrizzle!
+      .update(schema.people)
+      .set({ name: 'Ada B. Lovelace' })
+      .where(eq(schema.people.id, 'p1'))
+      .run();
+    bumpVersion();
+
+    const people = await listPeople();
+    const after = __getPeopleReloadStats();
+
+    expect(people.find((p) => p.id === 'p1')?.name).toBe('Ada B. Lovelace'); // reflected
+    expect(after.fullReloads).toBe(before.fullReloads + 1);
+    expect(after.incrementalFolds).toBe(before.incrementalFolds);
+  });
+
+  // A no-op write must credit nothing. `setSetting` skips the write when the value is unchanged, so
+  // the counter must not advance either — an over-credit is the one error that could let the fold
+  // explain away a row someone else wrote.
+  it('should NOT credit a settings write the identical-value guard skipped', async () => {
+    await setSetting('name_order', 'given_first');
+    await listPeople(); // baseline snapshot, taken AFTER the real write
+    const before = __getPeopleReloadStats();
+
+    // Re-asserting the same value writes no row, so this leaves no credit behind …
+    await setSetting('name_order', 'given_first');
+    // … and an unobserved people write must therefore still force the scan.
+    mockDrizzle!
+      .update(schema.people)
+      .set({ name: 'Carl E. Sagan' })
+      .where(eq(schema.people.id, 'p3'))
+      .run();
+    bumpVersion();
+
+    const people = await listPeople();
+    const after = __getPeopleReloadStats();
+
+    expect(people.find((p) => p.id === 'p3')?.name).toBe('Carl E. Sagan');
+    expect(after.fullReloads).toBe(before.fullReloads + 1);
   });
 });
