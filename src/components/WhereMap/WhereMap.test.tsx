@@ -522,6 +522,113 @@ describe('WhereMap keeps the current zoom on recenter', () => {
   });
 });
 
+// Reported: "on the Where tab the red pin is off-screen when the map first loads."
+//
+// The map used to be MOUNTED with the RESTING camera (`initialCamera` — the
+// most-frequent meet-up place) and rely solely on the imperative
+// `setCameraPosition` in the follow effect to bring the focused pin into view. On
+// iOS that call races the native view's own camera init, which re-applies
+// `cameraPosition` on `.onAppear` WITHOUT marking the camera initialized
+// (AppleMapsViewiOS18.swift) — so when the imperative call lands first it is
+// silently overwritten and the map settles on the resting region for good. Whoever
+// wins that race, the native view must be handed an opening camera that is already
+// on the red pin.
+describe('WhereMap opens centered on the focused (red) pin', () => {
+  beforeEach(() => {
+    mockAppleView.props = null;
+    mockSetCameraPosition.mockClear();
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('mounts the native view already centered on the focused pin, not the resting camera', () => {
+    // Resting camera on Portland (baseProps), focused pin on Seattle — 250 km
+    // apart, i.e. far outside the viewport at the resting zoom.
+    act(() => {
+      TestRenderer.create(
+        <WhereMap {...baseProps} markers={FOCUSED_MARKERS} followMarker={MARKERS[1]} followZoom={15} />,
+      );
+    });
+
+    expect(mockAppleView.props?.cameraPosition?.coordinates).toEqual({
+      latitude: MARKERS[1].lat,
+      longitude: MARKERS[1].lng,
+    });
+  });
+
+  it('opens at the RESTING zoom, never the tighter followZoom', () => {
+    act(() => {
+      TestRenderer.create(
+        <WhereMap {...baseProps} markers={FOCUSED_MARKERS} followMarker={MARKERS[1]} followZoom={15} />,
+      );
+    });
+
+    // baseProps.initialCamera.zoom (12) — the caller's resting framing — not 15.
+    expect(mockAppleView.props?.cameraPosition?.zoom).toBe(12);
+  });
+
+  it('opens on the fallback (last-known) point when the focused event has no pin', () => {
+    act(() => {
+      TestRenderer.create(
+        <WhereMap {...baseProps} followMarker={undefined} followFallback={FALLBACK} followZoom={15} />,
+      );
+    });
+
+    // The TRUE fallback coordinate — the red stand-in pin is drawn north-lifted,
+    // but the camera centers on the real point (see the north-lift suite above).
+    expect(mockAppleView.props?.cameraPosition?.coordinates).toEqual(FALLBACK.coordinates);
+  });
+
+  it('falls back to the resting camera when there is nothing to follow', () => {
+    act(() => {
+      TestRenderer.create(<WhereMap {...baseProps} />);
+    });
+
+    expect(mockAppleView.props?.cameraPosition).toEqual(baseProps.initialCamera);
+  });
+
+  // `cameraPosition` is an OPENING camera: expo-maps re-applies it on every change
+  // using the PROP's zoom, so leaving it live let an upstream recompute (a geocode
+  // landing, a data refresh) snap the camera back to the resting view and clobber
+  // the zoom the user had pinched to. Post-mount moves must go through the follow
+  // effect alone, which recenters at the live zoom.
+  it('freezes cameraPosition after mount so a data refresh cannot snap the camera or zoom', () => {
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(
+        <WhereMap {...baseProps} markers={FOCUSED_MARKERS} followMarker={MARKERS[1]} followZoom={15} />,
+      );
+    });
+    const atMount = mockAppleView.props?.cameraPosition;
+
+    // Upstream recomputes the resting camera (a later geocode moved the
+    // most-frequent place) and the timeline is scrubbed to another pin.
+    act(() => {
+      jest.advanceTimersByTime(200); // clear the camera throttle from the mount move
+    });
+    act(() => {
+      tree.update(
+        <WhereMap
+          {...baseProps}
+          markers={FOCUSED_MARKERS_PORTLAND}
+          initialCamera={{ coordinates: { latitude: 40, longitude: -120 }, zoom: 3 }}
+          followMarker={MARKERS[0]}
+          followZoom={15}
+        />,
+      );
+    });
+
+    expect(mockAppleView.props?.cameraPosition).toEqual(atMount);
+    // The scrub still moved the camera — via the imperative path, at the live zoom.
+    expect(mockSetCameraPosition.mock.calls.at(-1)?.[0]).toEqual({
+      coordinates: { latitude: MARKERS[0].lat, longitude: MARKERS[0].lng },
+      zoom: 12,
+    });
+  });
+});
+
 describe('WhereMap non-active pin styling', () => {
   it('should style the non-active base pin as a white body with a blue center dot', () => {
     const svg = readPinSvg('pin-base.svg');

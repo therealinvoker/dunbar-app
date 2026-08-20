@@ -62,7 +62,13 @@ import {
   setVisibleSurface,
 } from '@/lib/surface-visibility';
 
-import { useInsights, usePeople, useRemovedPeopleCount } from './use-dunbar-data';
+import {
+  useInsights,
+  usePeople,
+  usePeopleAddedLocations,
+  usePlaceCoords,
+  useRemovedPeopleCount,
+} from './use-dunbar-data';
 
 /** Model a write landing: the store's version advances and every subscriber re-reads. */
 function bump(): void {
@@ -221,6 +227,56 @@ describe('a loader gated to a surface', () => {
     // Assert
     expect(mockGetInsights).toHaveBeenCalledTimes(1);
     expect(hook.current).toEqual({ total: 5 });
+  });
+});
+
+// The Where tab's transition frame is protected by a shell-first gate
+// (`app/(tabs)/where.tsx`) and a deferred map mount (`DeferredWhereMap`), and the
+// heaviest of its three loaders (`calendarMeetups`) already ran after interactions.
+// The other two did not: the 2026-08-19 device capture shows `addedLocations`
+// (79–172ms) and `placeCoords` (115–123ms) scanning synchronously in the mount
+// effect, on exactly the frame those two gates exist to keep clear. Neither can
+// paint anything sooner for it — the markers they feed also wait on
+// `calendarMeetups` — so both belong behind `InteractionManager`.
+describe("the Where tab's loaders stay off its transition frame", () => {
+  /** Hold every deferred task instead of running it, so "did it defer?" is observable. */
+  function holdInteractions(): { run: () => void } {
+    const pending: (() => void)[] = [];
+    interactions.mockImplementation((task: unknown) => {
+      if (typeof task === 'function') pending.push(task as () => void);
+      return { then: () => undefined, done: () => undefined, cancel: () => undefined } as never;
+    });
+    return {
+      run: () => {
+        act(() => {
+          pending.splice(0).forEach((t) => t());
+        });
+      },
+    };
+  }
+
+  const cases: [label: string, repositoryFn: string, useHook: () => unknown][] = [
+    ['placeCoords', 'listPlaceCoords', () => usePlaceCoords()],
+    ['addedLocations', 'listPeopleAddedLocations', () => usePeopleAddedLocations()],
+  ];
+
+  it.each(cases)('defers %s off the mount effect', async (_label, repositoryFn, useHook) => {
+    const loader = jest.requireMock('@/data/repository')[repositoryFn] as jest.Mock;
+    loader.mockClear();
+    showSurface('where');
+    const settle = holdInteractions();
+
+    renderHook(useHook);
+    await act(async () => undefined);
+
+    // Nothing ran on the mount/transition frame …
+    expect(loader).not.toHaveBeenCalled();
+
+    settle.run();
+    await act(async () => undefined);
+
+    // … and the deferral is a delay, not a skip: it still loads once interactions settle.
+    expect(loader).toHaveBeenCalledTimes(1);
   });
 });
 

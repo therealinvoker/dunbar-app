@@ -163,6 +163,44 @@ type CameraTarget = {
   zoom: number;
 };
 
+/**
+ * The camera the native view should OPEN at: the focused (red) pin when there is
+ * one, else the fallback (last-known) point, else the caller's resting camera.
+ *
+ * Why this is not just `initialCamera`: `initialCamera` frames the RESTING view
+ * (the most-frequent meet-up place — see `where.tsx`), which is rarely where the
+ * focused event is. Centering on the focused pin used to be delegated ENTIRELY to
+ * the imperative `setCameraPosition` in the follow effect below, and on iOS that
+ * call races the native view's own camera init:
+ *
+ *   .onAppear { if !state.hasInitializedCamera {
+ *                 state.mapCameraPosition = convertToMapCamera(props.cameraPosition)
+ *                 state.hasInitializedCamera = true } }   // AppleMapsViewiOS18.swift
+ *
+ * `setCameraPosition` does NOT set `hasInitializedCamera`, so when our (async,
+ * over-the-bridge) call lands BEFORE SwiftUI's first layout pass, `.onAppear`
+ * overwrites it with `cameraPosition` and the map settles on the resting region
+ * for good — the reported "red pin is off-screen when the map first loads". By
+ * handing the native view the follow target as its OWN opening camera, both sides
+ * of that race agree and the pin is centered whoever wins.
+ *
+ * The ZOOM stays the caller's resting zoom (`DEFAULT_RESTING_ZOOM`, currently 9) —
+ * never `followZoom` — so opening centered does not also open zoomed in.
+ */
+function openingCameraTarget(
+  initialCamera: CameraTarget | undefined,
+  followMarker: PlaceMarker | undefined,
+  followFallback: CameraTarget | undefined,
+  followZoom: number,
+): CameraTarget | undefined {
+  const zoom = initialCamera?.zoom ?? followZoom;
+  if (followMarker && isUsableCoord(followMarker.lat, followMarker.lng)) {
+    return { coordinates: { latitude: followMarker.lat, longitude: followMarker.lng }, zoom };
+  }
+  if (followFallback) return { coordinates: followFallback.coordinates, zoom };
+  return initialCamera;
+}
+
 type AppleMapHandle = {
   setCameraPosition?: (config?: CameraTarget) => void;
 };
@@ -222,6 +260,24 @@ function WhereMapInner({
   // the user (or the default framing) is currently at. A ref — not state — so
   // updating it never re-renders the map or re-runs the move effect.
   const currentZoomRef = useRef<number | undefined>(initialCamera?.zoom);
+
+  // The camera handed to the native view, captured ONCE on the first render and
+  // FROZEN — `cameraPosition` is an opening camera, not a live one.
+  //
+  // Frozen because expo-maps re-applies it on every change
+  // (`.onChange(of: props.cameraPosition)` in AppleMapsViewiOS18.swift) using the
+  // PROP's zoom. `initialCamera` is recomputed upstream whenever the meet-up /
+  // geocode data changes, so leaving it live let a background geocode landing
+  // mid-session snap the camera back to the resting view AND overwrite whatever
+  // zoom the user had pinched to. Every post-mount move goes through the follow
+  // effect's `setCameraPosition` instead, which recenters at `currentZoomRef` —
+  // that is what preserves zoom across pan and timeline scrubbing.
+  // Lazy `useState` (never set) rather than a ref, because it is READ during
+  // render: the initializer runs on the first render only, which is exactly the
+  // capture-once semantics wanted here.
+  const [openingCamera] = useState<CameraTarget | undefined>(() =>
+    openingCameraTarget(initialCamera, followMarker, followFallback, followZoom),
+  );
   // A RENDER-visible copy of the zoom (rounded), used ONLY to recompute the focused
   // pin's north lift so the on-screen lift stays ~constant as the user zooms. Kept
   // separate from `currentZoomRef` (which drives the camera-follow effect) and
@@ -442,7 +498,7 @@ function WhereMapInner({
       <AppleMapsView
         ref={appleMapRef}
         style={[styles.map, style]}
-        cameraPosition={initialCamera}
+        cameraPosition={openingCamera}
         onCameraMove={handleCameraMove}
         colorScheme={colorScheme}
         properties={{ isMyLocationEnabled: false, selectionEnabled: true }}
@@ -469,7 +525,7 @@ function WhereMapInner({
       <GoogleMapsView
         ref={googleMapRef}
         style={[styles.map, style]}
-        cameraPosition={initialCamera}
+        cameraPosition={openingCamera}
         onCameraMove={handleCameraMove}
         colorScheme={colorScheme}
         properties={{ isMyLocationEnabled: false }}

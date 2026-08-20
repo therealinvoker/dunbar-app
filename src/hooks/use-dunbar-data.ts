@@ -584,9 +584,16 @@ const NO_PLACE_COORDS: PlaceCoordRow[] = [];
  * Cached on-device geocode results for meet-up places, reactive to imports and
  * to the background geocoder writing new coordinates. Feeds the Where map's
  * markers; the pure `buildPlaceMarkers` helper turns these into pins.
+ *
+ * Deferred: this ran INLINE in the mount effect, i.e. on the Where tab's own
+ * transition frame — the frame the shell-first gate (`app/(tabs)/where.tsx`) and
+ * `DeferredWhereMap` exist to keep clear. The 2026-08-19 capture measured
+ * the scan at 115–123ms there. Nothing paints sooner for it: the markers it feeds
+ * also need `useCalendarMeetupsWithStatus`, which already defers, so the map
+ * cannot draw a pin before that lands either way.
  */
 export function usePlaceCoords(): PlaceCoordRow[] {
-  return useDbValue(listPlaceCoords, NO_PLACE_COORDS, [], { surface: 'where' });
+  return useDbValue(listPlaceCoords, NO_PLACE_COORDS, [], { defer: true, surface: 'where' });
 }
 
 const NO_ADDED_LOCATIONS: AddedLocationPerson[] = [];
@@ -595,7 +602,16 @@ const NO_ADDED_LOCATIONS: AddedLocationPerson[] = [];
  * the background capture patching a new contact's row after add. Feeds the Where
  * location search so a contact added "while in Cannes" appears under a Cannes
  * search even when there's no calendar meet-up there.
+ *
+ * Deferred: read ONLY by the Where place-search path (`runPlaceSearch`), so it
+ * contributes nothing to the tab's first paint — no pin, no camera, no timeline
+ * row — yet it was the first thing to run on the transition frame, at 79–172ms in
+ * the 2026-08-19 capture. After interactions is still far ahead of the earliest
+ * possible search submit.
  */
 export function usePeopleAddedLocations(): AddedLocationPerson[] {
-  return useDbValue(listPeopleAddedLocations, NO_ADDED_LOCATIONS, [], { surface: 'where' });
+  return useDbValue(listPeopleAddedLocations, NO_ADDED_LOCATIONS, [], {
+    defer: true,
+    surface: 'where',
+  });
 }
