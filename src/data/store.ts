@@ -101,6 +101,25 @@ let syncSnapshotApplyDepth = 0;
 let deviceLocalSettingWriteDepth = 0;
 
 /**
+ * Depth of nested {@link runWhileStampingInfoRequestPollCursor} scopes currently open. While > 0, a write
+ * to the otherwise-synced `info_requests` table does NOT advance {@link userDataVersion}: the only column
+ * being written is `checked_at`, this device's round-robin poll cursor, not a user edit a sync must carry.
+ *
+ * WHY A THIRD SCOPE rather than adding `info_requests` to {@link BOOKKEEPING_TABLES}: that set is
+ * TABLE-granular, and this table carries REAL user data the Mac reads — `answer_json`, `status` and
+ * `received_at`, written when a friend answers an info request. Listing the table would stop an arriving
+ * ANSWER dirtying the gate too, which is exactly the change that must trigger a push. Only the cursor
+ * column is device-local, and the native update hook reports a table name and nothing else, so — as with
+ * the per-key `settings` carve-out — the only place that knows which column moved is the write itself.
+ *
+ * `markInfoRequestsChecked` already declined to call `bumpVersion()` for this reason, but the explicit
+ * bump was never the path that mattered: the native change listener fires once PER ROW regardless, so up
+ * to 200 stamped rows a cycle (21 observed in real captures) advanced the counter anyway. Same shape as
+ * the `settings` cursor leak — an author suppressed the explicit bump and the implicit path leaked.
+ */
+let infoRequestPollCursorWriteDepth = 0;
+
+/**
  * Rows written inside a suppression scope whose change events have NOT arrived yet.
  *
  * THIS IS THE FIX for the assumption both scopes above were built on. They are SYNCHRONOUS depth
@@ -225,7 +244,8 @@ function withSuppressionScope<T>(open: () => void, close: () => void, fn: () => 
   // Only the OUTERMOST scope accounts. A nested scope's rows are inside its parent's span too, so
   // accounting at every level would credit the same row once per level and leave surplus credit behind
   // to absorb genuine edits.
-  const outermost = syncSnapshotApplyDepth + deviceLocalSettingWriteDepth === 0;
+  const outermost =
+    syncSnapshotApplyDepth + deviceLocalSettingWriteDepth + infoRequestPollCursorWriteDepth === 0;
   const changesBefore = outermost ? readTotalRowChanges() : null;
   const eventsBefore = userDataEventCount;
   let completed = false;
@@ -558,7 +578,11 @@ if (expoDb) {
     const isBookkeeping = BOOKKEEPING_TABLES.has(event.tableName);
     if (!isBookkeeping) {
       userDataEventCount += 1;
-      if (syncSnapshotApplyDepth > 0 || deviceLocalSettingWriteDepth > 0) {
+      if (
+        syncSnapshotApplyDepth > 0 ||
+        deviceLocalSettingWriteDepth > 0 ||
+        infoRequestPollCursorWriteDepth > 0
+      ) {
         // Inline delivery: the open scope covers it, and the scope's own accounting sees this event so
         // it will not also hand out a credit for the same row.
       } else if (suppressionCredit > 0) {
@@ -754,5 +778,43 @@ export function runWhileWritingDeviceLocalSetting<T>(fn: () => T): T {
     // One settings row, by construction: this wraps a single `setSetting`/`deleteSetting`. Declared so
     // the credit is granted even where `total_changes()` is unavailable (see `withSuppressionScope`).
     1,
+  );
+}
+
+/**
+ * Run `fn` — a write that touches ONLY the `checked_at` poll cursor on `info_requests` — without letting
+ * it advance {@link userDataVersion}. The column-level analogue of
+ * {@link runWhileWritingDeviceLocalSetting}, and reentrant for the same reason. See
+ * {@link infoRequestPollCursorWriteDepth} for why this cannot be a {@link BOOKKEEPING_TABLES} entry.
+ *
+ * CALLER'S OBLIGATION, and it is the whole safety argument: `fn` must write NOTHING but `checked_at`.
+ * Any other column on this table (`answer_json`, `status`, `received_at`) is user data the Mac reads, and
+ * suppressing its arrival would keep an answered info request from ever triggering the push that carries
+ * it. `markInfoRequestsChecked` is the sole caller and is a single-column `UPDATE ... SET checked_at`;
+ * this schema has no triggers to widen it.
+ *
+ * SUPPRESSING THE TRIGGER IS NOT WITHHOLDING THE ROW. `info_requests` rides no snapshot — the full-database
+ * push is its only transport — so the rows must still travel. They do: this changes only whether the
+ * cursor write DIRTIES the change counter, never what a push contains. A push happening for any other
+ * reason still carries every `info_requests` row, `checked_at` included.
+ *
+ * `declaredRows` is deliberately 0 — unlike the single-row settings write, the caller cannot know how many
+ * of its tokens still exist, so the count is left to the `total_changes()` bracket in
+ * {@link withSuppressionScope}. Declaring the token count would OVER-credit whenever a token had been
+ * answered or expired away, and surplus credit is the one error that matters here: it would absorb the
+ * change event of a real edit and delay a genuine push. A measured-only count can only ever credit rows
+ * that actually changed; where the platform counter is unavailable it credits nothing and the gate simply
+ * behaves as it does today.
+ */
+export function runWhileStampingInfoRequestPollCursor<T>(fn: () => T): T {
+  return withSuppressionScope(
+    () => {
+      infoRequestPollCursorWriteDepth += 1;
+    },
+    () => {
+      infoRequestPollCursorWriteDepth -= 1;
+    },
+    fn,
+    0,
   );
 }

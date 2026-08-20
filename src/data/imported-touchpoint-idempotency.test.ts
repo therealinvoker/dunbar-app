@@ -345,6 +345,111 @@ describe('the every-launch write loop between reconcile and backfill', () => {
   });
 });
 
+/**
+ * THE ONE-PASS-LATE REDATE, which cost a whole extra full-database push per ingest.
+ *
+ * `initDatabaseSync` runs the reconcile near the START of a cold start, before anything that can move an
+ * import-anchored person's `lastContactAt` — a device-sync merge, a re-import, a contacts re-sync. So the
+ * move landed on pass N and the reconcile only noticed on pass N+1, and because the phone pushes the
+ * WHOLE database, that second noticing cost a second ~20.6MB push. One captured push moved 20,664,320
+ * bytes in 8,024ms to deliver exactly two rows: `occurred_at` redates on `import_imp_+16042151250` and
+ * `import_imp_joel@joelhansen.com`, both onto values `last_contact_at` had already taken in the PREVIOUS
+ * push.
+ *
+ * The fix re-runs the same pass at the tail of the foreground maintenance cascade, so the redate rides
+ * the push the move itself already earned. These tests pin the difference between the two orderings: the
+ * control below reproduces the two-pass lag, and the fix's ordering converges in one.
+ *
+ * Note what is NOT being changed: both orderings write the SAME rows. The fix moves when the write
+ * happens, never whether it happens — which is why it cannot strand a change short of the Mac.
+ */
+describe('reconcileImportedTouchpoints — the redate must ride the pass that caused it', () => {
+  /** A converged import-anchored person: their touchpoint already agrees with their anchor. */
+  function seedConvergedImportPerson(): string {
+    const personId = seedPerson({ id: 'imp_+16042151250', source: 'import' });
+    seedImportTouchpoint(importedTouchpointId(personId), personId, REAL_DATE);
+    return personId;
+  }
+
+  /** An ingest moving the person's anchor forward — the write that starts the whole sequence. */
+  function ingestMovesAnchor(personId: string, to: number): void {
+    client.runSync('UPDATE people SET last_contact_at = ? WHERE id = ?', [to, personId]);
+  }
+
+  const NEWER_DATE = REAL_DATE + 30 * DAY;
+
+  it('should leave the touchpoint stale for a whole pass when the reconcile runs only at init', () => {
+    // THE CONTROL — today's ordering, and the bug. The ingest happens after init's reconcile has already
+    // run, so this pass ends with the touchpoint still on the old date.
+    const personId = seedConvergedImportPerson();
+    runInitPass();
+
+    ingestMovesAnchor(personId, NEWER_DATE);
+
+    expect(liveTouchpointsOf(personId)[0]?.occurred_at).toBe(REAL_DATE);
+    // …and it takes the NEXT cold start — i.e. a second push — to carry the redate.
+    expect(runInitPass().reconciled).toBe(1);
+    expect(liveTouchpointsOf(personId)[0]?.occurred_at).toBe(NEWER_DATE);
+  });
+
+  it('should land the redate in the SAME pass when the reconcile re-runs after the ingest', () => {
+    const personId = seedConvergedImportPerson();
+    runInitPass();
+
+    ingestMovesAnchor(personId, NEWER_DATE);
+    // The cascade's trailing reconcile, in the same foreground pass as the ingest.
+    reconcileImportedTouchpoints();
+
+    expect(liveTouchpointsOf(personId)[0]?.occurred_at).toBe(NEWER_DATE);
+  });
+
+  it('should leave the following pass with nothing to do, so it costs no second push', () => {
+    const personId = seedConvergedImportPerson();
+    runInitPass();
+    ingestMovesAnchor(personId, NEWER_DATE);
+    reconcileImportedTouchpoints();
+
+    // The next cold start finds a converged database: no rows, no version movement, no push earned.
+    const versionBefore = getUserDataVersion();
+    const written = runAndSettle(() => {
+      reconcileImportedTouchpoints();
+      backfillImportedContactTouchpoints();
+    });
+
+    expect(written).toBe(0);
+    expect(getUserDataVersion()).toBe(versionBefore);
+  });
+
+  it('should write the redate, not suppress it — the row still crosses, one pass earlier', () => {
+    // The property that makes this a CAUSE fix rather than a suppression: the same row is written either
+    // way. If a future change ever makes the trailing pass skip or defer the write instead of merely
+    // reordering it, this fails.
+    const personId = seedConvergedImportPerson();
+    runInitPass();
+    ingestMovesAnchor(personId, NEWER_DATE);
+
+    const versionBefore = getUserDataVersion();
+    const written = runAndSettle(() => reconcileImportedTouchpoints());
+
+    expect(written).toBe(1);
+    expect(getUserDataVersion()).toBeGreaterThan(versionBefore);
+  });
+
+  it('should stay quiet on a foreground where the anchor did not move', () => {
+    // The trailing call runs on EVERY foreground, so a converged database must write nothing and leave
+    // the change counter alone — otherwise the reconcile itself would withhold the digest probe on every
+    // pass and make sync permanently expensive.
+    seedConvergedImportPerson();
+    runInitPass();
+
+    const versionBefore = getUserDataVersion();
+    const written = runAndSettle(() => reconcileImportedTouchpoints());
+
+    expect(written).toBe(0);
+    expect(getUserDataVersion()).toBe(versionBefore);
+  });
+});
+
 describe('backfillImportedContactTouchpoints — idempotency', () => {
   it('should backfill once and report nothing on a re-run', () => {
     seedPerson({ id: 'p1', source: 'import' });

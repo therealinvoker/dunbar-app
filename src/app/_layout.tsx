@@ -28,7 +28,12 @@ import { SurfaceVisibilityHost } from '@/components/SurfaceVisibilityHost';
 import { SyncStatusIndicatorHost } from '@/components/SyncStatusIndicatorHost';
 import { SyncUnreachableNotice } from '@/components/SyncUnreachableNotice';
 import { UndoToast } from '@/components/UndoToast';
-import { ageOutNewPeople, ensureCirclesSorted, listPeople } from '@/data/repository';
+import {
+  ageOutNewPeople,
+  ensureCirclesSorted,
+  listPeople,
+  reconcileImportedTouchpoints,
+} from '@/data/repository';
 import { initDatabaseSync } from '@/data/init';
 import { noteAppForegrounded, runCoalescedAsync, whenChangeEventsSettle } from '@/data/store';
 import { useIncomingContact } from '@/hooks/use-incoming-contact';
@@ -342,6 +347,28 @@ export default function RootLayout() {
           // linked; guards a deleted contact without clearing the saved name.
           await traceUserDataVersion('refreshLinkedContactName', () =>
             timeMaintenance('refreshLinkedContactName', () => refreshLinkedContactName()),
+          );
+          // Re-run the import-touchpoint reconcile HERE, at the tail of the cascade, as well as in
+          // `initDatabaseSync`. Init's copy runs BEFORE everything that can move an import-anchored
+          // person's `lastContactAt` — a device-sync merge (`mergeContactAnchor`), a re-import, a
+          // contacts re-sync — so a move landing after it stayed unreconciled until the NEXT cold
+          // start, and the redate then crossed on its own push. That is two full-database pushes for
+          // one logical change: one captured push moved 20.6MB in 8s to deliver exactly two
+          // `occurred_at` redates, both onto values `lastContactAt` had already taken in the previous
+          // push. Running the pass again after this foreground's writers lets the redate ride the push
+          // that the move itself already earned.
+          //
+          // This REORDERS when the write happens; it never withholds one. Nothing is skipped or
+          // deferred — the same rows are written, one pass earlier — so it carries no risk of a change
+          // failing to reach the Mac.
+          //
+          // Safe to run every foreground because the pass is idempotent and QUIET WHEN CLEAN: it
+          // returns 0 without calling `bumpVersion()` when nothing needs repair, so a converged
+          // database does not dirty the change counter and cannot withhold the digest probe (the
+          // property `paired-callhome.clean-foreground-gate.test.ts` pins). Placed BEFORE the settle
+          // below so its own change events are absorbed into the cascade's single terminal recompute.
+          await traceUserDataVersion('reconcileImportedTouchpoints', () =>
+            timeMaintenance('reconcileImportedTouchpoints', () => reconcileImportedTouchpoints()),
           );
           // Absorb the TAIL of the write burst inside the coalescing scope: the
           // fire-and-forget backfills launched above (and iOS's tick-late native
