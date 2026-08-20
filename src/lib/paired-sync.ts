@@ -118,6 +118,10 @@ function tablesDiffer<T>({ rows: aRows, keyOf }: Keyed<T>, bRows: T[] | undefine
  * every table in the {@link DbSnapshot} by its natural key, so a merge that only re-serves the local
  * union (the common "already up to date" open) reads as empty and stays silent. Pure + CPU-only;
  * acceptable on open (not a tight timer) per §4.
+ *
+ * The table list must stay EXHAUSTIVE over the snapshot, and it is the mirror of `snapshotsDiffer` in
+ * `sync-devices.ts` — a table missing here is a table whose incoming rows are dropped on the floor,
+ * because `noop` is the branch that does not commit. Add any new snapshot table to both.
  */
 export function hasSnapshotDelta(local: DbSnapshot, merged: DbSnapshot): boolean {
   return (
@@ -128,6 +132,11 @@ export function hasSnapshotDelta(local: DbSnapshot, merged: DbSnapshot): boolean
     tablesDiffer({ rows: local.suppressed, keyOf: (r) => r.key }, merged.suppressed) ||
     tablesDiffer({ rows: local.contactPoints, keyOf: (r) => r.id }, merged.contactPoints) ||
     tablesDiffer({ rows: local.relationships, keyOf: (r) => r.id }, merged.relationships) ||
+    // Tags are unambiguous data with no human decision in them, so an incoming one must reach the
+    // `auto-apply` branch — the ONLY branch that commits. Omitting this table read a tags-only pass as
+    // an empty delta, resolved it to `noop`, and returned without ever calling `commit`; the `noop` then
+    // memoised the digest as merged, so the next probe matched and skipped the pull too. Keyed by row id.
+    tablesDiffer({ rows: local.personTags, keyOf: (r) => r.id }, merged.personTags) ||
     // Registry adoption (same-user AUTO-JOIN) IS a real delta: without these, a sync whose ONLY change
     // is the phone adopting a shared circle's registry + roster (key included) would read as an empty
     // delta and no-op — the phone would never auto-join. Keyed by row id (both tables' primary key).

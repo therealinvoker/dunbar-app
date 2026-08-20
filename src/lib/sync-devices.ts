@@ -141,7 +141,8 @@ export function readLocalSnapshotJson(): string {
  *
  * Deliberately covers EVERY table in the payload, `personTags` included. This predicate guards an
  * UPLOAD, so a table it forgets is a table whose local edits never reach the peer — a data-loss bug, not
- * a missed optimisation. (`hasSnapshotDelta` omits `personTags`; that gap is not replicated here.)
+ * a missed optimisation. `hasSnapshotDelta` now enumerates the same ten tables; the two lists are
+ * mirrors and a new snapshot table belongs in both.
  */
 export function peerNeedsOurSnapshot(remote: DbSnapshot, merged: DbSnapshot): boolean {
   const onWire = (snapshot: DbSnapshot): DbSnapshot => ({

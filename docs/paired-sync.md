@@ -166,8 +166,8 @@ does not**, and the difference is invisible at the call site.
 `people` · `suppressed_identities` · `touchpoints` · `circles` · `settings` · `contact_points` ·
 `relationships` · `person_tags` · `shared_circles` · `shared_circle_members`
 
-Ten tables. These are what `db-merge.ts` unions, what the digest hashes, and what
-`peerNeedsOurSnapshot` compares.
+Ten tables. These are what `db-merge.ts` unions, what the digest hashes, and what both
+`peerNeedsOurSnapshot` and `hasSnapshotDelta` compare.
 
 ### Stripped from the snapshot body: `DEVICE_LOCAL_SETTING_KEYS`
 
@@ -261,9 +261,11 @@ unconditionally. That is the deliberate direction to be wrong in: a redundant pu
 skipped one loses data.
 
 > [!NOTE]
-> `peerNeedsOurSnapshot` compares all ten snapshot tables via `snapshotsDiffer`. `hasSnapshotDelta`
-> in `paired-sync.ts`, which feeds `emptyDelta`, compares only nine — it omits `person_tags`. See
-> [Known gaps](#known-gaps).
+> `peerNeedsOurSnapshot` compares all ten snapshot tables via `snapshotsDiffer`, and `hasSnapshotDelta`
+> in `paired-sync.ts`, which feeds `emptyDelta`, now enumerates the same ten. It omitted `person_tags`
+> until 1.5.0, so a pass whose only incoming change was a tag resolved to `noop` and — because that is
+> the branch which does not commit — dropped the tag entirely. The two lists are mirrors; a new snapshot
+> table belongs in both.
 
 ### Invariant 2: a digest-matched pass still performs the return-leg push (1.4.24)
 
@@ -442,13 +444,12 @@ the move itself already earned.
 
 Recorded as known rather than described as if correct.
 
-**`hasSnapshotDelta` omits `person_tags`.** `db-merge.ts` merges person tags and
-`peerNeedsOurSnapshot` compares them, but the nine-table comparison feeding `emptyDelta` in
-`src/lib/paired-sync.ts` does not include them. A pass whose only incoming change is person tags
-therefore reads as an empty delta and resolves to `noop`, so those tags would not be applied that
-pass. Found by reading the two comparisons side by side; not reproduced on a device. Note that the
-same file deliberately *does* include `sharedCircles` / `sharedCircleMembers` with a comment
-explaining that omitting them broke auto-join, which suggests the list is meant to be exhaustive.
+No gaps are currently known. The one that stood here — `hasSnapshotDelta` omitting `person_tags` — is
+fixed; see the note under [Invariant 1](#invariant-1-a-push-happens-only-when-the-mac-actually-lacks-something-1423).
+It was worse than recorded: `noop` is the branch that does not commit, and it *memoises the digest as
+merged*, so the next probe matched and skipped the pull too. A tag was therefore stranded until the
+Mac's snapshot moved for some unrelated reason, not merely deferred a pass. Pinned end-to-end against a
+real database in `src/lib/paired-callhome.person-tags-delta.test.ts`.
 
 ## Debugging
 
