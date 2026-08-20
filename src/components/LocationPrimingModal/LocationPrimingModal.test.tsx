@@ -45,6 +45,16 @@ describe('LocationPrimingModal', () => {
     expect(rendered).toContain('never sent to a mapping or search service');
   });
 
+  it('should tell the user "Not now" is recoverable, which Settings now makes true', () => {
+    const tree = render({ visible: true, onAllow: jest.fn(), onDismiss: jest.fn() });
+
+    const rendered = text(tree);
+
+    // Scoped to what Settings ▸ Privacy ▸ Location actually delivers: the decline path leaves the
+    // OS prompt unspent, so turning the row on genuinely re-offers it. No claim beyond that.
+    expect(rendered).toContain('you can turn this on later in Settings');
+  });
+
   it('should call onAllow when the primary button is pressed', () => {
     const onAllow = jest.fn();
     const tree = render({ visible: true, onAllow, onDismiss: jest.fn() });

@@ -1060,8 +1060,14 @@ export default function ConnectSources() {
           </View>
 
           <View style={styles.notes}>
+            {/* Deliberately NOT "everything you connect stays on your device": connected-source
+                data lands in `people` and the event tables, and `readLocalSnapshot` selects all of
+                it, so it rides the ordinary snapshot sync to a paired Mac. This is the same claim
+                Settings ▸ Privacy ▸ On-device data makes two screens away (PRIVACY_SUB_PHONE) —
+                device-to-device over the LAN, no server — and the two must not disagree. */}
             <Muted style={styles.note}>
-              Everything you connect stays on your device — you&apos;re in control.
+              What you connect lives on your device. Pair a Mac and it syncs directly between the
+              two over your own network, with no server in between.
             </Muted>
             <Muted style={styles.note}>Add more connections anytime in Settings.</Muted>
           </View>

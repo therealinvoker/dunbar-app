@@ -21,7 +21,10 @@ type Props = {
  * value in Dunbar's own voice so the user reaches the system prompt already
  * understanding it (the iOS/Android best-practice pattern). Only the two buttons
  * act — there's no accidental backdrop dismissal — but Android hardware-back maps
- * to "Not now" so the user is never trapped. The copy mirrors the
+ * to "Not now" so the user is never trapped. "Not now" is genuinely recoverable and
+ * the copy now says so: it returns BEFORE `requestForegroundPermissionsAsync`, so the
+ * one-shot system prompt is still unspent, and Settings ▸ Privacy ▸ Location clears
+ * the decline and asks for real (see `useLocationSetting`). The copy mirrors the
  * `NSLocationWhenInUseUsageDescription` reason in app.json — but only from the
  * next native build onward: this sheet is JS and ships by OTA, while that reason
  * is baked into the installed binary, so between builds the two can diverge and
@@ -51,6 +54,9 @@ export function LocationPrimingModal({ visible, onAllow, onDismiss }: Props) {
           <Body style={styles.body}>
             That reading is never sent to a mapping or search service. It stays here, and syncs
             to your Mac if you’ve paired one.
+          </Body>
+          <Body style={styles.body}>
+            If you’d rather not, that’s fine — you can turn this on later in Settings.
           </Body>
           <View style={styles.actions}>
             <Button label="Allow location" onPress={onAllow} style={styles.action} />
