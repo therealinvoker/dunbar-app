@@ -58,6 +58,33 @@ describe('sectionLetter', () => {
 
     expect(letter).toBe('#');
   });
+
+  // The A–Z bar has no accented sections, so an accented given name folds onto its
+  // base letter instead of dropping into `#`. Scripts with no Latin base letter have
+  // nowhere to fold and keep bucketing under `#`.
+  it('should file an accented given name under its base letter', () => {
+    const letter = sectionLetter('Émile Zola');
+
+    expect(letter).toBe('E');
+  });
+
+  it('should file a combining-mark spelling under the same letter as the precomposed one', () => {
+    const combining = sectionLetter('E\u0301mile Zola');
+
+    expect(combining).toBe(sectionLetter('\u00c9mile Zola'));
+  });
+
+  it('should bucket a non-Latin given name under #', () => {
+    const letter = sectionLetter('Анна Иванова');
+
+    expect(letter).toBe('#');
+  });
+
+  it('should keep sectioning a non-Latin name by its GIVEN name', () => {
+    const first = firstNameOf('小明 王');
+
+    expect(first).toBe('小明');
+  });
 });
 
 describe('buildSectionedRows', () => {

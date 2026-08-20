@@ -53,9 +53,17 @@ export function firstNameOf(name: string): string {
   return parts[0] ?? name.trim();
 }
 
-/** The section letter for an already-derived GIVEN name (no re-parsing). */
+/**
+ * The section letter for an already-derived GIVEN name (no re-parsing).
+ *
+ * Diacritics are folded first so "Émile" files under E rather than falling into
+ * the `#` bucket — the A–Z bar has no accented sections, and a reader looking
+ * for Émile looks under E. Only the marks are dropped; the displayed name is
+ * untouched.
+ */
 function letterOfFirstName(first: string): string {
-  const ch = first.trim().charAt(0).toUpperCase();
+  const folded = first.trim().normalize('NFD').replace(/\p{M}+/gu, '');
+  const ch = ([...folded][0] ?? '').toUpperCase();
   return ch >= 'A' && ch <= 'Z' ? ch : '#';
 }
 

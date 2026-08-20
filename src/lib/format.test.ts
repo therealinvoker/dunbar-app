@@ -2,11 +2,14 @@
 import {
   cadenceDaysLabel,
   calendarDaysBetween,
+  formatDisplayName,
   formatPhonePretty,
   formatRelative,
   isNumericOnlyName,
   isReachedOutToday,
+  nameTokens,
   normalizePhone,
+  personNameParts,
   phoneKey,
   prettifyLocalPartName,
   relativeDayLabel,
@@ -269,6 +272,152 @@ describe('isNumericOnlyName', () => {
     const result = isNumericOnlyName('李伟');
 
     expect(result).toBe(false);
+  });
+});
+
+// A name is DISPLAYED verbatim — the cleaning steps drop qualifiers, honorifics and
+// punctuation, never a letter. The ASCII-only edge trim these guard against deleted the
+// accented edge of a name ("Blondé" → "Blond") and erased a wholly non-Latin token,
+// so a Cyrillic surname vanished from the Circles board and the detail modal.
+describe('personNameParts / formatDisplayName Unicode safety', () => {
+  it('should keep a trailing accent on a precomposed name', () => {
+    const result = formatDisplayName('Michael Blondé');
+
+    expect(result).toBe('Michael Blondé');
+  });
+
+  it('should keep a trailing accent written as a combining mark', () => {
+    const result = formatDisplayName('Michael Blonde\u0301');
+
+    expect(result).toBe('Michael Blonde\u0301');
+  });
+
+  it('should render the precomposed and combining spellings identically', () => {
+    const precomposed = formatDisplayName('Michael Blond\u00e9');
+    const combining = formatDisplayName('Michael Blonde\u0301');
+
+    expect(precomposed.normalize('NFC')).toBe(combining.normalize('NFC'));
+  });
+
+  it('should keep a LEADING accent', () => {
+    const result = formatDisplayName('Émile Zola');
+
+    expect(result).toBe('Émile Zola');
+  });
+
+  it('should keep a Cyrillic surname beside a Latin given name', () => {
+    const result = formatDisplayName('Anna Иванова');
+
+    expect(result).toBe('Anna Иванова');
+  });
+
+  it('should keep a name written entirely in Han characters', () => {
+    const result = personNameParts('小明 王');
+
+    expect(result).toEqual(['小明', '王']);
+  });
+
+  it('should keep a one-character Han surname rather than read it as an initial', () => {
+    const result = formatDisplayName('小明 王');
+
+    expect(result).toBe('小明 王');
+  });
+
+  it('should keep an Arabic name', () => {
+    const result = formatDisplayName('محمد علي');
+
+    expect(result).toBe('محمد علي');
+  });
+
+  it('should keep Vietnamese stacked diacritics', () => {
+    const result = formatDisplayName('Nguyễn Việt');
+
+    expect(result).toBe('Nguyễn Việt');
+  });
+
+  it('should keep an astral-plane letter instead of splitting its surrogate pair', () => {
+    const result = formatDisplayName('\u{1D4A5}ohn Smith');
+
+    expect(result).toBe('\u{1D4A5}ohn Smith');
+  });
+
+  it('should reorder an accented last-first name without losing the accent', () => {
+    const result = formatDisplayName('Blondé, Michael', 'first-last');
+
+    expect(result).toBe('Michael Blondé');
+  });
+
+  it('should render an accented name last-first on request', () => {
+    const result = formatDisplayName('Michael Blondé', 'last-first');
+
+    expect(result).toBe('Blondé, Michael');
+  });
+
+  it('should still drop a trailing emoji as edge noise', () => {
+    const result = formatDisplayName('Anna 🎉');
+
+    expect(result).toBe('Anna');
+  });
+
+  it('should still drop a trailing middle initial', () => {
+    const result = formatDisplayName('Jane Doe M');
+
+    expect(result).toBe('Jane Doe');
+  });
+
+  it('should still drop a leading honorific', () => {
+    const result = formatDisplayName('Dr. Tara Finnegan');
+
+    expect(result).toBe('Tara Finnegan');
+  });
+
+  it('should still clean a comma form with a location qualifier', () => {
+    const result = formatDisplayName('Finnegan, Tara @ Vancouver');
+
+    expect(result).toBe('Tara Finnegan');
+  });
+});
+
+// The match key is deliberately lossy, but it must FOLD diacritics rather than delete
+// them, and must not reduce a non-Latin name to nothing (which made every such person
+// invisible to duplicate detection).
+describe('nameTokens Unicode folding', () => {
+  it('should fold an accent so it matches the unaccented spelling', () => {
+    const accented = nameTokens('José García');
+    const plain = nameTokens('Jose Garcia');
+
+    expect(accented).toEqual(plain);
+  });
+
+  it('should fold a precomposed and a combining spelling to the same key', () => {
+    const precomposed = nameTokens('Michael Blond\u00e9');
+    const combining = nameTokens('Michael Blonde\u0301');
+
+    expect(precomposed).toEqual(combining);
+  });
+
+  it('should give a Cyrillic name real tokens instead of an empty key', () => {
+    const result = nameTokens('Анна Иванова');
+
+    expect(result).toEqual(['анна', 'иванова']);
+  });
+
+  it('should give a Han name real tokens instead of an empty key', () => {
+    const result = nameTokens('李 雷');
+
+    expect(result).toEqual(['李', '雷']);
+  });
+
+  it('should keep folding a comma form to order-independent lowercase tokens', () => {
+    const result = nameTokens('Finnegan, Tara');
+
+    expect(result).toEqual(['tara', 'finnegan']);
+  });
+
+  it('should still strip digits from a token', () => {
+    const result = nameTokens('2Pac');
+
+    expect(result).toEqual(['pac']);
   });
 });
 
