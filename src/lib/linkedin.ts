@@ -91,15 +91,35 @@ const NICKNAMES: Record<string, string> = {
   pat: 'patrick',
 };
 
-/** Fold a name to lowercase ASCII with punctuation → spaces and diacritics removed (NFKD). */
+/**
+ * Fold a name to a lowercase match form: NFKD, Latin diacritics removed, punctuation → spaces.
+ *
+ * The character class keeps any Unicode LETTER, not just `a-z`. `[^a-z0-9\s]` did not mean
+ * "punctuation", it meant "not an ASCII letter", so it blanked every Cyrillic, CJK, Arabic, Greek
+ * and Hebrew character. A wholly non-Latin name folded to `''` and keyed as `''`, and a MIXED name
+ * was worse than empty: "Anna Иванова" lost its surname and keyed as the single token `anna`,
+ * colliding with every unrelated "Anna" in the graph. Keeping the letters fixes both — the same
+ * Unicode-class convention `src/lib/format.ts` uses for `NAME_EDGE_JUNK_RE`.
+ *
+ * Latin accents were already handled and still are: NFKD splits "é" into `e` + U+0301 and the
+ * combining-mark strip removes the mark, so "José" folds to `jose` and matches "Jose". Marks
+ * OUTSIDE that Latin range are kept rather than blanked, because for Devanagari, Arabic and
+ * similar scripts a combining mark is part of the word, not an accent on it — but a token left
+ * holding ONLY marks (a stray variation selector U+FE0F trailing an emoji) is dropped, so
+ * "Fabien ROCHETTE ✅️" keys on `fabien`/`rochette` and not on invisible debris.
+ *
+ * MUST stay byte-identical to the desktop importer's copy in `dunbar-desktop/lib/linkedinImport.js`;
+ * both suites pin the shared vectors in {@link linkedinNameKey}'s tests.
+ */
 function foldName(raw: string | null | undefined): string {
   return String(raw == null ? '' : raw)
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/[^\p{L}\p{N}\p{M}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter((t) => /[\p{L}\p{N}]/u.test(t))
+    .join(' ');
 }
 
 /** Folded name tokens with suffix tokens (Jr/Sr/III/PhD/MBA…) removed. */
@@ -114,6 +134,12 @@ function nameTokens(raw: string | null | undefined): string[] {
  * canonicalized through {@link NICKNAMES}, last name kept verbatim so it must match exactly), or the
  * single token for a one-word name. Returns '' when there's no usable name. Byte-identical to the
  * desktop importer's `linkedinNameKey`.
+ *
+ * What an EMPTY key means, because it decides whether emptying a name is a bug: the key feeds the
+ * desktop importer's Phase-3 unique-name tier (`buildUniqueNameIndex`), which skips falsy keys
+ * outright. So '' means "this person can never be matched by name" — they are reachable only by
+ * email or profile URL. That is the correct answer for a BLANK name and the wrong one for a name
+ * that is merely not written in Latin script, which is why the fold no longer empties those.
  */
 export function linkedinNameKey(raw: string | null | undefined): string {
   const tokens = nameTokens(raw);
