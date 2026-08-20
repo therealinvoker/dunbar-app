@@ -156,6 +156,16 @@ pinned the friend, which is a one-sided move with an unambiguous winner; prompti
 strand a desktop-only circle move behind a review screen, or drop it entirely as a `noop` when it
 resolves back to the phone's own circle.
 
+> [!IMPORTANT]
+> **None of this gates manual sync**, and that is the escape hatch worth knowing when someone reports
+> data missing on one device. Settings ▸ Sync devices (`src/app/import.tsx`) calls the **uncached**
+> `computeDeviceSync` — so it always pulls the whole body, never offering a digest — and then commits
+> the union unconditionally through `commitDeviceSync`, consulting neither `hasSnapshotDelta` nor
+> `decideSyncAction`. Circle conflicts route to the resolver first, but the apply itself happens on
+> every path. So "ask them to run a manual sync" is always a correct answer: it bypasses the memo, the
+> digest probe and the empty-delta short-circuit in one step. It is also why a gate bug here degrades
+> to "the automatic pass is lossy" rather than "the data can never cross".
+
 ## What rides what
 
 This is the single most important table in this document. **Some data rides `DbSnapshot` and some
@@ -409,6 +419,18 @@ Two structural facts drive the pull volume:
   because the push path has just written a ~17MB image to disk, so one more ~157ms serialize is noise
   — and it keeps the cost off the latency-sensitive probe, which must **never** serialize.
 
+The rest of that stamp is `total_changes()` and `PRAGMA schema_version` (`snapshotStateStamp` in
+`dunbar-desktop/lib/appdb.js`), and the first of those is much broader than it looks: SQLite counts
+every row written on that connection since it opened, **anywhere in the database**. So the cache misses
+on *any* Mac-side write, not merely on a change to the ten snapshot tables — a calendar walk cursor or
+a `contacts_last_sync` stamp invalidates it just as surely as a new touchpoint, even though those rows
+are stripped from the body and cannot move the digest itself. That makes it the dominant invalidation
+path in normal use, and while it costs pull volume it is also what lets a stale phone recover: a miss
+answers `digest: null`, `parseSnapshotDigest` collapses that to "learned nothing", and the pass falls
+through to a full pull that re-merges. Any gate bug that strands incoming rows is therefore
+self-healing on the Mac's next write of any kind — which for a Mac still mining Messages is the next
+pass or two.
+
 The Mac writes a full backup of every received push to
 `~/Library/Application Support/Dunbar/backups/` before hydrating, retaining 5. This is the only way
 back from a bad hydrate, and at 2.3ms it is the cheapest insurance in the system. Do not remove it.
@@ -444,12 +466,34 @@ the move itself already earned.
 
 Recorded as known rather than described as if correct.
 
-No gaps are currently known. The one that stood here — `hasSnapshotDelta` omitting `person_tags` — is
-fixed; see the note under [Invariant 1](#invariant-1-a-push-happens-only-when-the-mac-actually-lacks-something-1423).
-It was worse than recorded: `noop` is the branch that does not commit, and it *memoises the digest as
-merged*, so the next probe matched and skipped the pull too. A tag was therefore stranded until the
-Mac's snapshot moved for some unrelated reason, not merely deferred a pass. Pinned end-to-end against a
-real database in `src/lib/paired-callhome.person-tags-delta.test.ts`.
+**`person_tags` has no delete tombstone.** `mergePersonTags` (`db-merge.ts`) is a pure union keyed on
+`(personId, normalizedKey)` and `removeTag` (`src/data/repository.ts`) is a hard `DELETE`, so a
+snapshot comparison cannot distinguish "this device deleted the tag" from "the peer added it" — the
+two states are identical from the merge's point of view. The union therefore re-adopts a tag the user
+deleted here while the peer still holds it, `applyMergedSnapshot` writes it back, and the delete is
+gone.
+
+`7701a25` **changed this failure mode rather than introducing it**, with eyes open. Before it, a
+tags-only divergence read as an empty delta and resolved to `noop` — which commits nothing and pushes
+nothing, then memoises the digest as merged — so a phone-side delete survived locally, never reached
+the Mac, and the two devices stayed silently and permanently apart. After it the same pass resolves to
+`auto-apply` and converges on the Mac's copy, so the delete can be resurrected instead. Neither
+behaviour is correct, and the trade is still the right one: the automatic pass now delivers incoming
+tags **at all**, which it had not done since `2b462c2` introduced the call-home, and the resurrection
+needs the pull leg to win a race the push branch usually wins — a delete advances the user-data
+counter (`person_tags` is not in `BOOKKEEPING_TABLES`), so a digest-matched pass takes `pushed-only`
+and the full-database push carries the deletion wholesale. Reasoned from the merge semantics and the
+branch structure, not reproduced on a device.
+
+The real fix is a tombstone, in the shape this codebase already uses twice: a durable "deleted, at
+this time" mark the union can actually see, as `suppressed_identities` does for identities and the
+grow-only `shared_circle_deleted:<id>` settings keys do for shared circles. Until one exists, tag
+deletion between paired devices is settled by whichever leg of the next pass happens to run first
+rather than by convergence.
+
+The gap that previously stood here — `hasSnapshotDelta` omitting `person_tags` — is fixed; see the
+note under [Invariant 1](#invariant-1-a-push-happens-only-when-the-mac-actually-lacks-something-1423)
+and the end-to-end pins in `src/lib/paired-callhome.person-tags-delta.test.ts`.
 
 ## Debugging
 
