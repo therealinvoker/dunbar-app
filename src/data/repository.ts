@@ -11,6 +11,7 @@ import {
   getVersion,
   isDeviceLocalSettingKey,
   runBatched,
+  runWhileStampingInfoRequestPollCursor,
   runWhileWritingDeviceLocalSetting,
 } from '@/data/store';
 import type {
@@ -2574,16 +2575,33 @@ export async function listInfoRequestsToPoll(
  * advances (they sort to the BACK next cycle). Deliberately does NOT bump the
  * reactive store — this is an internal poll cursor, not a user-visible change, so
  * stamping every cycle must not churn the UI. No-op on an empty list.
+ *
+ * Declining the explicit `bumpVersion()` was never enough on its own. The native SQLite change listener
+ * fires once PER ROW whatever this function does, and `info_requests` is not a bookkeeping table, so a
+ * cycle stamping up to 200 tokens (21 observed in real captures) advanced the sync change counter 21
+ * times — and a foreground pass on which this was the ONLY writer would push the whole ~20.6MB database
+ * to deliver nothing but a poll cursor the Mac never reads. `runWhileStampingInfoRequestPollCursor`
+ * closes that implicit path the same way the per-key `settings` carve-out does, crediting the rows at
+ * write time so their late-delivered events spend a credit instead of moving the counter.
+ *
+ * The scope is column-scoped, not table-scoped, and must stay that way: `answer_json`, `status` and
+ * `received_at` on this same table ARE read by the Mac, and a real change to any of them must keep
+ * dirtying the counter so the push that carries it still happens. Keep this a single-column
+ * `SET checkedAt` write — see the scope's caller obligation.
  */
 export async function markInfoRequestsChecked(
   tokens: string[],
   now: number = Date.now(),
 ): Promise<void> {
   if (!db || tokens.length === 0) return;
-  db.update(schema.infoRequests)
-    .set({ checkedAt: now })
-    .where(inArray(schema.infoRequests.token, tokens))
-    .run();
+  const database = db;
+  runWhileStampingInfoRequestPollCursor(() =>
+    database
+      .update(schema.infoRequests)
+      .set({ checkedAt: now })
+      .where(inArray(schema.infoRequests.token, tokens))
+      .run(),
+  );
 }
 
 /** List info requests, optionally filtered by person and/or status, newest first. */

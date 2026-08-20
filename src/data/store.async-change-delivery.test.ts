@@ -25,6 +25,7 @@ import {
   getSuppressionCredit,
   getUserDataVersion,
   runWhileApplyingSyncSnapshot,
+  runWhileStampingInfoRequestPollCursor,
   runWhileWritingDeviceLocalSetting,
   whenChangeEventsSettle,
 } from './store';
@@ -328,5 +329,72 @@ describe('store — device-local setting writes under asynchronous delivery', ()
 
     const after = getUserDataVersion();
     expect(after).toBe(before + 1);
+  });
+});
+
+/**
+ * The `info_requests` poll cursor, which is the same leak one table over.
+ *
+ * `markInfoRequestsChecked` stamps `checked_at` on every polled token and has always declined to call
+ * `bumpVersion()`, with a comment calling it "an internal poll cursor, not a user-visible change". But the
+ * native change listener fires once per ROW regardless of what the writer does, and `info_requests` is not
+ * a bookkeeping table — so up to 200 stamped rows a cycle (21 observed in real captures) advanced the
+ * counter anyway. On a foreground where nothing else wrote, that alone would push the whole ~20.6MB
+ * database to deliver a cursor column the Mac never reads.
+ *
+ * The SECOND test here is the one that matters most, and it is why this is a column-scoped write scope
+ * rather than a `BOOKKEEPING_TABLES` entry. The same table carries `answer_json`, `status` and
+ * `received_at` — a friend's actual answer — which the Mac DOES read and which rides no snapshot, so the
+ * full-database push is its only transport. Suppressing the whole table would stop an arriving answer
+ * triggering the push that carries it. Anyone tempted to simplify this into a table-level rule has to
+ * delete that assertion first.
+ */
+describe('store — info-request poll cursor writes under asynchronous delivery', () => {
+  it('should NOT advance the user-data counter when the checked_at events arrive late', () => {
+    const before = getUserDataVersion();
+
+    // One cycle's worth of round-robin stamps, delivered the way iOS does — well after the scope closed.
+    const deliver = runWhileStampingInfoRequestPollCursor(() => writeDeferred('info_requests', 21));
+    deliver();
+
+    const after = getUserDataVersion();
+    expect(after).toBe(before);
+  });
+
+  it('should still count a real change to the SAME table, so an answer still triggers its push', () => {
+    const before = getUserDataVersion();
+
+    const deliver = runWhileStampingInfoRequestPollCursor(() => writeDeferred('info_requests', 21));
+    deliver();
+    // A friend's answer lands: `status`/`answer_json`/`received_at` on this same table. The Mac reads
+    // these and no snapshot carries them, so this MUST still dirty the counter.
+    writeInline('info_requests', 1);
+
+    const after = getUserDataVersion();
+    expect(after).toBe(before + 1);
+  });
+
+  it('should suppress the stamps when the events fire inline', () => {
+    const before = getUserDataVersion();
+
+    runWhileStampingInfoRequestPollCursor(() => writeInline('info_requests', 8));
+
+    expect(getUserDataVersion()).toBe(before);
+    expect(getSuppressionCredit()).toBe(0);
+  });
+
+  it('should credit nothing when the stamp matched no rows, leaving no surplus to swallow an answer', () => {
+    // Every token had been answered or expired away between the poll and the stamp, so the UPDATE
+    // changed nothing. `declaredRows` is 0 precisely so this earns no credit — surplus credit would
+    // absorb the next real answer's event and delay the push that carries it.
+    const before = getUserDataVersion();
+
+    runWhileStampingInfoRequestPollCursor(() => undefined);
+
+    expect(getSuppressionCredit()).toBe(0);
+
+    writeInline('info_requests', 1);
+
+    expect(getUserDataVersion()).toBe(before + 1);
   });
 });
