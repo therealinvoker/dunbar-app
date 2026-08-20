@@ -33,6 +33,16 @@ const relationship = (id: string) =>
     DbSnapshot['relationships']
   >[number];
 
+const personTag = (id: string, tag: string) =>
+  ({
+    id,
+    personId: 'p1',
+    tag,
+    normalizedKey: tag.toLowerCase(),
+    source: null,
+    createdAt: 1,
+  }) as unknown as NonNullable<DbSnapshot['personTags']>[number];
+
 describe('decideSyncAction — selective-apply decision (prompt vs. auto)', () => {
   it('should do nothing when the delta is empty (silent), regardless of pairing', () => {
     const paired = decideSyncAction({ paired: true, emptyDelta: true, hasConflicts: false, hasEnrichment: false });
@@ -212,6 +222,41 @@ describe('hasSnapshotDelta — does applying the merge change anything locally',
     const changed = hasSnapshotDelta(local, merged);
 
     expect(changed).toBe(true);
+  });
+
+  it('should treat an incoming person tag as a delta so a TAGS-ONLY sync is not silently dropped as noop', () => {
+    // `person_tags` rides the snapshot, `db-merge` unions it and `applyMergedSnapshot` writes it — but
+    // this comparison used to omit the table, so a pass whose ONLY incoming change was a tag read as an
+    // empty delta and resolved to `noop`. Nothing is committed on that branch (the merge is a dry run),
+    // and the pass then memoises the digest as merged, so the tag was stranded until the desktop's
+    // snapshot moved for some unrelated reason.
+    const local = { ...emptySnapshot(), personTags: [] };
+    const merged = { ...emptySnapshot(), personTags: [personTag('pt1', 'Climbing')] };
+
+    const changed = hasSnapshotDelta(local, merged);
+
+    expect(changed).toBe(true);
+  });
+
+  it('should treat an EDITED person tag as a delta (same id, different content)', () => {
+    const local = { ...emptySnapshot(), personTags: [personTag('pt1', 'Climbing')] };
+    const merged = { ...emptySnapshot(), personTags: [personTag('pt1', 'Bouldering')] };
+
+    const changed = hasSnapshotDelta(local, merged);
+
+    expect(changed).toBe(true);
+  });
+
+  it('should be EMPTY when the person tags are unchanged (order-independent)', () => {
+    // The other half of the short-circuit: adding the table must not make an idle pass read as changed,
+    // which would auto-apply and re-push on every foreground.
+    const tags = [personTag('pt1', 'Climbing'), personTag('pt2', 'Rowing')];
+    const local = { ...emptySnapshot(), personTags: tags };
+    const merged = { ...emptySnapshot(), personTags: [tags[1], tags[0]] };
+
+    const changed = hasSnapshotDelta(local, merged);
+
+    expect(changed).toBe(false);
   });
 
   it('should be EMPTY when the merge preserved our per-device keys the peer body omitted', () => {

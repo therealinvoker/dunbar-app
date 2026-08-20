@@ -25,6 +25,7 @@ import { computeDeviceMerge } from './db-handoff';
 import type {
   CircleRow,
   PersonRow,
+  PersonTagRow,
   RelationshipRow,
   SettingRow,
   SuppressedIdentityRow,
@@ -147,6 +148,18 @@ function relationship(over: Partial<RelationshipRow> = {}): RelationshipRow {
     birthdayDay: null,
     birthdayYear: null,
     source: 'assistant',
+    createdAt: NOW,
+    ...over,
+  };
+}
+
+function personTag(over: Partial<PersonTagRow> = {}): PersonTagRow {
+  return {
+    id: 'ptag_p1_climbing',
+    personId: 'p1',
+    tag: 'Climbing',
+    normalizedKey: 'climbing',
+    source: null,
     createdAt: NOW,
     ...over,
   };
@@ -426,6 +439,46 @@ describe('paired sync integration — desktop → phone (computeDeviceMerge + de
       expect(enriched).toBe(true);
       expect(conflicts).toHaveLength(0);
       expect(decision).toBe('prompt-enrichment');
+    });
+  });
+
+  describe('person-tag-only delta → AUTO-APPLY (never a silent noop)', () => {
+    it('should auto-apply when the only thing the desktop brings is a person tag', () => {
+      // `person_tags` rides the snapshot and `mergePersonTags` unions it, but `hasSnapshotDelta` used to
+      // omit the table. The dry-run merge is the ONLY thing that ran by the time `decideSyncAction` is
+      // consulted, so reading this as an empty delta resolved to `noop` and the pass returned without
+      // ever calling `commit` — the tag was never written locally.
+      const sam = person({ id: 'p1', email: 'sam@x.com' });
+      const local = snapshot({ people: [sam], personTags: [] });
+      const remote = snapshot({ people: [{ ...sam }], personTags: [personTag()] });
+
+      const { merged, conflicts } = computeDeviceMerge(local, remote);
+      const decision = decideFromMerge(local, merged, conflicts);
+
+      // The merge really did adopt the tag …
+      expect(merged.personTags).toHaveLength(1);
+      expect(merged.personTags?.[0].tag).toBe('Climbing');
+      // … so the delta is non-empty and the pass commits it silently — no conflict, no enrichment, and
+      // therefore no navigation to `import.tsx`.
+      expect(hasSnapshotDelta(local, merged)).toBe(true);
+      expect(conflicts).toHaveLength(0);
+      expect(hasEnrichmentDelta(local, merged)).toBe(false);
+      expect(decision).toBe('auto-apply');
+    });
+
+    it('should stay a NOOP when both devices already hold the same person tag', () => {
+      // Adding the table to the comparison must not cost the short-circuit: an idle pass over identical
+      // tags still reads empty, which is what keeps an unchanged pass at ~90 bytes.
+      const sam = person({ id: 'p1', email: 'sam@x.com' });
+      const local = snapshot({ people: [sam], personTags: [personTag()] });
+      const remote = snapshot({ people: [{ ...sam }], personTags: [personTag()] });
+
+      const { merged, conflicts } = computeDeviceMerge(local, remote);
+      const decision = decideFromMerge(local, merged, conflicts);
+
+      expect(merged.personTags).toHaveLength(1);
+      expect(hasSnapshotDelta(local, merged)).toBe(false);
+      expect(decision).toBe('noop');
     });
   });
 
