@@ -23,6 +23,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
+import { checkBundle, knownRuntimes } from './lib/native-safety.mjs';
 import { CHECKOUT_DIRNAME, createScratch, findStaleScratch, removeScratch } from './lib/ota-scratch.mjs';
 
 /**
@@ -273,6 +274,71 @@ function verifyBundle(outputDir, platform, wipSymbols) {
   }
 }
 
+/**
+ * Refuse to publish a bundle that would evaluate a throwing native binding the target binary cannot
+ * answer for.
+ *
+ * This is the guard the 1.3.1 OTA needed and did not have. `expo-store-review` was added and shipped
+ * by OTA; its binding runs `requireNativeModule('ExpoStoreReview')` at module scope, and Metro turns
+ * that module-evaluation throw into `ErrorUtils.reportFatalError` WITHOUT rethrowing — so the calling
+ * module's own `try`/`catch` never saw it and Today died on the caught-up card.
+ *
+ * WHAT IT VALIDATES AGAINST, AND WHY NOT `ios/Podfile.lock`. The target is the binary this update will
+ * land on, which is pinned by `expo.runtimeVersion` at HEAD — NOT whatever the working tree was last
+ * prebuilt for. Those differ by construction on a fix-forward branch: `ios/` is gitignored and gets
+ * regenerated for the newest runtime, so on this branch the on-disk lock is the 1.5.0 prebuild and
+ * would report `expo-store-review` as linked. Linkage therefore comes from committed data in
+ * `scripts/native-surface/`, keyed by runtime. See `lib/native-safety.mjs` for the full argument.
+ *
+ * A hard abort, and a hard abort ALSO when the surface cannot be resolved. An unresolvable target is
+ * not a pass — the previous shape of this check returned "skipped" and read as success, which is how a
+ * gate that checked nothing went unnoticed. There is no path through here that stays quiet.
+ */
+function verifyNativeSafety(worktree, outputDir, platform, runtimeVersion) {
+  const result = checkBundle({ repoRoot: worktree, bundleDir: outputDir, runtimeVersion });
+
+  if (!result.ok && result.offenders === undefined) {
+    throw new GuardError(
+      `${platform}: cannot establish which native surface runtime ${runtimeVersion} has — ${result.reason}`,
+      `This gate does not guess. It will not fall back to \`ios/Podfile.lock\`, because that file\n` +
+        `describes whatever the tree was last prebuilt for, which on a fix-forward branch is a\n` +
+        `NEWER binary than the update targets — the exact error that would approve a module the\n` +
+        `target binary lacks.\n\n` +
+        `Pin the surface for this runtime, then re-run:\n` +
+        `  node scripts/native-surface/derive.mjs --runtime ${runtimeVersion} --built-at <commit-of-that-native-build>\n` +
+        `Pinned runtimes: ${knownRuntimes(worktree).join(', ') || '(none)'}. Do not publish until this resolves.`,
+    );
+  }
+
+  if (!result.ok) {
+    const lines = result.offenders.map((o) => `    ${o.name}  (${o.package} — ${o.file})`);
+    throw new GuardError(
+      `${platform} bundle evaluates native binding(s) absent from the runtime ${runtimeVersion} binary:\n` +
+        `${lines.join('\n')}`,
+      `Each of these is a THROWING binding (\`requireNativeModule\` / \`getEnforcing\`) in a module\n` +
+        `Metro put in the bundle graph, so it is evaluated at module scope. On a device that is a\n` +
+        `FATAL crash, not a caught error: Metro reports a module-evaluation throw through\n` +
+        `ErrorUtils.reportFatalError, so no try/catch in your code can save it.\n\n` +
+        `Ship a native build (runtimeVersion moves with it) before publishing this by OTA, or\n` +
+        `remove the dependency. Do not publish.`,
+    );
+  }
+
+  ok(
+    `${platform}: no unbacked throwing native bindings — checked ${result.graphFilesWithCalls} ` +
+      `bundled module(s) with native calls against ${result.surfacePackages} package(s) pinned for runtime ${runtimeVersion}`,
+  );
+  // Optional lookups (`requireOptionalNativeModule` / `TurboModuleRegistry.get`) on a module the
+  // binary lacks are SAFE — they return null by contract. Reported rather than hidden, because
+  // "which absent modules does this bundle touch, and why is that fine" is exactly the question a
+  // reviewer of a fix-forward publish should be able to answer without reading the gate's source.
+  for (const t of result.tolerated) {
+    console.log(
+      `      ${dim(`tolerated: ${t.name} via a non-throwing lookup in ${t.package} — degrades to null`)}`,
+    );
+  }
+}
+
 function existsAtHead(repoRoot, symbol) {
   try {
     execFileSync('git', ['grep', '--quiet', '--fixed-strings', '-e', symbol, 'HEAD', '--', 'src'], {
@@ -392,6 +458,11 @@ async function main() {
       : headExpo.runtimeVersion?.policy === 'appVersion'
         ? `${headVersion} (appVersion policy)`
         : `${headVersion} (policy fallback)`;
+  // The same resolution WITHOUT the human-readable policy annotation. `headRuntime` is for printing;
+  // this is the bare version string the native-safety gate looks up a pinned surface by, and it must
+  // stay exactly the value `eas update` will stamp on the update.
+  const headRuntimeExact =
+    typeof headExpo.runtimeVersion === 'string' ? headExpo.runtimeVersion : headVersion;
 
   console.log(bold('\nDunbar production OTA — publishing from committed HEAD\n'));
   console.log(`  HEAD      ${headShort}  ${headSubject}`);
@@ -484,19 +555,33 @@ async function main() {
       for (const platform of OTA.verifyPlatforms) {
         step(`Building and verifying the ${platform} bundle from HEAD`);
         const outputDir = join(worktree, `dist-${platform}`);
-        run('npx', ['expo', 'export', '--platform', platform, '--output-dir', outputDir], worktree, {
-          what: `expo export --platform ${platform}`,
-        });
+        // `--dump-sourcemap` is load-bearing, not diagnostic: the native-safety gate reads the
+        // bundle's module graph from the sourcemap's `sources`, which is Metro's own authoritative
+        // list of what it bundled. Without it there is no graph and the gate refuses to run.
+        run(
+          'npx',
+          ['expo', 'export', '--platform', platform, '--output-dir', outputDir, '--dump-sourcemap'],
+          worktree,
+          { what: `expo export --platform ${platform}` },
+        );
         verifyBundle(outputDir, platform, wipSymbols);
-        // SOURCE MAPS (not automated — see docs/diagnostics.md ▸ "Source maps").
-        // This export writes `.map` files next to the bundles, so THIS is the only
-        // point in the flow where source maps for HEAD exist on disk — i.e. the
-        // hook point for a Sentry upload. It is not as simple as adding a command
-        // here: these are not the published artifacts (we re-bundle through
-        // `eas update` for the secret injection described below), so their `dist`
-        // does not match the published update's `updateId`, which is what
-        // symbolication matches on. Until that is resolved, a released crash
-        // report arrives minified. The doc spells out the two options.
+        verifyNativeSafety(worktree, outputDir, platform, headRuntimeExact);
+        // SOURCE MAPS ARE STILL NOT UPLOADED, and the blocker is not the one the rest of
+        // this comment used to name. Symbolication does NOT match on release/dist — it
+        // matches on a debug ID that Sentry's Metro serializer injects into the BUNDLE (as
+        // `sentry-dbid-<uuid>`) and writes into the map. `metro.config.js` on this branch
+        // builds with Expo's plain `getDefaultConfig`, so exports here carry that marker
+        // nowhere: the map gets a `debugId` (Expo emits one on its own) but the bundle does
+        // not, and an app cannot report an ID it does not carry. Uploading from here would
+        // therefore log a confident "uploaded N source maps" that no crash event can ever
+        // match — a no-op wearing a success message, which is the failure shape this file's
+        // gates exist to prevent.
+        // Diagnostics ARE live for this population: `SENTRY_DSN` is set in the EAS
+        // production environment, so `Sentry.init` runs (JS-only — the 1.3.1 binary has no
+        // Sentry native module). Reports arrive, minified. Fixing that means switching
+        // `metro.config.js` to `getSentryExpoConfig()`, which changes the shipping bundle
+        // and so wants its own deliberate, separately-verified publish rather than a
+        // ride-along. See docs/diagnostics.md ▸ "Source maps".
         // Removed so `eas update` re-bundles with the production environment
         // applied; see the note below on why we do not reuse these artifacts.
         rmSync(outputDir, { recursive: true, force: true });
