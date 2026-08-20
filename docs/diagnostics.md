@@ -135,7 +135,9 @@ Released JS is minified, so a stack trace arrives as `index.android.bundle:1:452
 has the matching source map. **This is not automated — it is the one manual step an OTA publish
 needs, and without it a crash report is close to unreadable.**
 
-Symbolication matches on the `release`/`dist` pair. `src/lib/diagnostics/index.ts` sets:
+Every event reports a `release`/`dist` pair — Sentry's legacy matching scheme, and still what this app
+identifies itself by. (It is *not* what the implemented uploader keys on; see the assessment below.)
+`src/lib/diagnostics/index.ts` sets:
 
 - `release` = `dunbar-app@<expo.version>`
 - `dist` = the OTA `updateId` when running an OTA, else the native build number, else `dev`
@@ -159,27 +161,46 @@ rmSync(outputDir, { recursive: true, force: true });
 That export writes `.map` files alongside the bundles, so the hook point is **between
 `verifyBundle()` and `rmSync()`** — the only moment in the flow where maps for HEAD exist on disk.
 
-The obstacle is that these are *not* the published artifacts. The script deliberately re-bundles
-through `eas update` rather than reusing this export, because `MINT_API_SECRET` is only injected
-server-side during `eas update --environment production` (see the long `NOTE` above `easArgs`). The
-verification export therefore has a different `dist`, so its maps cannot be uploaded against the
-published update's `updateId`.
+### Assessed for this branch: NOT portable, deliberately not wired
 
-Two workable options, neither implemented:
+Checked while adding the native-safety gate. Two corrections to the premise above, and a verdict.
 
-1. **Upload after publishing (preferred).** Parse the `updateId` out of `eas update`'s output (add
-   `--json`), then upload the maps from a matching local export with
-   `npx sentry-expo-upload-sourcemaps` (or `sentry-cli releases files … upload-sourcemaps`) using
-   `release=dunbar-app@<version>` and `dist=<updateId>`. This is the only option that gets `dist`
-   provably right.
-2. **Let the Sentry Expo plugin do it.** With the config plugin installed and `SENTRY_AUTH_TOKEN`
-   in the EAS environment, Sentry's Metro integration can upload on `eas update` automatically.
-   Fewer moving parts, but it only covers builds/updates that run through EAS with the plugin active,
-   and it needs the plugin decision in step 2 above made first.
+**Symbolication here matches on a DEBUG ID, not on `release`/`dist`.** The app does still report the
+`release`/`dist` pair described above, and Sentry's legacy scheme can still match on it — but the
+mechanism `release/1.5.0` actually implements (`scripts/upload-sourcemaps.mjs`) uploads with
+`sentry-cli sourcemaps upload --debug-id-reference` and no `--release`/`--dist` at all. That ID is
+injected by Sentry's Metro serializer, which `release/1.5.0` gets from
+`getSentryExpoConfig()` in `metro.config.js`.
 
-Whichever is chosen, do it **inside the existing worktree block** so provenance still comes from a
-verified-clean `HEAD`, and keep the upload non-fatal: a failed source-map upload should warn (the
-script already has a `warnings` channel) and must never abort a publish that has already shipped.
+**This branch has no debug IDs in its bundles.** `metro.config.js` here builds with Expo's plain
+`getDefaultConfig`. Verified on a real export from this branch: the map carries a `debugId` (Expo
+emits one unaided) but the bundle contains **zero** occurrences of `sentry-dbid`. An app cannot
+report an ID it does not carry, so maps uploaded from here would key to an ID no crash event
+references. `release/1.5.0` says the same thing in its own code — *"the app cannot report an ID it
+does not carry, so nothing will match it"* — and its `app.json` note records the precedent: build 36
+shipped without the serializer and **its crash reports are permanently minified.**
+
+So porting `scripts/upload-sourcemaps.mjs` (242 lines plus its test, neither of which exists here)
+would produce a step that logs `✓ uploaded N source map(s)` and accomplishes nothing.
+
+**This is a real gap, not a moot one.** `SENTRY_DSN` *is* set in the EAS production environment, so
+published updates arm diagnostics — confirmed in the served 1.3.1 manifest, which carries a live
+`sentryDsn`. `Sentry.init` runs JS-only, because the 1.3.1 binary has no Sentry native module (the
+lookup is non-throwing and degrades to null). Reports from this population arrive, and arrive
+minified.
+
+**What a real fix needs**, as its own change rather than a ride-along on a gate:
+
+1. Switch `metro.config.js` to `getSentryExpoConfig()`. This **changes the shipping bundle** — Sentry
+   contributes a premodule registering `_sentryDebugIds` — for the most fragile population we have,
+   and it cannot be validated from here without a native build.
+2. Port `scripts/upload-sourcemaps.mjs` and its test, and run it after publish under
+   `eas env:exec production`. Credentials are already in place: `SENTRY_ORG=loi-27`,
+   `SENTRY_PROJECT=dunbar-mobile`, `SENTRY_AUTH_TOKEN`.
+3. Keep the upload non-fatal — a failed upload must never abort a publish that has already shipped.
+
+Sequence it deliberately with its own verification. Half-wiring it is worse than leaving it off,
+because a successful-looking upload stops anyone from asking why reports are unreadable.
 
 ## The Settings toggle
 
