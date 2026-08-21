@@ -16,6 +16,26 @@ export const SETTINGS_DEFAULTS = {
   // makes the merge's local-wins rule protect it: an absent key is the one case `unionByKey` fills
   // from the peer. See the seeding note in `data/device-local-settings.ts`.
   location_priming_declined: '0',
+  // ── RESUME CURSORS, seeded for the same reason and by a stricter rule ──────────────────────────
+  //
+  // Each of these is a device-local cursor into work only THIS device can have done. Adopting a
+  // peer's value doesn't merely mislead a screen, it makes the device conclude it already scanned a
+  // range it never scanned, and skip it — permanently and silently, because nothing ever revisits a
+  // passed cursor. Classification already keeps them out of what this device SENDS, but stripping is
+  // done by the sender: a Mac on a build older than its own device-local list still serves the row,
+  // and `mergeSettings` has no incoming filter. Seeding removes the absence `unionByKey` fills, so
+  // the protection lands from the phone alone.
+  //
+  // The sentinel is '' and NOT '0', and that distinction is the whole safety argument. All three
+  // readers express "no cursor yet" as a FALSY guard (`if (s)` / `s ? Number(s) : fallback`), so ''
+  // takes the identical branch to an absent row. '0' is a non-empty string and therefore TRUTHY: it
+  // would parse as a real epoch position and read as "scanned through 1970". For
+  // `cal_backfill_through` that is not a near-miss but the exact bug being closed — the first step
+  // would compute `chunkStart <= floor`, set `cal_backfill_done`, and retire the whole 10-year
+  // backfill having scanned nothing. See `seed.resume-cursors.test.ts`.
+  cal_backfill_through: '',
+  cal_sync_through: '',
+  info_requests_last_pull: '',
 } as const;
 
 function alreadySeeded(): boolean {

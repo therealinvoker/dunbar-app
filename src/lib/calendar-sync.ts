@@ -46,8 +46,13 @@ const BACKGROUND_INTERVAL_MIN = 15;
 
 // Persisted cursors (settings table).
 const KEY_PERM = 'cal_perm'; // 'granted' once the user has approved access
-const KEY_SYNC_THROUGH = 'cal_sync_through'; // forward sync upper bound (ms)
-const KEY_BACKFILL_THROUGH = 'cal_backfill_through'; // oldest point scanned so far (ms)
+/**
+ * Forward sync upper bound (ms). Exported ONLY so `seed.ts`'s default can be pinned to it — the
+ * cursor is otherwise module-private, and a reader outside this file would be a bug.
+ */
+export const KEY_SYNC_THROUGH = 'cal_sync_through';
+/** Oldest point scanned so far (ms). Exported for the same single reason as {@link KEY_SYNC_THROUGH}. */
+export const KEY_BACKFILL_THROUGH = 'cal_backfill_through';
 const KEY_BACKFILL_DONE = 'cal_backfill_done'; // '1' when history is fully covered
 
 function clamp01(n: number): number {

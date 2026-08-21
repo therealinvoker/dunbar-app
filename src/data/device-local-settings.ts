@@ -69,7 +69,20 @@
  * unilaterally, and without waiting on the other platform's release. It is not a substitute for
  * classification (which is what stops this device exporting the row, and what the byte paths key off),
  * but for a never-seeded key admitted on bar 3 it is the half that protects the user today.
- * `location_priming_declined` is seeded to '0' for exactly this reason.
+ * `location_priming_declined` is seeded to '0' for exactly this reason, and the three RESUME CURSORS
+ * (`cal_backfill_through`, `cal_sync_through`, `info_requests_last_pull`) to '' — see below.
+ *
+ * WHICH SEED VALUE IS SAFE IS A PER-KEY QUESTION, decided at the key's READERS, not by analogy. The
+ * bar is that the seeded value must be indistinguishable from ABSENT to every one of them, and it is
+ * easy to clear for a flag and easy to fail for a cursor. `location_priming_declined` could take '0'
+ * because its only reader tests `=== '1'`. A cursor is parsed, so the same '0' would not read as
+ * "unset" — it would read as a real epoch position, and `cal_backfill_through` would mark its whole
+ * ten-year walk complete on the first step, having scanned nothing. What makes '' safe for all three
+ * cursors is that each reader spells "no cursor yet" as a FALSY guard (`if (s)`,
+ * `s ? Number(s) : fallback`), and '' takes the same branch as a missing row. A key whose readers
+ * offered no such value would be one to leave UNSEEDED rather than to force: the classification still
+ * stands, and a wrong sentinel is a worse bug than the absence it closes. Proven at the readers in
+ * `lib/calendar-sync.cursor-seed.test.ts` and `data/seed.resume-cursors.test.ts`.
  *
  * MIRRORED ON THE DESKTOP at `dunbar-desktop/lib/deviceLocalSettings.js`, which is plain Node and cannot
  * import this TS — the same arrangement as `snapshotDigest`/`readSnapshotJson`. The two lists MUST stay
@@ -99,7 +112,9 @@ export const DEVICE_LOCAL_SETTING_KEYS: readonly string[] = [
   // independently documents it as per-device: adopting a peer's count would replay or suppress first-run
   // hints on the wrong device.
   'app_run_count',
-  // Resume cursor for THIS device's calendar backfill walk (oldest point scanned).
+  // Resume cursor for THIS device's calendar backfill walk (oldest point scanned). SEEDED to '' —
+  // adopting a peer's value resumes the walk at the Mac's oldest point, so the history between it and
+  // this phone's real position is never imported.
   'cal_backfill_through',
   // The birthday-titled events seen on THIS device's calendars (`CAL_BIRTHDAY_EVENTS_KEY` in
   // `lib/google-calendar.ts`), read by the desktop Assistant's birthday miner. Per-device for the same
@@ -122,12 +137,15 @@ export const DEVICE_LOCAL_SETTING_KEYS: readonly string[] = [
   // is written once per connected account at the END of each `importGoogleCalendar` run, unconditionally,
   // even when the import found nothing.
   'cal_last_import_diag',
-  // Resume cursor for THIS device's calendar walk (forward bound).
+  // Resume cursor for THIS device's calendar walk (forward bound). SEEDED to '', same failure as its
+  // backfill sibling on the other bound.
   'cal_sync_through',
   // Throttle cursor for THIS device's address-book auto-import.
   'contacts_last_sync',
   // Throttle cursor for THIS device's answered-info-request poll. The one that advances on EVERY
   // foreground, which is what made the digest treadmill perpetual rather than merely occasional.
+  // SEEDED to '' — adopting a peer's value lands this device inside the throttle window, so answers
+  // that arrived while only the Mac was polling are never pulled.
   'info_requests_last_pull',
   // Which nudge title THIS device last used, so the next one doesn't repeat it.
   'last_nudge_variant',
