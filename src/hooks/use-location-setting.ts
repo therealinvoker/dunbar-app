@@ -2,7 +2,7 @@ import * as Location from 'expo-location';
 import { useCallback, useEffect, useState } from 'react';
 import { Linking, Platform } from 'react-native';
 
-import { deleteSetting } from '@/data/repository';
+import { setSetting } from '@/data/repository';
 import { useSurfaceVisible } from '@/hooks/use-surface-visible';
 import {
   LOCATION_PRIMING_DECLINED_KEY,
@@ -83,7 +83,13 @@ export function useLocationSetting(): LocationSetting {
     void (async () => {
       // Clear the decline FIRST, so the add flow primes again even if the user
       // dismisses the system dialog without deciding.
-      await deleteSetting(LOCATION_PRIMING_DECLINED_KEY);
+      //
+      // Written as '0' rather than DELETED. The only reader tests `=== '1'`, so the two are the same
+      // to the add flow — but they are not the same to the merge. Deleting the row restores the
+      // ABSENCE that `SETTINGS_DEFAULTS` seeds this key to eliminate, and absent is the one case
+      // `unionByKey` fills from the peer, so a Mac on a build that predates the device-local filter
+      // could re-seed '1' at the next merge. See the seeding note in `data/device-local-settings.ts`.
+      await setSetting(LOCATION_PRIMING_DECLINED_KEY, '0');
       try {
         const requested = await Location.requestForegroundPermissionsAsync();
         if (!requested) return;

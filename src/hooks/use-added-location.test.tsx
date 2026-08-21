@@ -164,10 +164,19 @@ describe('useAddedLocation', () => {
     expect(mockSaveAddedLocation).not.toHaveBeenCalled();
   });
 
-  it('should prime again once Settings has cleared the decline', async () => {
-    // The recovery the Settings row exists for: `deleteSetting` leaves the read undefined, and
-    // because "Not now" returned before `requestForegroundPermissionsAsync` the OS prompt is
-    // still unspent — so the soft-ask is offered again rather than skipped forever.
+  // The recovery the Settings row exists for: clearing the decline leaves the read NOT-'1', and
+  // because "Not now" returned before `requestForegroundPermissionsAsync` the OS prompt is still
+  // unspent — so the soft-ask is offered again rather than skipped forever.
+  //
+  // Run over both cleared representations because they must stay interchangeable HERE, at the only
+  // reader. Settings writes '0' (keeping the row present so the merge's local-wins rule protects it);
+  // `undefined` is the absent row a pre-seed install still has. This reader tests `=== '1'`, so it
+  // cannot tell them apart — which is the whole licence for seeding the key and for writing '0'
+  // instead of deleting. If this ever forks, both of those decisions are unsafe.
+  it.each([
+    ['0 — what Settings ▸ Privacy ▸ Location now writes', '0' as string | undefined],
+    ['absent — a row never seeded, or deleted by an older build', undefined],
+  ])('should prime again once the decline reads as cleared (%s)', async (_label, cleared) => {
     mockGetForeground.mockResolvedValue({ status: 'undetermined', canAskAgain: true });
     mockGetSettingSync.mockReturnValue('1');
 
@@ -179,7 +188,7 @@ describe('useAddedLocation', () => {
 
     expect(modalVisible(tree)).toBe(false);
 
-    mockGetSettingSync.mockReturnValue(undefined); // Settings ▸ Privacy ▸ Location turned on
+    mockGetSettingSync.mockReturnValue(cleared);
     act(() => {
       void box.capture!('p-after-clear');
     });

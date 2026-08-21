@@ -16,10 +16,12 @@ jest.mock('expo-location', () => ({
   requestForegroundPermissionsAsync: () => mockRequestForeground(),
 }));
 
-// The only repository call the row makes: clearing the soft-ask decline.
-const mockDeleteSetting = jest.fn();
+// The only repository call the row makes: clearing the soft-ask decline. It writes '0' rather than
+// deleting, so the row stays PRESENT and the merge's local-wins rule keeps protecting it — see the
+// comment on the write itself.
+const mockSetSetting = jest.fn();
 jest.mock('@/data/repository', () => ({
-  deleteSetting: (k: string) => mockDeleteSetting(k),
+  setSetting: (k: string, v: string) => mockSetSetting(k, v),
 }));
 
 const box: { setting: LocationSetting | null } = { setting: null };
@@ -52,7 +54,7 @@ describe('useLocationSetting', () => {
     __resetSurfaceVisibilityForTest();
     mockGetForeground.mockReset();
     mockRequestForeground.mockReset();
-    mockDeleteSetting.mockReset().mockResolvedValue(undefined);
+    mockSetSetting.mockReset().mockResolvedValue(undefined);
     openSettings = jest.spyOn(Linking, 'openSettings').mockResolvedValue(undefined);
   });
 
@@ -118,11 +120,11 @@ describe('useLocationSetting', () => {
 
       // Both halves matter: clearing alone would make the user go add a contact to find out
       // whether it worked, and asking alone would leave the add flow still suppressed.
-      expect(mockDeleteSetting).toHaveBeenCalledWith('location_priming_declined');
+      expect(mockSetSetting).toHaveBeenCalledWith('location_priming_declined', '0');
       expect(mockRequestForeground).toHaveBeenCalledTimes(1);
       // And in that order: a dialog dismissed without a decision must still leave the
       // add flow free to prime again, which only holds if the clear already landed.
-      expect(mockDeleteSetting.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(mockSetSetting.mock.invocationCallOrder[0]).toBeLessThan(
         mockRequestForeground.mock.invocationCallOrder[0],
       );
       // The prompt is the whole point here — this state must NOT deep-link.
@@ -166,7 +168,7 @@ describe('useLocationSetting', () => {
       await flush();
 
       // The flag is cleared first on purpose, so the add flow primes again either way.
-      expect(mockDeleteSetting).toHaveBeenCalledWith('location_priming_declined');
+      expect(mockSetSetting).toHaveBeenCalledWith('location_priming_declined', '0');
       expect(box.setting?.state).toBe('ask');
     });
   });
@@ -183,7 +185,7 @@ describe('useLocationSetting', () => {
 
       expect(openSettings).toHaveBeenCalledTimes(1);
       // No second local "capture enabled" flag that could disagree with the OS.
-      expect(mockDeleteSetting).not.toHaveBeenCalled();
+      expect(mockSetSetting).not.toHaveBeenCalled();
       expect(mockRequestForeground).not.toHaveBeenCalled();
     });
 
