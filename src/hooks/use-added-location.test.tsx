@@ -145,13 +145,13 @@ describe('useAddedLocation', () => {
     expect(mockRequestForeground).not.toHaveBeenCalled();
     expect(mockGetCurrentPosition).not.toHaveBeenCalled();
     expect(mockSaveAddedLocation).not.toHaveBeenCalled();
-    // Decline persisted so we never auto-prime again.
+    // The first decline counted, which is already this flow's whole cap — it never primes again.
     expect(mockSetSetting).toHaveBeenCalledWith('location_priming_declined', '1');
   });
 
   it('should not re-prompt once the user has previously declined', async () => {
     mockGetForeground.mockResolvedValue({ status: 'undetermined', canAskAgain: true });
-    mockGetSettingSync.mockReturnValue('1'); // a prior "Not now"
+    mockGetSettingSync.mockReturnValue('1'); // one prior "Not now" — this flow's cap
 
     const tree = mount();
     await act(async () => {
@@ -164,19 +164,40 @@ describe('useAddedLocation', () => {
     expect(mockSaveAddedLocation).not.toHaveBeenCalled();
   });
 
-  // The recovery the Settings row exists for: clearing the decline leaves the read NOT-'1', and
+  // The add flow stops at ONE decline and must keep stopping as the shared count climbs past it
+  // for the Where explainer's benefit. The reader this replaced tested `=== '1'`, so it would have
+  // read every value here as "never declined" and started priming again mid-task.
+  it.each([['2'], ['3'], ['9']])(
+    'should stay retired at a decline count of %s, not just at exactly one',
+    async (stored) => {
+      mockGetForeground.mockResolvedValue({ status: 'undetermined', canAskAgain: true });
+      mockGetSettingSync.mockReturnValue(stored);
+
+      const tree = mount();
+      await act(async () => {
+        await box.capture!('p-counted');
+      });
+      await flush();
+
+      expect(modalVisible(tree)).toBe(false);
+      expect(mockRequestForeground).not.toHaveBeenCalled();
+    },
+  );
+
+  // The recovery the Settings row exists for: resetting the count leaves the read at zero, and
   // because "Not now" returned before `requestForegroundPermissionsAsync` the OS prompt is still
   // unspent — so the soft-ask is offered again rather than skipped forever.
   //
-  // Run over both cleared representations because they must stay interchangeable HERE, at the only
-  // reader. Settings writes '0' (keeping the row present so the merge's local-wins rule protects it);
-  // `undefined` is the absent row a pre-seed install still has. This reader tests `=== '1'`, so it
-  // cannot tell them apart — which is the whole licence for seeding the key and for writing '0'
-  // instead of deleting. If this ever forks, both of those decisions are unsafe.
+  // Run over both cleared representations because they must stay interchangeable at every reader.
+  // Settings writes '0' (keeping the row present so the merge's local-wins rule protects it);
+  // `undefined` is the absent row a pre-seed install still has. `parseDeclineCount` scores both
+  // zero — which is the whole licence for seeding the key, for writing '0' instead of deleting,
+  // and for widening the flag to a count without a migration. If this ever forks, all three are
+  // unsafe.
   it.each([
     ['0 — what Settings ▸ Privacy ▸ Location now writes', '0' as string | undefined],
     ['absent — a row never seeded, or deleted by an older build', undefined],
-  ])('should prime again once the decline reads as cleared (%s)', async (_label, cleared) => {
+  ])('should prime again once the decline count reads as cleared (%s)', async (_label, cleared) => {
     mockGetForeground.mockResolvedValue({ status: 'undetermined', canAskAgain: true });
     mockGetSettingSync.mockReturnValue('1');
 

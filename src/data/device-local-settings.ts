@@ -75,7 +75,9 @@
  * WHICH SEED VALUE IS SAFE IS A PER-KEY QUESTION, decided at the key's READERS, not by analogy. The
  * bar is that the seeded value must be indistinguishable from ABSENT to every one of them, and it is
  * easy to clear for a flag and easy to fail for a cursor. `location_priming_declined` could take '0'
- * because its only reader tests `=== '1'`. A cursor is parsed, so the same '0' would not read as
+ * because it is a decline COUNT and `parseDeclineCount` scores '0' and absent identically — which is
+ * also why widening it from a '0'/'1' flag needed no migration: the seeded value was already the
+ * count it now means. A cursor is parsed too, but the same '0' would not read as
  * "unset" — it would read as a real epoch position, and `cal_backfill_through` would mark its whole
  * ten-year walk complete on the first step, having scanned nothing. What makes '' safe for all three
  * cursors is that each reader spells "no cursor yet" as a FALSY guard (`if (s)`,
@@ -149,15 +151,16 @@ export const DEVICE_LOCAL_SETTING_KEYS: readonly string[] = [
   'info_requests_last_pull',
   // Which nudge title THIS device last used, so the next one doesn't repeat it.
   'last_nudge_variant',
-  // Whether the user waved off the add-a-contact location soft-ask ON THIS DEVICE
+  // How many times the user has waved off the location soft-ask ON THIS DEVICE
   // (`LOCATION_PRIMING_DECLINED_KEY` in `lib/added-location.ts`). Admitted on bar 3, not bar 2: it is a
-  // one-shot user-driven flag that never churns, but it is a PERMISSION decision, and a permission is a
-  // property of one device's OS. It also gates a prompt iOS will surface EXACTLY ONCE — the decline path
-  // returns before `requestForegroundPermissionsAsync`, so a declining device leaves its system prompt
-  // unspent. Adopting a peer's decline therefore silently burns a capability the adopting device still
-  // has and its user never waived: pair a NEW iPhone to an existing Mac and the flag arrives in the first
-  // sync, so that phone never primes despite never having been asked. The Mac cannot even hold a
-  // meaningful value of its own — `useAddedLocation` opens with `if (!isNative) return`, so the desktop
+  // user-driven count that ticks at most a handful of times and never churns, but it is a PERMISSION
+  // decision, and a permission is a property of one device's OS. It also gates a prompt iOS will surface
+  // EXACTLY ONCE — the decline path returns before `requestForegroundPermissionsAsync`, so a declining
+  // device leaves its system prompt unspent. Adopting a peer's declines therefore silently burns a
+  // capability the adopting device still has and its user never waived: pair a NEW iPhone to an existing
+  // Mac and the count arrives in the first sync, so that phone never primes despite never having been
+  // asked. The Mac cannot even hold a meaningful value of its own — both writers are gated on native
+  // (`useAddedLocation` and `useWhereLocationHint` open with the same platform check), so the desktop
   // never writes this key and only ever carries a copy the phone pushed. Also SEEDED to '0' (see the
   // seeding note above), which is what closes that pairing case without waiting on a desktop release.
   'location_priming_declined',

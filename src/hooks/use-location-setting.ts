@@ -81,14 +81,18 @@ export function useLocationSetting(): LocationSetting {
       return;
     }
     void (async () => {
-      // Clear the decline FIRST, so the add flow primes again even if the user
-      // dismisses the system dialog without deciding.
+      // Reset the decline COUNT first, so the add flow and the Where explainer both
+      // prime again even if the user dismisses the system dialog without deciding.
+      // Turning the row on is the most explicit "yes" the user can give; it would be
+      // perverse to leave a tally of old refusals still suppressing the offer.
       //
-      // Written as '0' rather than DELETED. The only reader tests `=== '1'`, so the two are the same
-      // to the add flow — but they are not the same to the merge. Deleting the row restores the
-      // ABSENCE that `SETTINGS_DEFAULTS` seeds this key to eliminate, and absent is the one case
-      // `unionByKey` fills from the peer, so a Mac on a build that predates the device-local filter
-      // could re-seed '1' at the next merge. See the seeding note in `data/device-local-settings.ts`.
+      // Written as '0' rather than DELETED. Every reader runs it through
+      // `parseDeclineCount`, which answers 0 for '0' and for absent alike — but the two
+      // are not the same to the merge. Deleting the row restores the ABSENCE that
+      // `SETTINGS_DEFAULTS` seeds this key to eliminate, and absent is the one case
+      // `unionByKey` fills from the peer, so a Mac on a build that predates the
+      // device-local filter could re-seed a decline at the next merge. See the seeding
+      // note in `data/device-local-settings.ts`.
       await setSetting(LOCATION_PRIMING_DECLINED_KEY, '0');
       try {
         const requested = await Location.requestForegroundPermissionsAsync();

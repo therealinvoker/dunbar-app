@@ -26,7 +26,7 @@
         "NSContactsUsageDescription": "Dunbar uses your contacts to map the people in your circles. Your contacts never leave your device.",
         "NSCalendarsUsageDescription": "Dunbar reads your calendar to count meet-ups with people you care about. Event details never leave your device.",
         "NSCalendarsFullAccessUsageDescription": "Dunbar reads your calendar to count meet-ups with people you care about. Event details never leave your device.",
-        "NSLocationWhenInUseUsageDescription": "Dunbar notes where you are when you add a contact by hand, so they show up on your Where map and in place searches. One reading at that moment, accurate to about a hundred metres, never in the background. If you pair a Mac it syncs straight there over your own network, and it is never sent to a mapping or search service.",
+        "NSLocationWhenInUseUsageDescription": "Dunbar notes where you are when you add a contact by hand, so searching that place on the Where tab lists them. One reading at that moment, accurate to about a hundred metres, never in the background. If you pair a Mac it syncs straight there over your own network, and it is never sent to a mapping or search service.",
         "NSLocalNetworkUsageDescription": "Dunbar finds and connects to your Mac on your Wi-Fi to sync devices and import your Messages export. Nothing leaves your local network.",
         "NSBonjourServices": [
           "_dunbarsync._tcp"
@@ -153,7 +153,7 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Dunbar notes where you are when you add a contact by hand, so they show up on your Where map and in place searches. One reading at that moment, accurate to about a hundred metres, never in the background. If you pair a Mac it syncs straight there over your own network, and it is never sent to a mapping or search service.",
+          "locationWhenInUsePermission": "Dunbar notes where you are when you add a contact by hand, so searching that place on the Where tab lists them. One reading at that moment, accurate to about a hundred metres, never in the background. If you pair a Mac it syncs straight there over your own network, and it is never sent to a mapping or search service.",
           "isAndroidBackgroundLocationEnabled": false,
           "isAndroidForegroundServiceEnabled": false
         }

@@ -19,6 +19,7 @@ jest.mock('@/lib/forward-geocode', () => ({
 }));
 
 const CALGARY = { lat: 51.0456, lng: -114.0575 };
+const CALGARY_BOUNDS = { south: 50.8425, north: 51.2124, west: -114.3157, east: -113.859 };
 
 beforeEach(() => {
   mockGeocodeAsync.mockReset();
@@ -34,7 +35,7 @@ describe('geocodeQuery', () => {
 
     const result = await geocodeQuery('Calgary');
 
-    expect(result).toEqual(CALGARY);
+    expect(result).toEqual({ ...CALGARY, bounds: null });
     expect(mockForwardGeocode).toHaveBeenCalledWith('Calgary');
   });
 
@@ -43,7 +44,9 @@ describe('geocodeQuery', () => {
 
     const result = await geocodeQuery('Calgary');
 
-    expect(result).toEqual(CALGARY);
+    // CLGeocoder reports a point only — the native path can never carry an extent,
+    // which is why `bounds === null` is the everyday outcome on a phone.
+    expect(result).toEqual({ ...CALGARY, bounds: null });
     expect(mockForwardGeocode).not.toHaveBeenCalled();
   });
 
@@ -53,8 +56,20 @@ describe('geocodeQuery', () => {
 
     const result = await geocodeQuery('Calgary');
 
-    expect(result).toEqual(CALGARY);
+    expect(result).toEqual({ ...CALGARY, bounds: null });
     expect(mockForwardGeocode).toHaveBeenCalledWith('Calgary');
+  });
+
+  it("should carry the fallback geocoder's bounding box through to the caller", async () => {
+    // Nominatim (the fallback) DOES return an extent — the only path that can — and
+    // it must survive, since it is what lets a stamp be matched against the place
+    // itself instead of a radius around its centroid.
+    mockGeocodeAsync.mockRejectedValue(new Error('unavailable'));
+    mockForwardGeocode.mockResolvedValue({ ...CALGARY, bounds: CALGARY_BOUNDS });
+
+    const result = await geocodeQuery('Calgary');
+
+    expect(result).toEqual({ ...CALGARY, bounds: CALGARY_BOUNDS });
   });
 
   it('should return null for a non-geocodable (virtual/placeholder) query without geocoding', async () => {

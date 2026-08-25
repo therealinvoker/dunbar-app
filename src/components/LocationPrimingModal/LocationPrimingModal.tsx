@@ -29,6 +29,14 @@ type Props = {
  * next native build onward: this sheet is JS and ships by OTA, while that reason
  * is baked into the installed binary, so between builds the two can diverge and
  * this one is the corrected side.
+ *
+ * Two claims are deliberately absent and must not come back. A stamp puts nobody on
+ * the MAP: `searchDisplayMarkers` in `(tabs)/where.tsx` builds its markers from the
+ * meet-up places plus the searched pin and never reads `locationResults.people`, so
+ * a stamped person reaches the avatar strip and nothing else. And the stamp is not
+ * where you MET them — it is where you were standing when you typed their name, which
+ * is only the same place if you add them on the spot. The copy says so, because a
+ * user who does not know that cannot use the feature correctly.
  */
 export function LocationPrimingModal({ visible, onAllow, onDismiss }: Props) {
   const styles = useThemedStyles(makeStyles);
@@ -41,14 +49,15 @@ export function LocationPrimingModal({ visible, onAllow, onDismiss }: Props) {
       accessibilityViewIsModal>
       <View style={styles.backdrop}>
         <View style={styles.card} accessibilityViewIsModal>
-          <Eyebrow style={styles.eyebrow}>Where you meet</Eyebrow>
+          <Eyebrow style={styles.eyebrow}>Where you added them</Eyebrow>
           <Title style={styles.title}>Remember where you add people</Title>
           <Body style={styles.body}>
-            Dunbar can note where you are when you add someone, so they show up on your Where
-            map and in place searches — like finding everyone you met in Cannes.
+            Dunbar can note where you are the moment you add someone by hand. Search that place
+            on the Where tab later and they’ll be listed with anyone you met there.
           </Body>
           <Body style={styles.body}>
-            It’s optional. Dunbar takes one reading the moment you add someone — accurate to
+            It records where you were standing, not where you met — so it only tells you
+            something if you add people on the spot. One reading at that moment, accurate to
             about a hundred metres, and it never tracks you in the background.
           </Body>
           <Body style={styles.body}>

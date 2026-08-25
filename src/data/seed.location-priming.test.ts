@@ -17,7 +17,12 @@
 import type { SettingRow } from '@/data/schema';
 import type { DbSnapshot } from '@/lib/db-merge';
 import { mergeDatabases } from '@/lib/db-merge';
-import { LOCATION_PRIMING_DECLINED_KEY, nextPrimingAction } from '@/lib/added-location';
+import {
+  ADD_FLOW_DECLINE_CAP,
+  LOCATION_PRIMING_DECLINED_KEY,
+  nextPrimingAction,
+  parseDeclineCount,
+} from '@/lib/added-location';
 import { hasSnapshotDelta } from '@/lib/paired-sync';
 
 import { SETTINGS_DEFAULTS } from './seed';
@@ -48,17 +53,18 @@ describe('SETTINGS_DEFAULTS — the location soft-ask decline', () => {
   });
 
   it("should seed a value that reads as NOT declined, so '0' and absent behave identically", () => {
-    // The only reader is `getSettingSync(...) === '1'`. Seeding must not itself suppress the soft-ask —
-    // that would trade the sync bug for a worse one, silently, on every fresh install.
-    const seeded = byKey(freshInstallSettings())[LOCATION_PRIMING_DECLINED_KEY] === '1';
-    const absent = undefined === '1';
+    // Every reader goes through `parseDeclineCount`. Seeding must not itself suppress the soft-ask —
+    // that would trade the sync bug for a worse one, silently, on every fresh install. This is also
+    // the licence the '0'→count widening rode in on: the seeded flag was already a valid zero count.
+    const seeded = parseDeclineCount(byKey(freshInstallSettings())[LOCATION_PRIMING_DECLINED_KEY]);
+    const absent = parseDeclineCount(undefined);
 
-    expect(seeded).toBe(false);
+    expect(seeded).toBe(0);
     expect(seeded).toBe(absent);
     expect(
       nextPrimingAction({
         permission: { status: 'undetermined', canAskAgain: true },
-        declined: seeded,
+        declined: seeded >= ADD_FLOW_DECLINE_CAP,
       }),
     ).toBe('prime');
   });

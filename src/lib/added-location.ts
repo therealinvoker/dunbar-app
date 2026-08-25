@@ -2,21 +2,57 @@
  * Pure decision logic for the "stamp where a contact was added" flow and its
  * pre-permission priming (soft-ask). Framework-agnostic and side-effect-free —
  * no expo-location, no database, no React — so the branching is unit-testable in
- * isolation. The hook (`use-added-location`) wires these decisions to the real
- * permission API, the priming modal, and the repository patch.
+ * isolation. Three hooks wire these decisions to the real permission API, the
+ * priming modal and the repository patch: `use-added-location` (the add flow),
+ * `use-location-setting` (Settings ▸ Privacy ▸ Location) and
+ * `use-where-location-hint` (the Where empty-place explainer). Every threshold they
+ * share lives here rather than in any one of them.
  */
 
 /**
- * Settings key persisting that the user explicitly declined the location soft-ask
- * ("Not now"). Once set we NEVER auto-prime again — a soft-ask that keeps coming
- * back defeats its purpose. Settings ▸ Privacy ▸ Location is the way back: turning
- * that row on clears this key and asks the OS immediately. Stored as the string '1'.
+ * Settings key counting how many times the user has declined the location soft-ask
+ * ("Not now"). Settings ▸ Privacy ▸ Location is the way back from any count: turning
+ * that row on resets it to '0' and asks the OS immediately.
+ *
+ * Two callers read it against DIFFERENT caps ({@link ADD_FLOW_DECLINE_CAP},
+ * {@link WHERE_HINT_DECLINE_CAP}) because they cost the user different amounts — see
+ * each constant. Stored as a decimal string; it began as a '0'/'1' flag, and both of
+ * those are already valid counts, so widening it needed no data migration. Everything
+ * else a stored value could be is handled at the read — see {@link parseDeclineCount}.
  *
  * DEVICE-LOCAL (`data/device-local-settings.ts`): a permission decision belongs to
  * one device's OS, and the decline path leaves that device's one-shot system prompt
  * unspent, so a peer must never adopt it.
  */
 export const LOCATION_PRIMING_DECLINED_KEY = 'location_priming_declined';
+
+/**
+ * Declines the ADD-CONTACT flow tolerates before it stops priming. One: that soft-ask
+ * arrives unbidden in the middle of a task the user started for another reason, so a
+ * single "Not now" is a complete answer and asking twice is nagging.
+ */
+export const ADD_FLOW_DECLINE_CAP = 1;
+
+/**
+ * Declines the Where empty-place explainer tolerates. Three, because it costs less to
+ * refuse: it is an inline line on a card, not a modal, and it only appears on a place
+ * the user deliberately searched. Ignoring it is a glance rather than an interruption,
+ * so it is worth a couple more chances to land — but it must still end, hence a cap.
+ */
+export const WHERE_HINT_DECLINE_CAP = 3;
+
+/**
+ * Read the stored decline count. Absent, empty, non-numeric and negative all mean
+ * ZERO, so a value this flow never wrote can only fail toward asking rather than
+ * toward silently suppressing the feature forever. Fractions floor, keeping the
+ * `>= cap` comparisons whole.
+ */
+export function parseDeclineCount(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.floor(parsed);
+}
 
 /**
  * The subset of an `expo-location` permission response this flow cares about.
@@ -88,6 +124,36 @@ export function locationRowState(permission: PermissionState): LocationRowState 
   if (permission.status === 'granted') return 'granted';
   if (permission.status === 'denied' || !permission.canAskAgain) return 'blocked';
   return 'ask';
+}
+
+/**
+ * What the Where tab's empty searched-place card ("No meet-ups here yet.") should
+ * offer alongside that line, given the live permission and the decline count:
+ *
+ *   - `none`     — say nothing. Already granted (there is no offer left to make),
+ *     the permission read hasn't landed yet, or the user has declined
+ *     {@link WHERE_HINT_DECLINE_CAP} times and is done being asked.
+ *   - `prime`    — the system prompt is UNSPENT: offer the explainer, which opens the
+ *     soft-ask. The OS prompt only ever fires from inside that, never from this card
+ *     directly — an unexplained permission dialog on a search result is exactly what
+ *     this hint exists to prevent.
+ *   - `settings` — the prompt is SPENT, so a soft-ask would lead to a dialog the OS
+ *     suppresses. Deep-link iOS Settings instead, as the Settings row does.
+ *
+ * The cap gates only `prime`. `settings` is a statement about a state the user built
+ * deliberately (they accepted a soft-ask, then refused the system dialog) plus its one
+ * repair route, and the two barely co-occur anyway: reaching `blocked` runs through
+ * either the modal or the Settings row, and the row resets the count on its way past.
+ */
+export type WhereLocationHint = 'none' | 'prime' | 'settings';
+
+export function whereLocationHint(input: {
+  state: LocationRowState | null;
+  declineCount: number;
+}): WhereLocationHint {
+  if (input.state === null || input.state === 'granted') return 'none';
+  if (input.state === 'blocked') return 'settings';
+  return input.declineCount >= WHERE_HINT_DECLINE_CAP ? 'none' : 'prime';
 }
 
 /** Default cap for the one-shot position fix so add-flow follow-up never hangs. */

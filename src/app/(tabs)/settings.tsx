@@ -555,13 +555,17 @@ const PRIVACY_SUB_DESKTOP =
  * decliner a trip to iOS Settings would be worse than useless — iOS lists an app
  * there only once it has actually requested, so they would arrive at a screen with
  * no Dunbar row on it.
+ *
+ * None of the three says "map", and none should. A stamp surfaces the person in the
+ * avatar strip of a Where place search; `searchDisplayMarkers` never reads
+ * `locationResults.people`, so it never becomes a pin.
  */
 const LOCATION_ROW_SUB: Record<LocationRowState, string> = {
   granted:
-    'Adding a contact by hand notes where you are, to about a hundred metres, so they show up on your Where map. Tap to change this in iOS Settings.',
-  ask: 'Note where you are when you add a contact by hand, to about a hundred metres, so they show up on your Where map. iOS will ask you to confirm.',
+    'Adding a contact by hand notes where you are, to about a hundred metres. Search that place on the Where tab and they’ll be listed there. Tap to change this in iOS Settings.',
+  ask: 'Note where you are when you add a contact by hand, to about a hundred metres, so searching that place on the Where tab lists them. iOS will ask you to confirm.',
   blocked:
-    'Location is off for Dunbar, so contacts you add by hand aren’t placed on your Where map. Tap to turn it back on in iOS Settings.',
+    'Location is off for Dunbar, so contacts you add by hand aren’t tied to a place. Tap to turn it back on in iOS Settings.',
 };
 
 /**

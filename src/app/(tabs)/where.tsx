@@ -56,6 +56,7 @@ import { useFocusedCity } from '@/hooks/use-focused-city';
 import { useFriendsHere } from '@/hooks/use-friends-here';
 import { useLargestCity } from '@/hooks/use-largest-city';
 import { useViewportCities } from '@/hooks/use-viewport-cities';
+import { useWhereLocationHint } from '@/hooks/use-where-location-hint';
 import { showSuccessToast, showErrorToast, showInfoPill } from '@/hooks/use-success-toast';
 import { showUndoToast } from '@/hooks/use-undo-toast';
 import { useCircleColors, useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
@@ -81,6 +82,7 @@ import {
   writeCardCollapsedSync,
 } from '@/lib/where-card-memory';
 import {
+  locationResultsSummary,
   locationSearchResults,
   type LocationSearchResult,
 } from '@/lib/where-location-search';
@@ -98,6 +100,7 @@ import {
   shouldShowWhereSliderHint,
   WHERE_SLIDER_HINT_FLAG_KEY,
 } from '@/lib/where-slider-hint';
+import type { WhereLocationHint } from '@/lib/added-location';
 import { IN_THIS_AREA_LABEL } from '@/lib/viewport-cities';
 // TEMPORARY (cold-start / bottom-nav diagnostic): log this tab's first commit +
 // the span since the last tab press. No-op when `UNDO_DEBUG` is off.
@@ -273,6 +276,39 @@ export default function Where(): React.ReactNode {
   );
 }
 
+/**
+ * The location explainer offered beneath "No meet-ups here yet.", per
+ * `whereLocationHint`. Two states, because the routes out of them differ — see
+ * the Settings row's `LOCATION_ROW_SUB`, which splits for the same reason.
+ *
+ * Every line here is constrained by what a stamp actually is, and each constraint has
+ * already been got wrong once:
+ *
+ *   - It does NOT put anyone on the map. `searchDisplayMarkers` builds its markers
+ *     from the result meet-ups plus the searched pin and never reads the people lists,
+ *     so a stamped person reaches the "Added here" avatar strip and nothing else.
+ *   - It does NOT record where you met someone — it records where you were standing
+ *     when you typed their name.
+ *   - It does NOT act RETROACTIVELY, which is the tempting lie in this particular
+ *     spot: the user is looking at an empty card and the offer cannot fill it. Saying
+ *     so plainly is the difference between an explainer and a bait.
+ */
+const LOCATION_HINT_COPY: Record<
+  Exclude<WhereLocationHint, 'none'>,
+  { body: string; action: string; label: string }
+> = {
+  prime: {
+    body: 'Dunbar can note where you are when you add someone by hand, so a later search like this one lists them. It can’t fill in this place — only people you add from now on.',
+    action: 'Turn on location',
+    label: 'Learn about noting where you add people',
+  },
+  settings: {
+    body: 'Location is off for Dunbar, so people you add by hand aren’t tied to a place.',
+    action: 'Turn it on in iOS Settings',
+    label: 'Turn on location in iOS Settings',
+  },
+};
+
 function WhereScreen() {
   // TEMPORARY (Where first-mount attribution): first-render-only breadcrumbs that
   // split the mount window into press→render-start (deferral + navigation),
@@ -410,6 +446,14 @@ function WhereScreen() {
   // location search by coordinate proximity so an "added in Cannes" contact shows
   // up under a Cannes search even without a calendar meet-up there.
   const addedLocations = usePeopleAddedLocations();
+  // The offer that explains why the card below might be empty: stamping is off, so
+  // nobody could have been tied to this place by hand. Renders only on the
+  // empty-searched-place card, and only while there is something left to offer.
+  const {
+    hint: locationHint,
+    activate: activateLocationHint,
+    primingModal: locationPrimingModal,
+  } = useWhereLocationHint();
 
   // Reset every place-search result as the user edits the query, so a stale
   // pin/list/empty-state never lingers over a new (unsubmitted) term.
@@ -521,11 +565,19 @@ function WhereScreen() {
         const results = locationSearchResults({
           query: q,
           coord: usableCoord,
+          // The searched place's own extent when the geocoder gave one, so a stamp
+          // matches on "inside this place" rather than a radius. Usually absent on
+          // the phone (see `geocodeQuery`), where the tight fallback applies.
+          bounds: usableCoord.bounds,
           meetups: allMeetups,
           placeCoords,
           people: addedLocations,
         });
-        if (results.meetups.length > 0 || results.people.length > 0) {
+        if (
+          results.meetups.length > 0 ||
+          results.people.length > 0 ||
+          results.stampedPeople.length > 0
+        ) {
           resetToSearchedPlace({ location: q, lat: usableCoord.lat, lng: usableCoord.lng });
           setLocationResults(results);
           setSearchNotFound(false);
@@ -1374,33 +1426,62 @@ function WhereScreen() {
             <Eyebrow style={styles.resultsTitle} numberOfLines={1}>
               Around “{searchMarker?.location}”
             </Eyebrow>
-            <Muted style={styles.resultsMeta}>
-              {`${locationResults.meetups.length} ${
-                locationResults.meetups.length === 1 ? 'meet-up' : 'meet-ups'
-              } · ${locationResults.people.length} ${
-                locationResults.people.length === 1 ? 'person' : 'people'
-              }`}
-            </Muted>
+            <Muted style={styles.resultsMeta}>{locationResultsSummary(locationResults)}</Muted>
 
+            {/* Two DIFFERENT associations, kept in labelled groups so it is never
+                ambiguous which one a face came from: people you shared a calendar
+                meet-up with near here, and people you merely ADDED while standing
+                near here. Both strips link to the person; only the first means
+                anything happened at this place. */}
             {locationResults.people.length > 0 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.peopleStrip}>
-                {locationResults.people.map((p) => (
-                  <Pressable
-                    key={p.id}
-                    onPress={() => router.push(`/person/${p.id}`)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Open ${p.name}`}
-                    style={styles.personChip}>
-                    <Avatar id={p.id} initials={p.initials} size={44} photoUri={p.photoUri} />
-                    <Muted style={styles.personChipName} numberOfLines={1}>
-                      {p.name.split(/\s+/)[0]}
-                    </Muted>
-                  </Pressable>
-                ))}
-              </ScrollView>
+              <>
+                <Muted style={styles.peopleGroupLabel}>At meet-ups here</Muted>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.peopleStrip}>
+                  {locationResults.people.map((p) => (
+                    <Pressable
+                      key={p.id}
+                      onPress={() => router.push(`/person/${p.id}`)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open ${p.name}`}
+                      style={styles.personChip}>
+                      <Avatar id={p.id} initials={p.initials} size={44} photoUri={p.photoUri} />
+                      <Muted style={styles.personChipName} numberOfLines={1}>
+                        {p.name.split(/\s+/)[0]}
+                      </Muted>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </>
+            ) : null}
+
+            {locationResults.stampedPeople.length > 0 ? (
+              <>
+                <Muted style={styles.peopleGroupLabel}>Added here</Muted>
+                <Muted style={styles.peopleGroupNote}>
+                  Where you were standing when you added them by hand — not somewhere you met.
+                </Muted>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.peopleStrip}>
+                  {locationResults.stampedPeople.map((p) => (
+                    <Pressable
+                      key={p.id}
+                      onPress={() => router.push(`/person/${p.id}`)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open ${p.name}`}
+                      style={styles.personChip}>
+                      <Avatar id={p.id} initials={p.initials} size={44} photoUri={p.photoUri} />
+                      <Muted style={styles.personChipName} numberOfLines={1}>
+                        {p.name.split(/\s+/)[0]}
+                      </Muted>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </>
             ) : null}
 
             {locationResults.meetups.map((m) => (
@@ -1482,6 +1563,24 @@ function WhereScreen() {
                   <Muted style={[styles.cardLine, styles.cardPlaceholder]} numberOfLines={1}>
                     No meet-ups here yet.
                   </Muted>
+                  {/* The one place the location offer is made: the user searched a
+                      real place and Dunbar had nothing for it, so the gap is on
+                      screen and they asked for it. `prime` opens the soft-ask —
+                      never the OS prompt directly. */}
+                  {locationHint === 'none' ? null : (
+                    <Pressable
+                      onPress={activateLocationHint}
+                      accessibilityRole="button"
+                      accessibilityLabel={LOCATION_HINT_COPY[locationHint].label}
+                      style={styles.locationHint}>
+                      <Muted style={[styles.cardLine, styles.locationHintBody]}>
+                        {LOCATION_HINT_COPY[locationHint].body}
+                      </Muted>
+                      <Body style={[styles.cardLine, styles.locationHintAction]}>
+                        {LOCATION_HINT_COPY[locationHint].action}
+                      </Body>
+                    </Pressable>
+                  )}
                 </View>
               </Card>
             </View>
@@ -1886,6 +1985,10 @@ function WhereScreen() {
           </Pressable>
         </View>
       ) : null}
+
+      {/* Mounted unconditionally, outside the branch that offers it: the soft-ask has
+          to survive the re-render its own "Allow" triggers. */}
+      {locationPrimingModal}
     </View>
   );
 }
@@ -2091,6 +2194,18 @@ const makeStyles = (c: Palette) =>
     cardPlaceholder: {
       color: c.faint,
     },
+    locationHint: {
+      marginTop: 6,
+      gap: 2,
+    },
+    locationHintBody: {
+      fontSize: 11,
+      lineHeight: 15,
+    },
+    locationHintAction: {
+      color: c.accent,
+      fontWeight: '600',
+    },
     textShadowLight: {
       textShadowColor: 'rgba(255,255,255,0.85)',
       textShadowOffset: { width: 0, height: 1 },
@@ -2140,6 +2255,14 @@ const makeStyles = (c: Palette) =>
     },
     resultsMeta: {
       fontSize: 12,
+    },
+    peopleGroupLabel: {
+      color: c.ink,
+      fontSize: 12,
+    },
+    peopleGroupNote: {
+      fontSize: 11,
+      marginTop: -2,
     },
     peopleStrip: {
       gap: Spacing.md,

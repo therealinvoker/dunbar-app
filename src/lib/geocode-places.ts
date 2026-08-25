@@ -17,6 +17,7 @@ import { forwardGeocode } from '@/lib/forward-geocode';
 import {
   isGeocodableLocation,
   isUsableCoord,
+  type LatLngBounds,
   placesNeedingGeocode,
   RETRY_FAILED_AFTER_MS,
 } from '@/lib/place-markers';
@@ -62,9 +63,28 @@ async function geocodeOne(location: string): Promise<void> {
 }
 
 /**
+ * A geocoded query: the place's point, plus its EXTENT when we were given one.
+ * `bounds` is what lets a caller ask "is this coordinate INSIDE the place the user
+ * searched for?" instead of "is it within N km of that place's centre".
+ *
+ * `bounds` is null more often than not, and on the phone it is null nearly always:
+ * {@link geocodeQuery} tries the native geocoder FIRST and that returns points with
+ * no box, so a successful iOS lookup carries no extent. Only the Nominatim fallback
+ * — reached when the native geocoder throws (web/Electron) or finds nothing —
+ * supplies one. Treat the boxed case as the exception: whatever a caller does when
+ * `bounds` is null is the behaviour it will get on an iPhone.
+ */
+export type GeocodedQuery = {
+  lat: number;
+  lng: number;
+  bounds: LatLngBounds | null;
+};
+
+/**
  * On-demand forward geocoding for a single free-text query (the Where map's place
- * search). Returns the first usable coordinate for the query, or `null` when the
- * query is empty / non-geocodable / has no usable result anywhere.
+ * search). Returns the first usable coordinate for the query (with the place's
+ * bounding box when the provider gave one — see {@link GeocodedQuery}), or `null`
+ * when the query is empty / non-geocodable / has no usable result anywhere.
  *
  * Tries the on-device geocoder first (`Location.geocodeAsync` — Apple's CLGeocoder
  * on iOS: no API key, no location-permission prompt). But that geocoder is
@@ -76,9 +96,7 @@ async function geocodeOne(location: string): Promise<void> {
  * flies the map there regardless of meeting history. Unlike `requestGeocode`, this
  * resolves a coordinate the caller awaits so the map can pan to an arbitrary place.
  */
-export async function geocodeQuery(
-  query: string,
-): Promise<{ lat: number; lng: number } | null> {
+export async function geocodeQuery(query: string): Promise<GeocodedQuery | null> {
   const q = query.trim();
   // Never send placeholder (TBD/N/A) or virtual (Zoom/URL/online/phone) strings to
   // the geocoder — they resolve to bogus physical hits (e.g. a Zoom link → Detroit).
@@ -88,7 +106,9 @@ export async function geocodeQuery(
     // Reject non-finite and Null-Island (0,0) results the geocoder returns for
     // unresolved/placeholder queries, which would otherwise pan to nowhere.
     const hit = results.find((r) => isUsableCoord(r.latitude, r.longitude));
-    if (hit) return { lat: hit.latitude, lng: hit.longitude };
+    // CLGeocoder reports a point and no extent, so this (the usual outcome on a
+    // phone) is the `bounds: null` path.
+    if (hit) return { lat: hit.latitude, lng: hit.longitude, bounds: null };
     // Native geocoder ran but found nothing — try the web forward geocoder before
     // giving up (it often resolves places CLGeocoder misses).
   } catch {
@@ -96,7 +116,7 @@ export async function geocodeQuery(
     // — fall through to the client-side forward geocoder below.
   }
   const fallback = await forwardGeocode(q);
-  return fallback ? { lat: fallback.lat, lng: fallback.lng } : null;
+  return fallback ? { lat: fallback.lat, lng: fallback.lng, bounds: fallback.bounds } : null;
 }
 
 /** Geocode a set of places, skipping anything already resolved (or recently failed). */

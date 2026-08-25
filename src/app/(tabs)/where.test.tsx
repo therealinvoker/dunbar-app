@@ -1,10 +1,20 @@
 /// <reference types="jest" />
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { ActivityIndicator, InteractionManager, Platform, StyleSheet, TextInput } from 'react-native';
+import {
+  ActivityIndicator,
+  InteractionManager,
+  Linking,
+  Modal,
+  Platform,
+  StyleSheet,
+  Text,
+  TextInput,
+} from 'react-native';
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 
 import { Avatar } from '@/components/Avatar';
+import { Button } from '@/components/Button';
 import type { WhereMapProps } from '@/components/WhereMap/WhereMap';
 import { WHERE_CARD_COLLAPSED_STORAGE_KEY } from '@/lib/where-card-memory';
 import type { Meetup } from '@/lib/where-timeline';
@@ -15,10 +25,24 @@ import Where from './where';
 // native binding under Jest. Stub it to the no-db path (built-in circles/theme).
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
+// The settings rows the screen reads, per test — empty by default, which is what a
+// device that has never declined the location soft-ask looks like.
+let mockSettings: Record<string, string> = {};
+const mockSetSetting = jest.fn();
 jest.mock('@/data/repository', () => ({
   CAL_CONNECTED_SETTING_KEY: 'cal_connected',
-  getSettingSync: jest.fn(() => undefined),
-  setSetting: jest.fn(),
+  getSettingSync: (k: string) => mockSettings[k],
+  setSetting: (k: string, v: string) => mockSetSetting(k, v),
+}));
+
+// The permission behind the empty-place location explainer. Unresolved by default:
+// the hook treats a module that cannot answer as "say nothing", so every suite that
+// isn't about the explainer renders exactly as it did before it existed.
+const mockGetForeground = jest.fn();
+const mockRequestForeground = jest.fn();
+jest.mock('expo-location', () => ({
+  getForegroundPermissionsAsync: () => mockGetForeground(),
+  requestForegroundPermissionsAsync: () => mockRequestForeground(),
 }));
 
 // The first-run scrubber hint pulls in reanimated timing internals; force it off
@@ -219,6 +243,10 @@ const okCoord = (location: string, coord: { lat: number; lng: number }) => ({
 // mobile platform (`Platform.OS === 'ios'`) defaults the card COLLAPSED.
 beforeEach(async () => {
   await AsyncStorage.clear();
+  mockSettings = {};
+  mockSetSetting.mockReset();
+  mockGetForeground.mockReset();
+  mockRequestForeground.mockReset();
   // The Where map is now mounted one frame late, after interactions settle, to
   // keep `expo-maps`' ~400ms first-init off the tab's mount path (see
   // `DeferredWhereMap`). Run that deferral SYNCHRONOUSLY in tests so assertions on
@@ -356,11 +384,65 @@ describe('Where ▸ place search geocode + pan', () => {
 
     const text = textContent(tree);
 
-    // The added-in-Cannes contact shows up under the Cannes location search.
+    // The added-in-Cannes contact shows up under the Cannes location search …
     expect(text).toContain('Around “');
     expect(text).toContain('Cara');
-    expect(text).toContain('0 meet-ups');
-    expect(text).toContain('1 person');
+    // … labelled as a stamp, and NOT summarised as meet-up activity ("0 meet-ups ·
+    // 1 person" read as though something happened at a place where nothing did).
+    expect(text).toContain('1 person added here');
+    expect(text).toContain('Added here');
+    expect(text).not.toContain('0 meet-ups');
+  });
+
+  it('should label a stamped person as added here, never as met here', async () => {
+    mockMeetups = [makeMeetup({ location: 'Portland, OR' })];
+    mockAddedLocations = [{ id: 'c1', name: 'Cara Newcomer', initials: 'CN', ...CANNES }];
+    mockGeocodeQuery.mockResolvedValue(CANNES);
+
+    const tree = render();
+    await search(tree, 'Cannes');
+
+    const text = textContent(tree);
+    const markers = mockWhereMap.props?.markers ?? [];
+
+    // The copy must say where the user was STANDING when they added them, never
+    // that this is somewhere the two of them met.
+    expect(text).toContain('Where you were standing when you added them by hand');
+    expect(text).toContain('not somewhere you met');
+    expect(text).not.toContain('At meet-ups here');
+    // And a stamp never puts anyone on the map — only the searched pin is drawn.
+    expect(markers).toHaveLength(1);
+    expect(markers[0]).toMatchObject({ location: 'Cannes', focused: true });
+  });
+
+  it('should keep meet-up attendees out of the stamped group when both are present', async () => {
+    mockMeetups = [
+      makeMeetup({
+        location: 'Cannes, France',
+        people: [{ id: 'p1', name: 'Alice Example', initials: 'AE' }],
+      }),
+    ];
+    mockPlaceCoords = [okCoord('Cannes, France', CANNES)];
+    mockAddedLocations = [
+      // Alice is also stamped here, but a meet-up outranks a stamp …
+      { id: 'p1', name: 'Alice Example', initials: 'AE', ...CANNES },
+      // … while Cara is only ever a stamp.
+      { id: 'c1', name: 'Cara Newcomer', initials: 'CN', ...PALAIS },
+    ];
+    mockGeocodeQuery.mockResolvedValue(CANNES);
+
+    const tree = render();
+    await search(tree, 'Cannes');
+
+    const text = textContent(tree);
+
+    // Both groups render, labelled, and the summary counts them separately. The
+    // stamped count of ONE is what proves Alice stayed an attendee: were she also
+    // reported as a stamp, this would read "2 people added here".
+    expect(text).toContain('At meet-ups here');
+    expect(text).toContain('Added here');
+    expect(text).toContain('1 meet-up · 1 person · 1 person added here');
+    expect(text).toContain('Cara');
   });
 
   it('should exclude a meet-up outside the search radius from the results', async () => {
@@ -1251,5 +1333,185 @@ describe('Where ▸ first-data loading state', () => {
     const tree = render();
 
     expect(textContent(tree)).not.toContain('Connect Google Calendar');
+  });
+});
+
+// Request: "can we provide an explainer before each location ask? i like that it's
+// when the user hits where because it's contextual." The explainer lives on the
+// empty searched-place card — the one moment the user has asked for a place and
+// Dunbar has nothing to show for it — and it must be the ONLY route from here to a
+// system location dialog.
+describe('Where ▸ location explainer on the empty searched-place card', () => {
+  const PRIME_LABEL = 'Learn about noting where you add people';
+  const SETTINGS_LABEL = 'Turn on location in iOS Settings';
+
+  afterEach(() => {
+    mockMeetups = [];
+    mockPlaceCoords = [];
+    mockAddedLocations = [];
+    mockGeocodeQuery.mockReset();
+    mockWhereMap.props = null;
+    mockWhereMap.renderCount = 0;
+  });
+
+  /** Search a real place with nothing tied to it — the card the explainer hangs off. */
+  async function searchEmptyPlace(): Promise<TestRenderer.ReactTestRenderer> {
+    mockMeetups = [makeMeetup()]; // a Portland meet-up, unrelated to Cannes
+    mockGeocodeQuery.mockResolvedValue(CANNES);
+    const tree = render();
+    await search(tree, 'Cannes');
+    // A second pass for the permission read behind the explainer.
+    await flush();
+    return tree;
+  }
+
+  /** The tappable explainer, or undefined when the card is offering nothing. */
+  const hint = (tree: TestRenderer.ReactTestRenderer, label: string) =>
+    tree.root
+      .findAllByProps({ accessibilityLabel: label })
+      .find((node) => typeof node.props.onPress === 'function');
+
+  /** Just the explainer's own words — the header says "where you met people" too. */
+  const hintText = (tree: TestRenderer.ReactTestRenderer, label: string): string =>
+    (hint(tree, label)?.findAllByType(Text) ?? []).map((t) => String(t.props.children)).join(' ');
+
+  const modalVisible = (tree: TestRenderer.ReactTestRenderer): boolean =>
+    tree.root.findByType(Modal).props.visible === true;
+
+  it('should offer the explainer on the empty card while the OS prompt is unspent', async () => {
+    mockGetForeground.mockResolvedValue({ status: 'undetermined', canAskAgain: true });
+
+    const tree = await searchEmptyPlace();
+
+    expect(textContent(tree)).toContain('No meet-ups here yet');
+    expect(hintText(tree, PRIME_LABEL)).toContain(
+      'note where you are when you add someone by hand',
+    );
+    expect(hintText(tree, PRIME_LABEL)).toContain('Turn on location');
+  });
+
+  it('should promise nothing retroactive, since the offer cannot fill the card in view', async () => {
+    mockGetForeground.mockResolvedValue({ status: 'undetermined', canAskAgain: true });
+
+    const tree = await searchEmptyPlace();
+
+    // The most tempting and most misleading thing this copy could imply, given the user
+    // is staring at an empty result: that granting would populate it.
+    expect(hintText(tree, PRIME_LABEL)).toContain('only people you add from now on');
+  });
+
+  it('should not claim a stamp lands on the map or records where you met someone', async () => {
+    mockGetForeground.mockResolvedValue({ status: 'undetermined', canAskAgain: true });
+
+    const tree = await searchEmptyPlace();
+    const copy = hintText(tree, PRIME_LABEL);
+
+    // `searchDisplayMarkers` builds markers from the result meet-ups plus the searched
+    // pin and never reads the people lists, and the stamp fires wherever the user was
+    // doing data entry. Both claims were written and removed once already.
+    expect(copy).not.toContain('map');
+    expect(copy).not.toContain('where you met');
+  });
+
+  it('should show nothing at all once permission is granted', async () => {
+    mockGetForeground.mockResolvedValue({ status: 'granted', canAskAgain: true });
+
+    const tree = await searchEmptyPlace();
+
+    expect(textContent(tree)).toContain('No meet-ups here yet');
+    expect(hint(tree, PRIME_LABEL)).toBeUndefined();
+    expect(hint(tree, SETTINGS_LABEL)).toBeUndefined();
+  });
+
+  it('should offer the iOS Settings line, not a soft-ask, once the prompt is spent', async () => {
+    mockGetForeground.mockResolvedValue({ status: 'denied', canAskAgain: false });
+
+    const tree = await searchEmptyPlace();
+
+    expect(hintText(tree, SETTINGS_LABEL)).toContain('Location is off for Dunbar');
+    expect(hintText(tree, SETTINGS_LABEL)).toContain('Turn it on in iOS Settings');
+    expect(hint(tree, PRIME_LABEL)).toBeUndefined();
+  });
+
+  it('should deep-link out of the blocked state rather than open a modal onto a dead prompt', async () => {
+    mockGetForeground.mockResolvedValue({ status: 'denied', canAskAgain: false });
+    const openSettings = jest.spyOn(Linking, 'openSettings').mockResolvedValue(undefined);
+
+    const tree = await searchEmptyPlace();
+    await act(async () => {
+      hint(tree, SETTINGS_LABEL)?.props.onPress();
+    });
+
+    expect(openSettings).toHaveBeenCalledTimes(1);
+    expect(modalVisible(tree)).toBe(false);
+    expect(mockRequestForeground).not.toHaveBeenCalled();
+
+    openSettings.mockRestore();
+  });
+
+  it('should stop offering the explainer for good after three declines', async () => {
+    mockSettings = { location_priming_declined: '3' };
+    mockGetForeground.mockResolvedValue({ status: 'undetermined', canAskAgain: true });
+
+    const tree = await searchEmptyPlace();
+
+    expect(textContent(tree)).toContain('No meet-ups here yet');
+    expect(hint(tree, PRIME_LABEL)).toBeUndefined();
+  });
+
+  it('should still offer it on the third search, one decline short of the cap', async () => {
+    // The boundary itself: the cap retires the hint AT three, not before it.
+    mockSettings = { location_priming_declined: '2' };
+    mockGetForeground.mockResolvedValue({ status: 'undetermined', canAskAgain: true });
+
+    const tree = await searchEmptyPlace();
+
+    expect(hint(tree, PRIME_LABEL)).toBeDefined();
+  });
+
+  it('should reach the OS prompt only through the soft-ask, never straight from the card', async () => {
+    // The entire point of the request. If tapping the explainer could fire
+    // `requestForegroundPermissionsAsync`, this is a bare OS prompt on a search result.
+    mockGetForeground.mockResolvedValue({ status: 'undetermined', canAskAgain: true });
+    mockRequestForeground.mockResolvedValue({ status: 'granted', canAskAgain: true });
+
+    const tree = await searchEmptyPlace();
+    await act(async () => {
+      hint(tree, PRIME_LABEL)?.props.onPress();
+    });
+
+    expect(modalVisible(tree)).toBe(true);
+    expect(mockRequestForeground).not.toHaveBeenCalled();
+
+    await act(async () => {
+      tree.root
+        .findAllByType(Button)
+        .find((b) => b.props.label === 'Allow location')
+        ?.props.onPress();
+    });
+    await flush();
+
+    expect(mockRequestForeground).toHaveBeenCalledTimes(1);
+  });
+
+  it('should count a decline rather than overwrite the old one-shot flag', async () => {
+    // The reader that used to test `=== '1'` would have read this back as "not declined".
+    mockSettings = { location_priming_declined: '1' };
+    mockGetForeground.mockResolvedValue({ status: 'undetermined', canAskAgain: true });
+
+    const tree = await searchEmptyPlace();
+    await act(async () => {
+      hint(tree, PRIME_LABEL)?.props.onPress();
+    });
+    await act(async () => {
+      tree.root
+        .findAllByType(Button)
+        .find((b) => b.props.label === 'Not now')
+        ?.props.onPress();
+    });
+    await flush();
+
+    expect(mockSetSetting).toHaveBeenCalledWith('location_priming_declined', '2');
+    expect(mockRequestForeground).not.toHaveBeenCalled();
   });
 });
