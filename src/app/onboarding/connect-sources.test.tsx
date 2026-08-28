@@ -43,21 +43,18 @@ jest.mock('expo-auth-session', () => ({
   refreshAsync: jest.fn(),
 }));
 
-const mockStartMetaImport = jest.fn();
-const metaState = { status: 'idle', target: null, fraction: 0, imported: 0, updated: 0 };
-jest.mock('@/lib/meta-import', () => ({
-  startMetaImport: (...args: unknown[]) => mockStartMetaImport(...args),
-  useMetaImport: () => metaState,
-  metaImportToast: () => 'done',
-}));
-
 const mockStartContactsImport = jest.fn();
 const contactsState = { status: 'idle', fraction: 0, imported: 0, unavailable: false };
+// `rescoreInBackground` is pulled in transitively by the Google-Calendar success path
+// (`importAndRecordGoogleCalendar`), so it stays mocked even though the screen no longer calls it.
 jest.mock('@/lib/scoring', () => ({
   startContactsImport: (...args: unknown[]) => mockStartContactsImport(...args),
   useContactsImport: () => contactsState,
   rescoreInBackground: jest.fn(),
 }));
+// The Google-Calendar success path (`importAndRecordGoogleCalendar`) calls `notifyImportComplete`;
+// keep it inert so the desktop-bridge success tests don't touch the real resort/DB.
+jest.mock('@/lib/circle-resort', () => ({ notifyImportComplete: jest.fn() }));
 
 // Calendar libs: report idle state and no-op the imports so the calendar rows render cleanly.
 const mockStartCalendarImport = jest.fn();
@@ -101,19 +98,17 @@ jest.mock('@/lib/calendar-accounts', () => ({
 const mockRecordInterest = jest.fn();
 jest.mock('@/lib/interest', () => ({ recordInterest: (...args: unknown[]) => mockRecordInterest(...args) }));
 
-// Spreadsheet import reuses the shared on-device file importer + resort notifier; stub both so the
-// merged Spreadsheet row can be exercised without touching the real DocumentPicker / DB.
-const mockImportFromFile = jest.fn();
-jest.mock('@/lib/import-file', () => ({
-  importFromFile: (...args: unknown[]) => mockImportFromFile(...args),
-}));
-jest.mock('@/lib/circle-resort', () => ({ notifyImportComplete: jest.fn() }));
-
 // Analytics is best-effort; mock it so the activation-funnel events fired from this
 // hub can be asserted without a real network capture.
-jest.mock('@/lib/analytics', () => ({ captureEvent: jest.fn() }));
-import { captureEvent } from '@/lib/analytics';
+jest.mock('@/lib/analytics', () => ({
+  captureEvent: jest.fn(),
+  trackAddFriendCtaPressed: jest.fn(),
+}));
+import { captureEvent, trackAddFriendCtaPressed } from '@/lib/analytics';
 const mockedCaptureEvent = captureEvent as jest.MockedFunction<typeof captureEvent>;
+const mockedTrackAddFriendCtaPressed = trackAddFriendCtaPressed as jest.MockedFunction<
+  typeof trackAddFriendCtaPressed
+>;
 
 // First-run finish path: persist `onboarding_complete` + re-arm the daily nudge. Capture the
 // setting write so the finish path can be asserted; keep the rest of the repository real (no-db).
@@ -197,14 +192,6 @@ function expandCalendar(tree: TestRenderer.ReactTestRenderer) {
   });
 }
 
-/** A Social brand row (Instagram / Facebook) is an accordion; press its header to reveal its
- *  Request/Import buttons + DYI guidance. */
-function expandMeta(tree: TestRenderer.ReactTestRenderer, name: 'Instagram' | 'Facebook') {
-  act(() => {
-    button(tree, `${name}, expand`).props.onPress();
-  });
-}
-
 /** The "Last sync details" diagnostic block is collapsed by default; press its header to reveal
  *  the numbers + Copy button. */
 function expandSyncDetails(tree: TestRenderer.ReactTestRenderer) {
@@ -252,13 +239,10 @@ describe('ConnectSources', () => {
     mockPush.mockClear();
     mockBack.mockClear();
     mockReplace.mockClear();
-    mockStartMetaImport.mockClear();
     mockStartContactsImport.mockClear();
     mockStartCalendarImport.mockClear();
     mockCalPrompt.mockClear();
     mockRecordInterest.mockClear();
-    mockImportFromFile.mockClear();
-    mockImportFromFile.mockResolvedValue({ canceled: true, count: 0 });
     mockSetStringAsync.mockClear();
     mockComposeEmail.mockClear();
     mockSetSetting.mockClear();
@@ -268,6 +252,7 @@ describe('ConnectSources', () => {
     mockSaveCalendarRefreshToken.mockClear();
     mockImportGoogleCalendar.mockReset();
     mockedCaptureEvent.mockClear();
+    mockedTrackAddFriendCtaPressed.mockClear();
     mockEntry = undefined;
     setPlatform('ios');
     jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as never);
@@ -281,7 +266,7 @@ describe('ConnectSources', () => {
     jest.restoreAllMocks();
   });
 
-  it('should render every source group', () => {
+  it('should render the on-phone source groups (Calendar & Contacts + Desktop Import)', () => {
     const tree = render(<ConnectSources />);
     // The Calendar sub-section is an accordion (collapsed by default), so expand it to reveal the
     // Google Calendar provider row before asserting the full set of groups.
@@ -291,9 +276,31 @@ describe('ConnectSources', () => {
     expect(json).toContain('Contacts');
     expect(json).toContain('Calendar');
     expect(json).toContain('Google Calendar');
-    expect(json).toContain('Spreadsheet');
     expect(json).toContain('Desktop Import');
-    expect(json).toContain('Social');
+  });
+
+  it('should NOT render the on-phone Spreadsheet import row (moved to desktop)', () => {
+    const tree = render(<ConnectSources />);
+
+    // Spreadsheet is now a desktop-only source (a logo in the Desktop Import card), so the on-phone
+    // import control and its template link must be gone.
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Import a spreadsheet')).toHaveLength(0);
+    expect(
+      tree.root.findAll((n) => n.props.accessibilityLabel === 'Get our spreadsheet template'),
+    ).toHaveLength(0);
+  });
+
+  it('should NOT render the on-phone Social section (Instagram / Facebook / X moved to desktop)', () => {
+    const tree = render(<ConnectSources />);
+    const json = JSON.stringify(tree.toJSON());
+
+    // The whole "Social" section was removed; none of its accordions or the X interest control exist.
+    expect(json).not.toContain('Social');
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Instagram, expand')).toHaveLength(0);
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Facebook, expand')).toHaveLength(0);
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Register interest in X')).toHaveLength(0);
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Import your Instagram ZIP')).toHaveLength(0);
+    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Import your Facebook ZIP')).toHaveLength(0);
   });
 
   it('should request Google offline access (refresh token) via access_type=offline + prompt=consent', () => {
@@ -340,208 +347,76 @@ describe('ConnectSources', () => {
     expect(button(tree, 'Calendar, expand').props.accessibilityState).toEqual({ expanded: false });
   });
 
-  it('should keep Contacts and Spreadsheet visible regardless of the Calendar accordion state', () => {
+  it('should keep Contacts visible regardless of the Calendar accordion state', () => {
     const tree = render(<ConnectSources />);
 
-    // Collapsed Calendar must not hide the sibling Contacts / Spreadsheet controls.
+    // Collapsed Calendar must not hide the sibling Contacts control.
     expect(button(tree, 'Sync your contacts')).toBeTruthy();
-    expect(button(tree, 'Import a spreadsheet')).toBeTruthy();
   });
 
-  it('should group Calendar, Contacts and Spreadsheet in the top card under one heading', () => {
+  it('should group Calendar and Contacts in the top card under the "Bulk" heading', () => {
     const tree = render(<ConnectSources />);
     // The iPhone calendar control lives inside the (collapsed-by-default) Calendar accordion.
     expandCalendar(tree);
     const json = JSON.stringify(tree.toJSON());
 
-    // The three top sources now share a single card with a combined heading, and each keeps its own
-    // control (iPhone/Google calendar sync, Contacts sync, Spreadsheet import).
-    expect(json).toContain('Calendar, Contacts & Spreadsheet');
+    // The two bulk-import sources share a single card under the "Bulk" heading, and each keeps its
+    // own control (iPhone/Google calendar sync, Contacts sync).
+    expect(json).toContain('Bulk');
     expect(button(tree, 'Sync your iPhone calendar')).toBeTruthy();
     expect(button(tree, 'Sync your contacts')).toBeTruthy();
-    expect(button(tree, 'Import a spreadsheet')).toBeTruthy();
   });
 
-  it('should render a "Social" section at the bottom holding Instagram, Facebook and X', () => {
-    const tree = render(<ConnectSources />);
-    // The Instagram / Facebook Request/Import controls live inside their (collapsed-by-default)
-    // brand accordions, so expand both before asserting their controls appear under "Social".
-    expandMeta(tree, 'Instagram');
-    expandMeta(tree, 'Facebook');
-    const json = JSON.stringify(tree.toJSON());
-
-    // Section order is top card → Desktop Import → Social (bottom). The Meta rows and X all live in
-    // Social, so their accessible controls appear after the "Social" heading in the serialized tree.
-    const socialIdx = json.indexOf('Social');
-    const desktopIdx = json.indexOf('Desktop Import');
-
-    expect(socialIdx).toBeGreaterThan(-1);
-    expect(socialIdx).toBeGreaterThan(desktopIdx);
-    expect(json.indexOf('Request your Instagram data')).toBeGreaterThan(socialIdx);
-    expect(json.indexOf('Request your Facebook data')).toBeGreaterThan(socialIdx);
-    expect(json.indexOf('Register interest in X')).toBeGreaterThan(socialIdx);
-  });
-
-  it('should collapse the Instagram and Facebook accordions by default and reveal their controls independently when each header is tapped', () => {
+  it('should render the "+ Friend" CTA under the intro and open the new-contact flow when pressed', () => {
     const tree = render(<ConnectSources />);
 
-    // Collapsed by default: both brand headers are present with `expanded: false`, but neither row's
-    // Request/Import buttons render yet.
-    expect(button(tree, 'Instagram, expand').props.accessibilityState).toEqual({ expanded: false });
-    expect(button(tree, 'Facebook, expand').props.accessibilityState).toEqual({ expanded: false });
-    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Request your Instagram data')).toHaveLength(0);
-    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Import your Instagram ZIP')).toHaveLength(0);
-    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Request your Facebook data')).toHaveLength(0);
-    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Import your Facebook ZIP')).toHaveLength(0);
-
-    // Expanding Instagram reveals only its controls — Facebook stays collapsed (independent toggles).
-    expandMeta(tree, 'Instagram');
-
-    expect(button(tree, 'Instagram, collapse').props.accessibilityState).toEqual({ expanded: true });
-    expect(button(tree, 'Request your Instagram data')).toBeTruthy();
-    expect(button(tree, 'Import your Instagram ZIP')).toBeTruthy();
-    expect(button(tree, 'Facebook, expand').props.accessibilityState).toEqual({ expanded: false });
-    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Request your Facebook data')).toHaveLength(0);
-
-    // Expanding Facebook reveals its controls while Instagram stays expanded.
-    expandMeta(tree, 'Facebook');
-
-    expect(button(tree, 'Facebook, collapse').props.accessibilityState).toEqual({ expanded: true });
-    expect(button(tree, 'Request your Facebook data')).toBeTruthy();
-    expect(button(tree, 'Import your Facebook ZIP')).toBeTruthy();
-    expect(button(tree, 'Instagram, collapse').props.accessibilityState).toEqual({ expanded: true });
-  });
-
-  it('should collapse the Instagram accordion again when its header is tapped twice', () => {
-    const tree = render(<ConnectSources />);
-
-    expandMeta(tree, 'Instagram');
-    expect(button(tree, 'Import your Instagram ZIP')).toBeTruthy();
+    const cta = buttonByText(tree, '+ Friend');
+    expect(cta).toBeTruthy();
 
     act(() => {
-      button(tree, 'Instagram, collapse').props.onPress();
+      cta.props.onPress();
     });
 
-    expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Import your Instagram ZIP')).toHaveLength(0);
-    expect(button(tree, 'Instagram, expand').props.accessibilityState).toEqual({ expanded: false });
-  });
-
-  it('should render the "(Note - Easier on desktop app)" aside on its own line under the main copy for Instagram and Facebook (collapsed)', () => {
-    const tree = render(<ConnectSources />);
-    const json = JSON.stringify(tree.toJSON());
-
-    // The copy lives in the always-visible brand header, so it renders even while the accordions are
-    // collapsed. The note now sits on its OWN line: the main sentence and the parenthetical aside are
-    // separate text nodes (once each for Instagram and Facebook), never on a single combined line.
-    const mainLine = 'Export your data and import to Dunbar';
-    const noteLine = '(Note - Easier on desktop app)';
-    const combined = `${mainLine} ${noteLine}`;
-
-    expect(json.split(mainLine).length - 1).toBe(2);
-    expect(json.split(noteLine).length - 1).toBe(2);
-    expect(json).not.toContain(combined);
-    expect(json).not.toContain('Import your data export — message frequency only');
-  });
-
-  it('should no longer render the X row inside the "Desktop Import" section', () => {
-    const tree = render(<ConnectSources />);
-    const json = JSON.stringify(tree.toJSON());
-
-    // X moved out of Desktop Import into Social. Everything between the two headings (the Desktop
-    // Import section body) must not contain the X interest control.
-    const desktopIdx = json.indexOf('Desktop Import');
-    const socialIdx = json.indexOf('Social');
-    const desktopSection = json.slice(desktopIdx, socialIdx);
-
-    expect(desktopSection).not.toContain('Register interest in X');
+    // The tap is measured as an intent (so backing out of the form is still counted)
+    // and then routes to the shared new-contact flow.
+    expect(mockedTrackAddFriendCtaPressed).toHaveBeenCalledWith('onboarding_connect');
+    expect(mockPush).toHaveBeenCalledWith('/new-contact');
   });
 
   it('should render the "Desktop Import" section as the logos card only (no Messages/Mail/WhatsApp rows)', () => {
     const tree = render(<ConnectSources />);
     const json = JSON.stringify(tree.toJSON());
 
-    // The three individual rows were removed; only the native desktop-sync logos card (with its
-    // accessible summary + download affordances) remains under the heading. Their action buttons and
-    // row titles must be gone, while the logos card and the Social section stay.
+    // Only the native desktop-sync logos card (with its accessible summary + download affordances)
+    // remains under the heading — no per-source import rows.
     expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Set up Messages import')).toHaveLength(0);
     expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Set up WhatsApp import')).toHaveLength(0);
     expect(tree.root.findAll((n) => n.props.accessibilityLabel === 'Register interest in Outlook mail')).toHaveLength(
       0,
     );
     expect(json).toContain(
-      'Sync iMessage, Email, WhatsApp, Facebook and Instagram from the Dunbar desktop app',
+      'Sync iMessage, Email, WhatsApp, Facebook, Instagram, X and Spreadsheet from the Dunbar desktop app',
     );
-    expect(json).toContain('Social');
     // Router must no longer be able to push either helper route from this screen.
     expect(mockPush).not.toHaveBeenCalledWith('/onboarding/messages-helper');
     expect(mockPush).not.toHaveBeenCalledWith('/onboarding/whatsapp-helper');
   });
 
-  it('should guide the Meta export toward JSON format and the All time date range', () => {
-    const tree = render(<ConnectSources />);
-    // The DYI guidance is inside the (collapsed-by-default) Instagram accordion; expand to reveal it.
-    expandMeta(tree, 'Instagram');
-    const json = JSON.stringify(tree.toJSON());
-
-    expect(json).toContain('JSON');
-    expect(json).toContain('All time');
-  });
-
-  it('should open the Instagram DYI page when "Request your data" is pressed', () => {
-    const tree = render(<ConnectSources />);
-    expandMeta(tree, 'Instagram');
-
-    act(() => {
-      button(tree, 'Request your Instagram data').props.onPress();
-    });
-
-    expect(Linking.openURL).toHaveBeenCalledWith(
-      'https://accountscenter.instagram.com/info_and_permissions/dyi/',
-    );
-  });
-
-  it('should open the Facebook DYI page when "Request your data" is pressed', () => {
-    const tree = render(<ConnectSources />);
-    expandMeta(tree, 'Facebook');
-
-    act(() => {
-      button(tree, 'Request your Facebook data').props.onPress();
-    });
-
-    expect(Linking.openURL).toHaveBeenCalledWith(
-      'https://accountscenter.facebook.com/info_and_permissions/dyi/',
-    );
-  });
-
-  it('should invoke the on-phone meta-import picker for the right target when "Import the ZIP" is pressed', () => {
-    const tree = render(<ConnectSources />);
-    expandMeta(tree, 'Instagram');
-    expandMeta(tree, 'Facebook');
-
-    act(() => {
-      button(tree, 'Import your Instagram ZIP').props.onPress();
-    });
-    act(() => {
-      button(tree, 'Import your Facebook ZIP').props.onPress();
-    });
-
-    expect(mockStartMetaImport).toHaveBeenNthCalledWith(1, 'instagram');
-    expect(mockStartMetaImport).toHaveBeenNthCalledWith(2, 'facebook');
-  });
-
-  it('should render the desktop-sync card as logos only under "Desktop Import" (native)', () => {
+  it('should surface every desktop source as a brand logo on the desktop-sync card (native)', () => {
     const tree = render(<ConnectSources />);
     const json = JSON.stringify(tree.toJSON());
 
-    // The logos-only card surfaces the five brand marks (iMessage, Email, WhatsApp, Facebook,
-    // Instagram) as vendored SVG logos plus its accessible summary — but none of the old per-source
-    // copy. The marks render as react-native-svg <Path> nodes, so assert on the vendored path data.
+    // The logos-only card surfaces the brand marks (iMessage, Email, and now the desktop-only X and
+    // Spreadsheet) as vendored SVG logos plus its accessible summary. The marks render as
+    // react-native-svg <Path> nodes, so assert on the vendored path data.
     expect(json).toContain('Desktop Import');
     expect(json).toContain(
-      'Sync iMessage, Email, WhatsApp, Facebook and Instagram from the Dunbar desktop app',
+      'Sync iMessage, Email, WhatsApp, Facebook, Instagram, X and Spreadsheet from the Dunbar desktop app',
     );
     expect(json).toContain(BRAND_MARKS.imessage.path);
     expect(json).toContain(BRAND_MARKS.email.path);
+    expect(json).toContain(BRAND_MARKS.x.path);
+    expect(json).toContain(BRAND_MARKS.spreadsheet.path);
   });
 
   it('should render a leading laptop icon on the desktop-sync card to signal the desktop app (native)', () => {
@@ -789,72 +664,17 @@ describe('ConnectSources', () => {
     });
   });
 
-  it('should register interest and open the interest screen for X', () => {
-    const tree = render(<ConnectSources />);
-
-    act(() => {
-      button(tree, 'Register interest in X').props.onPress();
-    });
-
-    expect(mockRecordInterest).toHaveBeenCalledWith('x');
-    expect(mockPush).toHaveBeenCalledWith({
-      pathname: '/onboarding/interest',
-      params: { source: 'x' },
-    });
-  });
-
-  it('should render the merged Spreadsheet import source', () => {
-    const tree = render(<ConnectSources />);
-    const json = JSON.stringify(tree.toJSON());
-
-    expect(json).toContain('Spreadsheet');
-    expect(json).toContain('Upload XLS, CSV, or Google Sheets');
-  });
-
-  it('should open the hosted spreadsheet template when the template link is tapped', () => {
-    const tree = render(<ConnectSources />);
-    const link = tree.root.find(
-      (node) =>
-        node.props.accessibilityRole === 'link' &&
-        node.props.accessibilityLabel === 'Get our spreadsheet template',
-    );
-
-    act(() => {
-      link.props.onPress();
-    });
-
-    expect(Linking.openURL).toHaveBeenCalledWith('https://thedunbar.app/spreadsheet-template.csv');
-  });
-
-  it('should reuse the existing file importer when the Spreadsheet Import button is pressed', async () => {
-    const tree = render(<ConnectSources />);
-
-    await act(async () => {
-      button(tree, 'Import a spreadsheet').props.onPress();
-    });
-
-    expect(mockImportFromFile).toHaveBeenCalledTimes(1);
-  });
-
   it('should expose accessible action buttons with roles and labels (a11y)', () => {
     const tree = render(<ConnectSources />);
-    // The calendar provider controls are inside the Calendar accordion, and the Instagram / Facebook
-    // Request/Import controls are inside their brand accordions; expand all so their labels present.
+    // The calendar provider controls are inside the Calendar accordion; expand it so their labels
+    // present alongside the always-visible Contacts control.
     expandCalendar(tree);
-    expandMeta(tree, 'Instagram');
-    expandMeta(tree, 'Facebook');
 
     for (const label of [
       'Sync your contacts',
       'Sync your iPhone calendar',
       'Connect Google Calendar',
       'Register interest in Outlook calendar',
-      'Import a spreadsheet',
-      'Request your Instagram data',
-      'Import your Instagram ZIP',
-      'Request your Facebook data',
-      'Import your Facebook ZIP',
-      'Register interest in X',
     ]) {
       const b = button(tree, label);
       expect(b.props.accessibilityRole).toBe('button');
@@ -911,19 +731,6 @@ describe('ConnectSources', () => {
     expect(mockReplace).toHaveBeenCalledWith('/(tabs)/circles');
   });
 
-  it('should NOT reveal the first-run CTA banner on native even after an import', async () => {
-    mockEntry = 'onboarding';
-    mockImportFromFile.mockResolvedValue({ canceled: false, count: 5, updated: 0 });
-
-    const tree = render(<ConnectSources />);
-    await act(async () => {
-      button(tree, 'Import a spreadsheet').props.onPress();
-    });
-    const afterImport = JSON.stringify(tree.toJSON());
-
-    expect(afterImport).not.toContain('Your circles are ready');
-  });
-
   it('should hand off to the desktop overlay, suppress the hub and complete onboarding on first-run desktop', () => {
     setPlatform('web');
     mockEntry = 'onboarding';
@@ -938,8 +745,6 @@ describe('ConnectSources', () => {
     // Electron Connect & Sync overlay opens.
     expect(json).not.toContain('Every connection in');
     expect(json).not.toContain('Desktop Import');
-    expect(json).not.toContain('Social');
-    expect(json).not.toContain('Instagram');
   });
 
   it('should still render the full hub (no handoff) during native first-run onboarding', () => {
@@ -963,21 +768,6 @@ describe('ConnectSources', () => {
     expect(mockRequestOpenConnectSync).not.toHaveBeenCalled();
     expect(json).toContain('Every connection in');
     expect(json).toContain('Desktop Import');
-  });
-
-  it('should not reveal the first-run CTA nor complete onboarding when importing from Settings', async () => {
-    setPlatform('web');
-    mockEntry = 'settings';
-    mockImportFromFile.mockResolvedValue({ canceled: false, count: 5, updated: 0 });
-
-    const tree = render(<ConnectSources />);
-    await act(async () => {
-      button(tree, 'Import a spreadsheet').props.onPress();
-    });
-    const afterImport = JSON.stringify(tree.toJSON());
-
-    expect(afterImport).not.toContain('Your circles are ready');
-    expect(mockSetSetting).not.toHaveBeenCalledWith('onboarding_complete', '1');
   });
 
   it('should render the "Last sync details" panel with the newest-event date and totals when a Google account is connected and a diagnostic is stored', async () => {
@@ -1036,18 +826,6 @@ describe('ConnectSources', () => {
     });
 
     expect(mockedCaptureEvent).toHaveBeenCalledWith('source_connect_started', { source: 'contacts' });
-  });
-
-  it('should fire source_connect_started for the spreadsheet when Import is pressed', async () => {
-    const tree = render(<ConnectSources />);
-
-    await act(async () => {
-      button(tree, 'Import a spreadsheet').props.onPress();
-    });
-
-    expect(mockedCaptureEvent).toHaveBeenCalledWith('source_connect_started', {
-      source: 'spreadsheet',
-    });
   });
 
   it('should mark the connect step reached during first-run onboarding', () => {

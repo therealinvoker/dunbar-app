@@ -6,7 +6,7 @@
  * the attached global properties, and the exact property shape of every product
  * event can be asserted without a real client or a real request.
  *
- * The four product events are covered HERE rather than through their screens on
+ * The product events are covered HERE rather than through their screens on
  * purpose: they exist as named functions precisely so the consent gate and the
  * property shape can be checked without rendering Today or the add-contact form.
  */
@@ -46,9 +46,11 @@ import {
   circleTier,
   normalizeRoute,
   screenName,
+  trackAddFriendCtaPressed,
   trackAppOpened,
   trackCircleCreated,
   trackContactCreated,
+  trackContactPickerOpened,
   trackReachOutRecorded,
   trackScreen,
 } from './analytics';
@@ -334,6 +336,27 @@ describe('trackContactCreated', () => {
     expect(properties.circle).toBe('new');
   });
 
+  it('also mirrors a Contacts-picker add into the activation funnel as source_connect_succeeded', async () => {
+    trackContactCreated('contacts_picker', 'new');
+    await flush();
+
+    // Second capture: the funnel-success mirror so hand-picking users aren't hidden as drop-offs.
+    const { event, properties } = captured(1);
+
+    expect(event).toBe('source_connect_succeeded');
+    expect(properties.source).toBe('contacts_picker');
+    expect(properties.added_count).toBe(1);
+  });
+
+  it('does NOT mirror a manual add into the activation funnel', async () => {
+    trackContactCreated('manual', 'friends');
+    await flush();
+
+    // The manual path fires only contact_created — no source_connect_succeeded mirror.
+    expect(mockCapture).toHaveBeenCalledTimes(1);
+    expect(captured().event).toBe('contact_created');
+  });
+
   it('fires contact_created for the manual path', async () => {
     trackContactCreated('manual', 'friends');
     await flush();
@@ -356,6 +379,48 @@ describe('trackContactCreated', () => {
     __setAnalyticsEnabledForTests(false);
 
     trackContactCreated('manual', 'inner');
+    await flush();
+
+    expect(mockCapture).not.toHaveBeenCalled();
+  });
+});
+
+describe('trackAddFriendCtaPressed', () => {
+  it('fires add_friend_cta_pressed with only the launcher location', async () => {
+    trackAddFriendCtaPressed('onboarding_connect');
+    await flush();
+
+    const { event, properties } = captured();
+
+    expect(event).toBe('add_friend_cta_pressed');
+    expect(properties.location).toBe('onboarding_connect');
+  });
+
+  it('is silent when the user has opted out', async () => {
+    __setAnalyticsEnabledForTests(false);
+
+    trackAddFriendCtaPressed('onboarding_connect');
+    await flush();
+
+    expect(mockCapture).not.toHaveBeenCalled();
+  });
+});
+
+describe('trackContactPickerOpened', () => {
+  it('fires contact_picker_opened with only the picker location', async () => {
+    trackContactPickerOpened('new_contact');
+    await flush();
+
+    const { event, properties } = captured();
+
+    expect(event).toBe('contact_picker_opened');
+    expect(properties.location).toBe('new_contact');
+  });
+
+  it('is silent when the user has opted out', async () => {
+    __setAnalyticsEnabledForTests(false);
+
+    trackContactPickerOpened('shared_circle');
     await flush();
 
     expect(mockCapture).not.toHaveBeenCalled();

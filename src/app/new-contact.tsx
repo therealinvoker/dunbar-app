@@ -28,7 +28,7 @@ import {
 } from '@/lib/incoming-contact';
 import { firstParam } from '@/lib/share-intent';
 import { autoContributeToSharedCircle } from '@/lib/shared-circles/auto-share';
-import { trackContactCreated } from '@/lib/analytics';
+import { trackContactCreated, trackContactPickerOpened } from '@/lib/analytics';
 
 const canPickContacts = Platform.OS === 'ios' || Platform.OS === 'android';
 
@@ -87,6 +87,9 @@ export default function NewContact() {
   // Open the system picker, then PREFILL the form so the user reviews/edits
   // before saving. Cancel / unavailable / empty contact → no-op (null).
   const chooseFromContacts = async () => {
+    // Intent signal on the tap, before the picker presents, so opens that get
+    // cancelled (never becoming a `contact_created`) are still counted.
+    trackContactPickerOpened('new_contact');
     // Blur the auto-focused Name field and drop the keyboard before the native
     // picker presents — a lingering first responder wedges the picker on iOS.
     // `pickContact` also dismisses defensively; blurring here targets the exact

@@ -29,6 +29,7 @@ import { useContactPicker } from '@/hooks/use-contact-picker';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useEmailComposer } from '@/hooks/use-email-composer';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { trackContactPickerOpened } from '@/lib/analytics';
 import { buildSmsUrl } from '@/lib/invite';
 import { getOrCreateParticipantIdentity } from '@/lib/shared-circles/crypto';
 import {
@@ -195,6 +196,9 @@ export default function SharedCircleView() {
   // remembers their name as the invite label. Cancel / empty contact → no-op.
   const chooseInviteContact = async () => {
     if (inviteBusy) return;
+    // Intent on the tap, before the picker presents — a cancelled open is still
+    // counted, matching the new-contact picker's instrumentation.
+    trackContactPickerOpened('shared_circle');
     const entry = await pickContact();
     if (!entry) return;
     const value = entry.phone?.trim() || entry.email?.trim() || '';

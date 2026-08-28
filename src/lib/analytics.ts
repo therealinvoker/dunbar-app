@@ -252,6 +252,14 @@ type ReachOutChannel = 'text' | 'call' | 'email';
 type ContactSource = 'contacts_picker' | 'manual';
 
 /**
+ * Which surface an "add someone" launcher / picker was invoked from. A FIXED,
+ * non-identifying vocabulary — like {@link circleTier}, it carries no name or
+ * per-user id, only which screen the intent came from.
+ */
+type AddFriendLocation = 'onboarding_connect' | 'circles';
+type ContactPickerLocation = 'new_contact' | 'shared_circle';
+
+/**
  * Reduce a circle key to something safe and useful to transmit.
  *
  * The built-in keys are a FIXED, non-identifying vocabulary, so they pass
@@ -286,7 +294,46 @@ export function trackCircleCreated(cadenceDays: number): void {
 /**
  * The user added a contact. `source` separates the Contacts-picker path from a
  * manual add, which are different amounts of effort and convert differently.
+ *
+ * A Contacts-picker add is also a genuine ACTIVATION: even a user who denied the
+ * bulk Contacts permission can still populate Dunbar by hand-picking people. The
+ * activation funnel only treats `source_connect_succeeded` / `import_completed`
+ * as success, so those hand-picking users would otherwise show up as drop-offs.
+ * We mirror a picker add into `source_connect_succeeded` (source
+ * `contacts_picker`) so the funnel counts them as activated. The manual path is
+ * left out on purpose — typing a single person in isn't a "connected a source"
+ * moment the way pulling someone from the address book is.
  */
 export function trackContactCreated(source: ContactSource, circle: string): void {
   void captureEvent('contact_created', { source, circle: circleTier(circle) });
+  if (source === 'contacts_picker') {
+    void captureEvent('source_connect_succeeded', {
+      source: 'contacts_picker',
+      added_count: 1,
+      updated_count: 0,
+    });
+  }
+}
+
+/**
+ * The user tapped the "+ Friend" launcher. This is an INTENT signal — it fires
+ * on the tap, BEFORE any contact is saved — so the pair
+ * `add_friend_cta_pressed` → `contact_created` measures how many taps of the CTA
+ * actually convert. `location` names the surface the launcher sat on; no name or
+ * contact detail is ever in scope at tap time.
+ */
+export function trackAddFriendCtaPressed(location: AddFriendLocation): void {
+  void captureEvent('add_friend_cta_pressed', { location });
+}
+
+/**
+ * The user opened the native iPhone contact picker ("Choose from iPhone
+ * Contacts"). An INTENT signal fired on the tap, BEFORE a contact is picked, so
+ * `contact_picker_opened` → `contact_created` (source `contacts_picker`)
+ * measures the picker abandon rate — the opens that never became an add.
+ * `location` names the surface; the picker hands back only the single contact
+ * the user taps, so nothing identifying is in scope at open time.
+ */
+export function trackContactPickerOpened(location: ContactPickerLocation): void {
+  void captureEvent('contact_picker_opened', { location });
 }
