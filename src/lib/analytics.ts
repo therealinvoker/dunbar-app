@@ -5,6 +5,7 @@ import { getSetting, setSetting } from '@/data/repository';
 import { isAnalyticsEnabled } from '@/lib/analytics/consent';
 import { getPostHog } from '@/lib/analytics/posthog-sdk';
 import { BUILTIN_CIRCLE_ORDER, INTAKE_CIRCLE_KEY } from '@/lib/circles';
+import { readBuildInfo } from '@/lib/update-info';
 
 /**
  * Product analytics — the ONE place the app talks to PostHog. Every event, from
@@ -43,9 +44,10 @@ export async function getOrCreateAnonId(): Promise<string> {
 
 /**
  * Properties attached to EVERY event so no call site has to remember them:
- *   - `platform`   — `Platform.OS` ('ios' | 'android' | 'web').
- *   - `app_version`— the JS bundle's app version (`Constants.expoConfig?.version`).
- *   - `is_desktop` — true inside the Electron web shell (the app runs as the web export there).
+ *   - `platform`     — `Platform.OS` ('ios' | 'android' | 'web').
+ *   - `app_version`  — the JS bundle's app version (`Constants.expoConfig?.version`).
+ *   - `is_desktop`   — true inside the Electron web shell (the app runs as the web export there).
+ *   - OTA identity (see {@link otaProperties}) — which JS bundle is actually running.
  *
  * All non-PII. Centralized here so a new dimension is added in one place.
  */
@@ -54,6 +56,33 @@ function globalProperties(): Record<string, unknown> {
     platform: Platform.OS,
     app_version: Constants.expoConfig?.version,
     is_desktop: Platform.OS === 'web',
+    ...otaProperties(),
+  };
+}
+
+/**
+ * Which JS bundle this launch is actually running, so old-embedded vs
+ * downloaded-OTA is visible in analytics — you can watch an OTA roll out onto
+ * cold starts, and segment activation by bundle instead of guessing from the
+ * presence of a new event. `app_version` alone can't tell these apart: a store
+ * build and every OTA keyed to it share the same version.
+ *
+ *   - `ota_update_id`      — the applied update's UUID, or null on the embedded bundle.
+ *   - `is_embedded_launch` — true until a device cold-starts onto a downloaded OTA.
+ *   - `runtime_version`    — the native runtime the bundle targets (e.g. `1.5.0`).
+ *   - `update_channel`     — the release channel (e.g. `production`), null in dev.
+ *
+ * All non-PII. Read through `readBuildInfo`, which is fully defensive on
+ * web/desktop and dev clients (where `expo-updates` is disabled) — every field
+ * degrades to a null/embedded fallback rather than throwing.
+ */
+function otaProperties(): Record<string, unknown> {
+  const info = readBuildInfo();
+  return {
+    ota_update_id: info.updateId,
+    is_embedded_launch: info.isEmbedded,
+    runtime_version: info.runtimeVersion,
+    update_channel: info.channel,
   };
 }
 

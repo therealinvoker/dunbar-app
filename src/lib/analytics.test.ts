@@ -40,6 +40,16 @@ jest.mock('expo-constants', () => ({
   default: { expoConfig: { version: '9.9.9' } },
 }));
 
+// Pin the running-bundle identity so the OTA global properties are deterministic.
+jest.mock('expo-updates', () => ({
+  updateId: 'update-abc123',
+  channel: 'production',
+  runtimeVersion: '1.5.0',
+  createdAt: new Date('2026-08-28T18:53:00Z'),
+  isEmbeddedLaunch: false,
+  emergencyLaunchReason: null,
+}));
+
 import {
   __resetAnalyticsIdentityForTests,
   captureEvent,
@@ -214,6 +224,19 @@ describe('captureEvent — global properties', () => {
     expect(properties.app_version).toBe('9.9.9');
     expect(properties.is_desktop).toBe(false);
     expect(properties.extra).toBe(1);
+  });
+
+  it('tags every event with the running JS bundle identity (old-embedded vs OTA)', async () => {
+    await captureEvent('some_event');
+
+    const { properties } = captured();
+
+    // So bundle rollout is visible: which OTA is running, whether this launch is
+    // still on the build's embedded bundle, and the runtime/channel it targets.
+    expect(properties.ota_update_id).toBe('update-abc123');
+    expect(properties.is_embedded_launch).toBe(false);
+    expect(properties.runtime_version).toBe('1.5.0');
+    expect(properties.update_channel).toBe('production');
   });
 });
 
