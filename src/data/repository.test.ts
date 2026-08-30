@@ -13,6 +13,7 @@ import {
   DEFAULT_CADENCE_DAYS,
   deriveToday,
   disconnectCalendar,
+  excludeSelfPerson,
   importSuppressionKeys,
   infoAnswerIntakePatch,
   infoAnswerNameUpdate,
@@ -51,6 +52,7 @@ import { resolveStoredPhotoUri } from '@/lib/avatar-path';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { initialsFromName } from '@/lib/format';
 import { isDrifting, selectDailyNudgeTargets, selectNudges } from '@/lib/rhythm';
+import { clearSelfPersonId, setSelfPersonId } from '@/hooks/use-self-person';
 
 // The repository module imports the SQLite-backed db at load time, which has no
 // native binding under Jest. `contactReimportUpdates` is pure and never touches
@@ -681,6 +683,41 @@ describe('deriveToday', () => {
     const { nudges } = deriveToday([person('lin', 10, 10)]);
 
     expect(nudges.map((p) => p.id)).toEqual(['lin']);
+  });
+});
+
+// The user's own "You" card is a real board row (it shows on Circles), but must
+// never be surfaced as a reach-out recommendation. `getTodayData` /
+// `getDailyNudgeNotificationData` run their candidate set through this filter.
+describe('excludeSelfPerson', () => {
+  const person = (id: string): Person =>
+    ({ id, name: id, circle: 'inner', cadence: 'Weekly', lastContactDays: 40, intervalDays: 10 }) as unknown as Person;
+
+  afterEach(() => {
+    clearSelfPersonId();
+  });
+
+  it('should drop the designated self person and keep everyone else', () => {
+    setSelfPersonId('me');
+
+    const kept = excludeSelfPerson([person('me'), person('ada'), person('grace')]);
+
+    expect(kept.map((p) => p.id)).toEqual(['ada', 'grace']);
+  });
+
+  it('should return the SAME array reference when no self is designated (cache-preserving)', () => {
+    clearSelfPersonId();
+    const people = [person('ada'), person('grace')];
+
+    // Same reference so getTodayData's identity cache keeps hitting.
+    expect(excludeSelfPerson(people)).toBe(people);
+  });
+
+  it('should return the same reference when the designated self is not in the set', () => {
+    setSelfPersonId('someone-not-here');
+    const people = [person('ada')];
+
+    expect(excludeSelfPerson(people)).toBe(people);
   });
 });
 

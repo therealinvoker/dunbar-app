@@ -30,6 +30,7 @@ import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
 import { useCaughtUpStoreReview } from '@/hooks/use-caught-up-store-review';
 import { usePeople, useSetting, useTodayData } from '@/hooks/use-dunbar-data';
+import { useSelfPersonId } from '@/hooks/use-self-person';
 import { useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
 import {
   BIRTHDAY_ENABLED_SETTING,
@@ -230,7 +231,17 @@ export default function Today() {
   // `/(tabs)/today?focusPerson=<id>` positions the pager on that person's card.
   const { focusPerson } = useLocalSearchParams<{ focusPerson?: string }>();
   const { nudges } = useTodayData();
-  const allPeople = usePeople();
+  // The person the user designated as themselves is a real board row (it shows in
+  // the "You" column on Circles), but must never be a reach-out recommendation.
+  // `useTodayData`'s nudges already drop it (see `excludeSelfPerson`); do the same
+  // for the `allPeople`-derived surfaces here (reconnect feed + today's birthdays)
+  // so the "You" card can't slip into either deck.
+  const rawPeople = usePeople();
+  const selfPersonId = useSelfPersonId();
+  const allPeople = useMemo(
+    () => (selfPersonId ? rawPeople.filter((p) => p.id !== selfPersonId) : rawPeople),
+    [rawPeople, selfPersonId],
+  );
   // Settings ▸ Birthdays gate for the leading birthday cards: the master enable
   // toggle (default ON) AND the per-circle `birthday_scope`, both read reactively
   // so toggling either updates the deck live (see `setSetting`'s `bumpVersion`).

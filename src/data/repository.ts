@@ -26,6 +26,7 @@ import type {
   Person,
   Touchpoint,
 } from '@/data/types';
+import { getSelfPersonId } from '@/hooks/use-self-person';
 import { mapWithConcurrency } from '@/lib/async-pool';
 // TEMPORARY (Circles undo diagnostic): data-layer capture of EVERY circle
 // mutation into the shared HUD buffer, regardless of which UI path triggered it.
@@ -1510,6 +1511,22 @@ export type TodayData = {
   drifting: number;
 };
 
+/**
+ * Drop the person the user designated as THEMSELVES (the "You" card) from a
+ * candidate set, so Today never recommends the user reach out to themselves.
+ * The self person is a real board row (it still shows on Circles), so the filter
+ * belongs at the recommendation layer, not in `listPeople`. Returns the SAME
+ * array reference when nothing is dropped (no self designated, or self absent),
+ * so `getTodayData`'s identity cache keeps hitting. `getSelfPersonId` reads the
+ * synchronously-loaded module store — no DB hit on the hot Today path.
+ */
+export function excludeSelfPerson(people: Person[]): Person[] {
+  const selfId = getSelfPersonId();
+  if (!selfId) return people;
+  const filtered = people.filter((p) => p.id !== selfId);
+  return filtered.length === people.length ? people : filtered;
+}
+
 /** Derive the day's nudges + weekly list from a set of people (pure given input). */
 export function deriveToday(people: Person[]): TodayData {
   // The rhythm section's nudge set comes from the SHARED `selectDailyNudgeTargets`
@@ -1543,7 +1560,7 @@ export type DailyNudgeNotificationData = {
 };
 
 export async function getDailyNudgeNotificationData(): Promise<DailyNudgeNotificationData> {
-  const people = await listPeople();
+  const people = excludeSelfPerson(await listPeople());
   const { due, fallback } = selectDailyNudgeTargets(people, {
     circleOrder: orderedKeys(getCirclesSync()),
   });
@@ -1582,7 +1599,9 @@ export async function getTodayData(): Promise<TodayData> {
   const people = await listPeople();
   if (people === lastTodaySource) return lastTodayValue;
   lastTodaySource = people;
-  lastTodayValue = deriveToday(people);
+  // Cache on the ORIGINAL `listPeople` identity above; only the derivation input
+  // drops the self card, so the identity cache still hits on a stable list.
+  lastTodayValue = deriveToday(excludeSelfPerson(people));
   return lastTodayValue;
 }
 
