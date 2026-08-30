@@ -2436,8 +2436,9 @@ describe('PersonDetail tags', () => {
   });
 });
 
-// The three "＋ <Noun>" add-links in the contact card must read consistently and
-// share the same blue accent link treatment (familyAddText → c.accent).
+// The Family / Tags add-links read as "＋ <Noun>"; the Email add-another affordance
+// now lives inline beside the "Email" label as a compact "＋" button (accessible
+// as "Add another email"), sharing the same blue accent treatment (→ c.accent).
 describe('PersonDetail add-link consistency', () => {
   beforeEach(() => {
     // A primary email must exist for the "add another email" link to render.
@@ -2453,16 +2454,31 @@ describe('PersonDetail add-link consistency', () => {
     jest.restoreAllMocks();
   });
 
-  it('should render the add-links as "＋ Email", "＋ Family member", and "＋ Tags"', () => {
+  it('should render the Family/Tags add-links as "＋ Family member" and "＋ Tags"', () => {
     const tree = render();
 
-    const showsEmail = hasText(tree, '＋ Email');
     const showsFamily = hasText(tree, '＋ Family member');
     const showsTags = hasText(tree, '＋ Tags');
 
-    expect(showsEmail).toBe(true);
     expect(showsFamily).toBe(true);
     expect(showsTags).toBe(true);
+  });
+
+  it('should render the email add-another affordance inline as a "＋" button beside the label', () => {
+    const tree = render();
+
+    // The standalone "＋ Email" row is gone; the affordance is now a compact "＋"
+    // button next to the "Email" label, exposed via its accessibility label.
+    const addEmail = tree.root.findAll(
+      (n) =>
+        n.props.accessibilityLabel === 'Add another email' &&
+        typeof n.props.onPress === 'function',
+    );
+
+    expect(hasText(tree, '＋ Email')).toBe(false);
+    expect(addEmail).toHaveLength(1);
+    expect(addEmail[0].props.accessibilityRole).toBe('button');
+    expect(hasText(tree, '＋')).toBe(true);
   });
 
   it('should no longer render the old "＋ Add …" wording for the add-links', () => {

@@ -844,6 +844,27 @@ export default function PersonDetail() {
   const displayedEmail = fieldOverrides.email ?? person.email;
   const displayedMailing = fieldOverrides.mailing ?? person.mailingAddress;
 
+  // The "Email" section label, with the add-another affordance folded into it as a
+  // small "＋" beside the word (rather than a standalone "＋ Email" row below). Only
+  // shown once a primary email exists (so the new one is an extra) and while not
+  // already adding. Rendered in the non-editing primary rows below; the two primary
+  // branches are mutually exclusive, so reusing one element is safe.
+  const emailLabelWithAdd = (
+    <View style={styles.emailLabelRow}>
+      <Muted style={styles.contactLabel}>Email</Muted>
+      {displayedEmail && !addingEmail ? (
+        <Pressable
+          onPress={startAddEmail}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Add another email"
+          style={styles.emailAddInline}>
+          <Body style={styles.emailAddInlineText}>＋</Body>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+
   // The friend's LinkedIn profile: an openable https link plus the bare `linkedin.com/in/<slug>`
   // key to show as the row's value. Both empty when no URL is known, which hides the row.
   const linkedinHref = linkedinProfileHref(person.linkedinUrl);
@@ -1062,7 +1083,7 @@ export default function PersonDetail() {
           </View>
         ) : hasMultipleEmails ? (
           <View style={[styles.contactRow, styles.contactDivider]}>
-            <Muted style={styles.contactLabel}>Email</Muted>
+            {emailLabelWithAdd}
             <View style={styles.emailValueWrap}>
               <Pressable
                 onPress={() => startEditField('email')}
@@ -1090,7 +1111,7 @@ export default function PersonDetail() {
             onPress={() => startEditField('email')}
             accessibilityRole="button"
             accessibilityLabel={displayedEmail ? 'Edit email' : 'Add email'}>
-            <Muted style={styles.contactLabel}>Email</Muted>
+            {emailLabelWithAdd}
             <View style={styles.emailValueWrap}>
               {displayedEmail ? (
                 <Body style={styles.contactValue} numberOfLines={1}>
@@ -1149,36 +1170,27 @@ export default function PersonDetail() {
             </View>
           ),
         )}
-        {/* Add ANOTHER email (only once a primary exists, so the new address is always
-            an extra). Reveals an inline input, mirroring the tag/note add affordances. */}
-        {displayedEmail ? (
-          addingEmail ? (
-            <View style={[styles.contactRow, styles.contactDivider]}>
-              <Muted style={styles.contactLabel}>Email</Muted>
-              <TextInput
-                value={addEmailDraft}
-                onChangeText={setAddEmailDraft}
-                onBlur={saveAddEmail}
-                onSubmitEditing={saveAddEmail}
-                blurOnSubmit
-                autoFocus
-                keyboardType="email-address"
-                autoCapitalize="none"
-                placeholder="Add another email"
-                placeholderTextColor={c.faintest}
-                accessibilityLabel="Add another email"
-                style={styles.contactInput}
-              />
-            </View>
-          ) : (
-            <Pressable
-              style={[styles.contactRow, styles.contactDivider]}
-              onPress={startAddEmail}
-              accessibilityRole="button"
-              accessibilityLabel="Add another email">
-              <Body style={styles.familyAddText}>＋ Email</Body>
-            </Pressable>
-          )
+        {/* Add ANOTHER email: the affordance now lives as the "＋" beside the "Email"
+            label above (see `emailLabelWithAdd`); tapping it reveals THIS inline input
+            (only once a primary exists, so the new address is always an extra). */}
+        {displayedEmail && addingEmail ? (
+          <View style={[styles.contactRow, styles.contactDivider]}>
+            <Muted style={styles.contactLabel}>Email</Muted>
+            <TextInput
+              value={addEmailDraft}
+              onChangeText={setAddEmailDraft}
+              onBlur={saveAddEmail}
+              onSubmitEditing={saveAddEmail}
+              blurOnSubmit
+              autoFocus
+              keyboardType="email-address"
+              autoCapitalize="none"
+              placeholder="Add another email"
+              placeholderTextColor={c.faintest}
+              accessibilityLabel="Add another email"
+              style={styles.contactInput}
+            />
+          </View>
         ) : null}
         {/* LinkedIn identity row: the friend's stored profile, opened out-of-app. It sits with the
             other reachable handles (Phone / Email) because that's what it is — an address for this
@@ -1904,6 +1916,22 @@ const makeStyles = (c: Palette) =>
     fontSize: 12.5,
     fontWeight: '600',
     color: c.faint,
+  },
+  // "Email" label paired with the inline "＋ add another" affordance to its right.
+  emailLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  emailAddInline: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emailAddInlineText: {
+    fontSize: 15,
+    lineHeight: 15,
+    fontWeight: '600',
+    color: c.accent,
   },
   contactValue: {
     flexShrink: 1,
