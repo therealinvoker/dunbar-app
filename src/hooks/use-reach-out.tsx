@@ -12,7 +12,9 @@ import { emailOutcomeCountsAsSent } from '@/lib/email-client';
 import { buildImessageUrl } from '@/lib/imessage';
 import {
   type DefaultTextChannel,
+  displayTextChannel,
   getDefaultTextChannelSync,
+  lastTextMediumFromTouchpoints,
   openText,
   resolveTextChannelWithDefault,
   type TextChannel,
@@ -86,10 +88,18 @@ export function useReachOut(
     onSuccess?.(channel);
   };
 
-  // The channel already chosen for this friend, or undefined when unset (which
-  // is what triggers the contextual first-ask). Surfaced so a host can render
-  // the detail-card glyph affordance.
-  const textChannel = person?.preferredTextChannel;
+  // The medium of this friend's most recent text (iMessage vs WhatsApp), derived
+  // from their touchpoints. Feeds BOTH the send resolver and the glyph so "we
+  // last talked on WhatsApp" beats a generic global default. Undefined when the
+  // friend has no text history (or a lightweight Person with no touchpoints).
+  const lastMedium = lastTextMediumFromTouchpoints(person?.touchpoints);
+
+  // Which channel the detail-card glyph should SHOW: the per-friend override, else
+  // the last text medium, else the global default (Settings ▸ Messaging app) —
+  // read synchronously so it can't go stale. Undefined ⇒ nothing decided yet ⇒ no
+  // glyph (the first "Text" tap still opens the one-time chooser). This is the
+  // visible indicator of what a Text tap will open, so it tracks the send path.
+  const textChannel = displayTextChannel(person, lastMedium, getDefaultTextChannelSync());
 
   // Text / call hand off via the OS URL scheme. (Email routes through the chosen
   // email app in `openEmail` instead.)
@@ -139,17 +149,18 @@ export function useReachOut(
   };
 
   // Resolve the text channel for a native "Text" tap: the per-friend override
-  // wins, then the global default (Settings ▸ Messaging app), read
-  // synchronously so it can't go stale; a `null` result (global 'ask'/unset)
-  // opens the one-time chooser. Precedence lives in the pure resolver. `value`
-  // is the phone we're texting (freshly-added ones included), so feed THAT to
-  // the resolver rather than `person.phone`, which can still read empty in this
-  // closure right after the "add a number" prompt saved it.
+  // wins, then the last text medium, then the global default (Settings ▸
+  // Messaging app), read synchronously so it can't go stale; a `null` result
+  // (global 'ask'/unset) opens the one-time chooser. Precedence lives in the pure
+  // resolver. `value` is the phone we're texting (freshly-added ones included), so
+  // feed THAT to the resolver rather than `person.phone`, which can still read
+  // empty in this closure right after the "add a number" prompt saved it.
   const openTextNative = (value: string) => {
     if (!person) return;
     const resolved = resolveTextChannelWithDefault(
       { phone: value, preferredTextChannel: person.preferredTextChannel },
       getDefaultTextChannelSync(),
+      lastMedium,
     );
     if (resolved) {
       void sendResolvedText(resolved, value);
@@ -318,7 +329,7 @@ export function useReachOut(
       {emailClientPicker}
       <TextClientPicker
         visible={textPicker !== null}
-        selectedId={textPicker?.mode === 'change' ? textChannel : undefined}
+        selectedId={textPicker?.mode === 'change' ? person?.preferredTextChannel : undefined}
         onSelect={handleTextChannelPick}
         onCancel={() => setTextPicker(null)}
       />

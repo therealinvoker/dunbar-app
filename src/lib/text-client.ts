@@ -52,13 +52,16 @@ export function parseDefaultTextChannel(
 
 /**
  * PURE precedence resolver for a SINGLE-FRIEND text send. Decides which app to
- * open given the friend and the global default:
+ * open given the friend, the medium of their last text, and the global default:
  *
  *  1. No phone → `'messages'` (WhatsApp keys chats on a number; a phone-less
  *     friend is reachable only through Apple Messages, e.g. via their email).
  *  2. A per-friend `preferredTextChannel` → return it — the override always WINS.
- *  3. Otherwise a global default of `'messages'` / `'whatsapp'` → return it.
- *  4. Otherwise (`'ask'` or unset) → `null`, signalling the caller to open the
+ *  3. Otherwise the medium of the LAST text with this friend (`lastMedium`,
+ *     derived from their touchpoints) → return it. A concrete "we last talked on
+ *     WhatsApp" beats a generic global default.
+ *  4. Otherwise a global default of `'messages'` / `'whatsapp'` → return it.
+ *  5. Otherwise (`'ask'` or unset) → `null`, signalling the caller to open the
  *     popup picker ({@link TextClientPicker}).
  *
  * Kept free of I/O so both the reactive (`useSetting`) and synchronous
@@ -67,11 +70,70 @@ export function parseDefaultTextChannel(
 export function resolveTextChannelWithDefault(
   person: { phone?: string; preferredTextChannel?: TextChannel } | null | undefined,
   globalDefault: DefaultTextChannel | undefined,
+  lastMedium?: TextChannel,
 ): TextChannel | null {
   if (!person?.phone) return 'messages';
   if (person.preferredTextChannel) return person.preferredTextChannel;
+  if (lastMedium) return lastMedium;
   if (globalDefault === 'messages' || globalDefault === 'whatsapp') return globalDefault;
   return null;
+}
+
+/**
+ * Map a stored touchpoint `channel` to the text medium it represents, or
+ * undefined for a non-text channel (call / email / LinkedIn / meet-up). The
+ * WhatsApp/iMessage markers are what the desktop message miner stamps
+ * (`selfUpdatePoll.js`: `'imessage'` / `'whatsapp'`); `'text'` is the app's own
+ * manual reach-out log and `'sms'`/`'messages'` are defensive synonyms — all
+ * collapse to Apple Messages.
+ */
+function textMediumOfChannel(channel: string | undefined | null): TextChannel | undefined {
+  if (channel === 'whatsapp') return 'whatsapp';
+  if (channel === 'imessage' || channel === 'messages' || channel === 'sms' || channel === 'text') {
+    return 'messages';
+  }
+  return undefined;
+}
+
+/**
+ * The medium (`'messages'` | `'whatsapp'`) of the most recent TEXT touchpoint, or
+ * undefined when the friend has no text history. Call / email / LinkedIn / meet-up
+ * touchpoints are ignored. "Most recent" is the smallest `daysAgo` (touchpoints
+ * carry a days-ago, not a raw timestamp); ties keep array order. This is the
+ * `lastMedium` fed to {@link resolveTextChannelWithDefault} / {@link displayTextChannel}.
+ */
+export function lastTextMediumFromTouchpoints(
+  touchpoints: readonly { channel?: string; daysAgo?: number }[] | undefined,
+): TextChannel | undefined {
+  let best: { medium: TextChannel; daysAgo: number } | undefined;
+  for (const tp of touchpoints ?? []) {
+    const medium = textMediumOfChannel(tp.channel);
+    if (!medium) continue;
+    const daysAgo = tp.daysAgo ?? Number.POSITIVE_INFINITY;
+    if (!best || daysAgo < best.daysAgo) best = { medium, daysAgo };
+  }
+  return best?.medium;
+}
+
+/**
+ * Which channel the detail-drawer "Text" glyph should show — the visible
+ * indicator of what a Text tap will open. Precedence mirrors the SEND resolver's
+ * positive signals (per-friend override → last text medium → global default) but
+ * WITHOUT the `'ask'` fallback: it returns undefined (no glyph) when nothing has
+ * been decided, rather than a picker signal. A phone-less friend can only text
+ * via Messages, so a shown glyph collapses to `'messages'` to match the send path.
+ */
+export function displayTextChannel(
+  person: { phone?: string; preferredTextChannel?: TextChannel } | null | undefined,
+  lastMedium: TextChannel | undefined,
+  globalDefault: DefaultTextChannel | undefined,
+): TextChannel | undefined {
+  const chosen =
+    person?.preferredTextChannel ??
+    lastMedium ??
+    (globalDefault === 'messages' || globalDefault === 'whatsapp' ? globalDefault : undefined);
+  if (!chosen) return undefined;
+  return person?.phone ? chosen : 'messages';
 }
 
 /**

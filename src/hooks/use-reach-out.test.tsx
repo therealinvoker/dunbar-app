@@ -204,6 +204,58 @@ describe('useReachOut', () => {
     expect(textChannel).toBe('whatsapp');
   });
 
+  it('should surface the GLOBAL default as the glyph channel when nothing per-friend is set', () => {
+    // The complaint: a friend with only a global default showed no glyph. The
+    // glyph now reflects the global default (Settings ▸ Messaging app).
+    mockGetSettingSync.mockReturnValue('whatsapp');
+    const { api } = mountHook(basePerson);
+
+    expect(api().textChannel).toBe('whatsapp');
+  });
+
+  it('should surface the LAST text medium as the glyph channel over the global default', () => {
+    mockGetSettingSync.mockReturnValue('messages');
+    const lastWhatsapp: Person = {
+      ...basePerson,
+      touchpoints: [
+        { id: 't1', kind: 'Texted', detail: '', daysAgo: 2, whenLabel: '2d', channel: 'whatsapp' },
+        { id: 't2', kind: 'Texted', detail: '', daysAgo: 30, whenLabel: '30d', channel: 'imessage' },
+      ],
+    };
+    const { api } = mountHook(lastWhatsapp);
+
+    expect(api().textChannel).toBe('whatsapp');
+  });
+
+  it('should show NO glyph channel when nothing is decided (ask / unset, no history)', () => {
+    mockGetSettingSync.mockReturnValue(undefined);
+    const { api } = mountHook(basePerson);
+
+    expect(api().textChannel).toBeUndefined();
+  });
+
+  it('should send via the LAST text medium over the global default on a first tap', async () => {
+    // Global default is Messages, but we last talked on WhatsApp: the tap opens
+    // WhatsApp without the chooser (no per-friend override needed).
+    mockGetSettingSync.mockReturnValue('messages');
+    const lastWhatsapp: Person = {
+      ...basePerson,
+      touchpoints: [
+        { id: 't1', kind: 'Texted', detail: '', daysAgo: 1, whenLabel: '1d', channel: 'whatsapp' },
+      ],
+    };
+    const { api } = mountHook(lastWhatsapp);
+
+    await act(async () => {
+      api().reachOut('text');
+    });
+    const url = (Linking.openURL as jest.Mock).mock.calls[0][0];
+
+    expect(mockTextPicker.props?.visible).toBe(false);
+    expect(url).toContain('whatsapp://send?phone=15551234567');
+    expect(mockAddTouchpoint).toHaveBeenCalledWith('p1', 'text');
+  });
+
   it('should persist a switched channel from the glyph without sending', async () => {
     const remembered: Person = { ...basePerson, preferredTextChannel: 'messages' };
     const { api } = mountHook(remembered);

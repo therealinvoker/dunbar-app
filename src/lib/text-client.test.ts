@@ -5,7 +5,9 @@ import {
   buildWaMeUrl,
   buildWhatsAppUrl,
   DEFAULT_TEXT_CHANNEL_SETTING_KEY,
+  displayTextChannel,
   getDefaultTextChannelSync,
+  lastTextMediumFromTouchpoints,
   openText,
   parseDefaultTextChannel,
   resolveTextChannelWithDefault,
@@ -194,6 +196,103 @@ describe('text-client', () => {
 
       expect(nullPerson).toBe('messages');
       expect(undefPerson).toBe('messages');
+    });
+
+    it('should let the last text medium beat the global default', () => {
+      // We last talked on WhatsApp, but the global default is Messages: the
+      // concrete last medium wins.
+      const lastWhatsapp = resolveTextChannelWithDefault(withPhone, 'messages', 'whatsapp');
+      // …and vice-versa.
+      const lastMessages = resolveTextChannelWithDefault(withPhone, 'whatsapp', 'messages');
+
+      expect(lastWhatsapp).toBe('whatsapp');
+      expect(lastMessages).toBe('messages');
+    });
+
+    it('should still let a per-friend override WIN over the last text medium', () => {
+      const resolved = resolveTextChannelWithDefault(
+        { phone: '5551234567', preferredTextChannel: 'messages' },
+        'whatsapp',
+        'whatsapp',
+      );
+
+      expect(resolved).toBe('messages');
+    });
+
+    it('should fall back to the global default when there is no last medium', () => {
+      const resolved = resolveTextChannelWithDefault(withPhone, 'whatsapp', undefined);
+
+      expect(resolved).toBe('whatsapp');
+    });
+  });
+
+  describe('lastTextMediumFromTouchpoints', () => {
+    it('should return the medium of the most recent text touchpoint (smallest daysAgo)', () => {
+      const medium = lastTextMediumFromTouchpoints([
+        { channel: 'imessage', daysAgo: 40 },
+        { channel: 'whatsapp', daysAgo: 3 },
+        { channel: 'imessage', daysAgo: 12 },
+      ]);
+
+      expect(medium).toBe('whatsapp');
+    });
+
+    it('should map the miner + manual channel synonyms to a text medium', () => {
+      expect(lastTextMediumFromTouchpoints([{ channel: 'imessage', daysAgo: 1 }])).toBe('messages');
+      expect(lastTextMediumFromTouchpoints([{ channel: 'sms', daysAgo: 1 }])).toBe('messages');
+      expect(lastTextMediumFromTouchpoints([{ channel: 'text', daysAgo: 1 }])).toBe('messages');
+      expect(lastTextMediumFromTouchpoints([{ channel: 'whatsapp', daysAgo: 1 }])).toBe('whatsapp');
+    });
+
+    it('should ignore non-text channels (call / email / linkedin) and empty input', () => {
+      const nonText = lastTextMediumFromTouchpoints([
+        { channel: 'phone', daysAgo: 1 },
+        { channel: 'email', daysAgo: 2 },
+        { channel: 'linkedin', daysAgo: 3 },
+        { channel: undefined, daysAgo: 4 },
+      ]);
+
+      expect(nonText).toBeUndefined();
+      expect(lastTextMediumFromTouchpoints([])).toBeUndefined();
+      expect(lastTextMediumFromTouchpoints(undefined)).toBeUndefined();
+    });
+  });
+
+  describe('displayTextChannel (glyph)', () => {
+    const withPhone = { phone: '5551234567' };
+
+    it('should show the per-friend override first', () => {
+      const shown = displayTextChannel(
+        { phone: '5551234567', preferredTextChannel: 'whatsapp' },
+        'messages',
+        'messages',
+      );
+
+      expect(shown).toBe('whatsapp');
+    });
+
+    it('should show the last text medium over the global default', () => {
+      const shown = displayTextChannel(withPhone, 'whatsapp', 'messages');
+
+      expect(shown).toBe('whatsapp');
+    });
+
+    it('should show the global default when nothing else is decided', () => {
+      const shown = displayTextChannel(withPhone, undefined, 'whatsapp');
+
+      expect(shown).toBe('whatsapp');
+    });
+
+    it('should show NO glyph when nothing is decided (ask / unset, no history)', () => {
+      expect(displayTextChannel(withPhone, undefined, 'ask')).toBeUndefined();
+      expect(displayTextChannel(withPhone, undefined, undefined)).toBeUndefined();
+    });
+
+    it('should collapse a shown glyph to Messages for a phone-less friend', () => {
+      // WhatsApp needs a number, so even a WhatsApp global default shows Messages.
+      const shown = displayTextChannel({ phone: undefined }, undefined, 'whatsapp');
+
+      expect(shown).toBe('messages');
     });
   });
 
