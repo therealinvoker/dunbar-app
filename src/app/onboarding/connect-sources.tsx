@@ -22,6 +22,7 @@ import {
   getSetting,
   setSetting,
 } from '@/data/repository';
+import { useContactsPriming } from '@/hooks/use-contacts-priming';
 import { useSetting } from '@/hooks/use-dunbar-data';
 import { useEmailComposer } from '@/hooks/use-email-composer';
 import { showSuccessToast } from '@/hooks/use-success-toast';
@@ -38,6 +39,7 @@ import { startCalendarImport, useCalendarSync } from '@/lib/calendar-sync';
 import { clearCalendarRefreshTokens } from '@/lib/calendar-tokens';
 import { GOOGLE_CALENDAR_CLIENT, GOOGLE_DISCOVERY } from '@/lib/google-oauth';
 import { CAL_IMPORT_DIAG_KEY, type CalImportDiag } from '@/lib/google-calendar';
+import { getContactsAccess } from '@/lib/contacts';
 import { recordInterest } from '@/lib/interest';
 import { syncDailyNudgeFromSettings } from '@/lib/notifications';
 import { startContactsImport, useContactsImport } from '@/lib/scoring';
@@ -173,6 +175,10 @@ export default function ConnectSources() {
   // Shared email-send launcher: composes through the user's chosen email app, opening the one-time
   // EmailClientPicker sheet the first time an email is sent with no client chosen yet.
   const { composeEmail, picker: emailClientPicker } = useEmailComposer();
+  // Contacts soft-ask: shown before the OS Contacts prompt on the first connect, so the
+  // biggest (and silent) drop on this screen isn't a bare system dialog with no context.
+  const { requestPriming: requestContactsPriming, primingModal: contactsPrimingModal } =
+    useContactsPriming();
   const insets = useSafeAreaInsets();
   const { entry } = useLocalSearchParams<{ entry?: string }>();
   // FIRST RUN vs Settings. Only the first-run entry (reached from tips.tsx with
@@ -286,6 +292,24 @@ export default function ConnectSources() {
             ? 'Not available on this device'
             : 'Permission needed — tap to retry'
           : 'Your address book — the people you already know';
+
+  // Contacts connect with a pre-permission soft-ask. Fires the funnel `started` event, then:
+  // only prime when the OS prompt is actually about to appear — permission still undetermined.
+  // If it's already granted (a re-sync), permanently denied (`needsSettings`, where the OS won't
+  // reprompt), or the platform can't prompt (web/unavailable), skip the sheet and go straight to
+  // the importer, which already renders the right state for each of those. On an undetermined
+  // permission, show the soft-ask; "Allow contacts" runs the import (which spends the real OS
+  // prompt), "Not now" leaves the prompt unspent so the next Sync tap can offer again.
+  const beginContactsSync = async () => {
+    void captureEvent('source_connect_started', { source: 'contacts' });
+    const access = await getContactsAccess();
+    if (access.granted || access.needsSettings || access.unavailable) {
+      startContactsImport();
+      return;
+    }
+    const allowed = await requestContactsPriming();
+    if (allowed) startContactsImport();
+  };
 
   // --- Calendar: iPhone (on-device) + Google Calendar OAuth + Outlook (interest) ---
   // Lifted from the legacy `onboarding/connect` screen so Connect sources is self-sufficient. Reuses
@@ -783,10 +807,7 @@ export default function ConnectSources() {
                   label="Sync"
                   kind="primary"
                   busy={contactsBusy}
-                  onPress={() => {
-                    void captureEvent('source_connect_started', { source: 'contacts' });
-                    startContactsImport();
-                  }}
+                  onPress={() => void beginContactsSync()}
                   accessibilityLabel="Sync your contacts"
                 />
               </View>
@@ -904,6 +925,9 @@ export default function ConnectSources() {
       {/* One-time email-client picker for "Email me the link" (hidden until the first email is sent
           with no client chosen yet). Rendered once from the host, mirroring the other screens. */}
       {emailClientPicker}
+
+      {/* Contacts pre-permission soft-ask, shown before the OS prompt on first connect. */}
+      {contactsPrimingModal}
     </View>
   );
 }

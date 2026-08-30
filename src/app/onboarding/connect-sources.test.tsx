@@ -52,6 +52,13 @@ jest.mock('@/lib/scoring', () => ({
   useContactsImport: () => contactsState,
   rescoreInBackground: jest.fn(),
 }));
+// Contacts permission probe read before the soft-ask. Defaults to already-granted so the plain
+// "Sync runs the importer" tests skip the priming sheet; the priming test overrides it to an
+// undetermined permission (not granted, not permanently denied) to force the soft-ask.
+const mockGetContactsAccess = jest.fn();
+jest.mock('@/lib/contacts', () => ({
+  getContactsAccess: (...a: unknown[]) => mockGetContactsAccess(...a),
+}));
 // The Google-Calendar success path (`importAndRecordGoogleCalendar`) calls `notifyImportComplete`;
 // keep it inert so the desktop-bridge success tests don't touch the real resort/DB.
 jest.mock('@/lib/circle-resort', () => ({ notifyImportComplete: jest.fn() }));
@@ -251,6 +258,7 @@ describe('ConnectSources', () => {
     mockRequestOpenConnectSync.mockClear();
     mockSaveCalendarRefreshToken.mockClear();
     mockImportGoogleCalendar.mockReset();
+    mockGetContactsAccess.mockReset().mockResolvedValue({ granted: true });
     mockedCaptureEvent.mockClear();
     mockedTrackAddFriendCtaPressed.mockClear();
     mockEntry = undefined;
@@ -517,13 +525,14 @@ describe('ConnectSources', () => {
     expect(json).toContain('Every connection in');
   });
 
-  it('should reuse the contacts importer when the Contacts row is synced', () => {
+  it('should reuse the contacts importer when the Contacts row is synced (permission already granted)', async () => {
     const tree = render(<ConnectSources />);
 
-    act(() => {
+    await act(async () => {
       button(tree, 'Sync your contacts').props.onPress();
     });
 
+    // Already-granted → no soft-ask; the importer runs directly.
     expect(mockStartContactsImport).toHaveBeenCalledTimes(1);
   });
 
@@ -818,14 +827,51 @@ describe('ConnectSources', () => {
   });
 
   // --- Activation-funnel analytics ------------------------------------------------------------------
-  it('should fire source_connect_started for contacts when the Contacts row is synced', () => {
+  it('should fire source_connect_started for contacts when the Contacts row is synced', async () => {
     const tree = render(<ConnectSources />);
 
-    act(() => {
+    await act(async () => {
       button(tree, 'Sync your contacts').props.onPress();
     });
 
     expect(mockedCaptureEvent).toHaveBeenCalledWith('source_connect_started', { source: 'contacts' });
+  });
+
+  it('should show the Contacts soft-ask before importing when permission is undetermined, and import only after Allow', async () => {
+    // Undetermined permission (not granted, not permanently denied) → the OS prompt is about to
+    // appear, so the pre-permission soft-ask must gate it.
+    mockGetContactsAccess.mockResolvedValue({ granted: false });
+    const tree = render(<ConnectSources />);
+
+    await act(async () => {
+      button(tree, 'Sync your contacts').props.onPress();
+    });
+
+    // Intent is still recorded, but the importer has NOT run — the soft-ask is up first.
+    expect(mockedCaptureEvent).toHaveBeenCalledWith('source_connect_started', { source: 'contacts' });
+    expect(mockStartContactsImport).not.toHaveBeenCalled();
+    expect(JSON.stringify(tree.toJSON())).toContain('Find your people from Contacts');
+
+    // Accepting the soft-ask runs the importer (which spends the real OS prompt).
+    await act(async () => {
+      buttonByText(tree, 'Allow contacts').props.onPress();
+    });
+    expect(mockStartContactsImport).toHaveBeenCalledTimes(1);
+  });
+
+  it('should NOT import when the Contacts soft-ask is dismissed with "Not now"', async () => {
+    mockGetContactsAccess.mockResolvedValue({ granted: false });
+    const tree = render(<ConnectSources />);
+
+    await act(async () => {
+      button(tree, 'Sync your contacts').props.onPress();
+    });
+    await act(async () => {
+      buttonByText(tree, 'Not now').props.onPress();
+    });
+
+    // "Not now" leaves the OS prompt unspent — the importer never runs.
+    expect(mockStartContactsImport).not.toHaveBeenCalled();
   });
 
   it('should mark the connect step reached during first-run onboarding', () => {
