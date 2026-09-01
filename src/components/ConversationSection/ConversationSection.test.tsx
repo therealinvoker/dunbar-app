@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { Linking } from 'react-native';
+import { Linking, Platform, StyleSheet } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { DarkColors, LightColors } from '@/constants/theme';
@@ -21,6 +21,7 @@ import {
   formatMessageTime,
   formatReactionText,
   linkifyParts,
+  onlyDirectMessages,
   reactionMatchesTarget,
   sourceAppUrl,
 } from './ConversationSection';
@@ -118,6 +119,16 @@ const sendButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
     (n) => n.props.accessibilityRole === 'button' && n.props.accessibilityLabel === 'Send',
   );
 
+// The always-on Send channel hint (brand glyph beside Send), by its stable testID.
+const sendChannelHint = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.find((n) => n.props.testID === 'send-channel-hint');
+
+// The brand-mark name (`imessage` | `whatsapp`) the hint's BrandLogo renders with.
+const hintBrandName = (tree: TestRenderer.ReactTestRenderer): string =>
+  sendChannelHint(tree).find(
+    (n) => n.props.name === 'imessage' || n.props.name === 'whatsapp',
+  ).props.name as string;
+
 // The inline Messages/WhatsApp channel-toggle options, in render order.
 const channelButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance[] =>
   tree.root.findAll(
@@ -126,6 +137,16 @@ const channelButtons = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance
       typeof n.props.onPress === 'function' &&
       /^Send via /.test(String(n.props.accessibilityLabel)),
   );
+
+// The section's outer container View, by its "Conversations with <name>" accessibility label.
+const sectionContainer = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.find(
+    (n) => typeof n.type === 'string' && n.props.accessibilityLabel === 'Conversations with Ada',
+  );
+
+// The messages ScrollView, by the DOM id the component sets on it.
+const scrollView = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+  tree.root.find((n) => n.props.id === CONVERSATION_SCROLL_ID);
 
 // Every emoji-only fallback reaction bubble, by its "… reaction: reacted …" accessibility label.
 const reactionOnlyLabels = (tree: TestRenderer.ReactTestRenderer): string[] =>
@@ -390,6 +411,21 @@ describe('ConversationSection pure helpers', () => {
     ]);
   });
 
+  it('should keep only 1:1 messages and drop every group-chat row', () => {
+    const items = [
+      item({ id: 'messages:1', text: 'just us' }),
+      item({ id: 'messages:2', text: 'who is driving?', isGroup: true, chatId: 200, chatName: 'Weekend Trip', senderName: 'Bob' }),
+      item({ id: 'whatsapp:3', source: 'whatsapp', text: 'see you' }),
+    ];
+
+    const direct = onlyDirectMessages(items);
+
+    expect(direct.map((i) => i.id)).toEqual(['messages:1', 'whatsapp:3']);
+    // Tolerates a missing/empty input.
+    expect(onlyDirectMessages(undefined)).toEqual([]);
+    expect(onlyDirectMessages([])).toEqual([]);
+  });
+
   it('should build themed-scrollbar CSS scoped to the conversation scroll id, following the palette', () => {
     const darkCss = conversationScrollbarCss(DarkColors);
     const lightCss = conversationScrollbarCss(LightColors);
@@ -480,11 +516,11 @@ describe('ConversationSection', () => {
     );
   });
 
-  it('should render a group message with its sender and group name', async () => {
+  it('should filter out group-chat messages, rendering only the 1:1 conversation', async () => {
     const fetchThread = jest.fn(async () =>
       makeResult({
         items: [
-          item({ id: 'messages:10', text: 'coffee?', macSeconds: 1000, date: '2026-03-14T17:00:00Z' }),
+          item({ id: 'messages:10', text: 'just the two of us', macSeconds: 1000, date: '2026-03-14T17:00:00Z' }),
           item({
             id: 'messages:12',
             text: 'who is driving?',
@@ -503,26 +539,26 @@ describe('ConversationSection', () => {
       <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
     );
 
-    // Groups start collapsed, so expand the Weekend Trip thread to reveal its message row.
-    const groupHeader = groupHeaders(tree)[0];
-    act(() => groupHeader.props.onPress());
-
     const labels = bubbleLabels(tree);
 
-    // The group row is attributed to its sender + group; the 1:1 row keeps its plain label.
-    expect(labels[0]).toContain('Messages message: coffee?');
-    expect(labels[1]).toBe('Messages group Weekend Trip message from Bob: who is driving?');
-    // The sender · group header is visible in the rendered row.
-    expect(hasText(tree, 'Bob · Weekend Trip')).toBe(true);
+    // Only the direct 1:1 message renders; the group row — and its group header / sender / name —
+    // is filtered out entirely, so no group surface appears in a person's conversation.
+    expect(labels).toEqual(['Messages message: just the two of us']);
+    expect(groupHeaders(tree)).toHaveLength(0);
+    expect(hasText(tree, 'who is driving?')).toBe(false);
+    expect(hasText(tree, 'Weekend Trip')).toBe(false);
+    expect(hasText(tree, 'Bob')).toBe(false);
   });
 
-  it('should wrap a group conversation in a collapsible header that is collapsed by default', async () => {
+  it('read-only group mode loads by chatId, KEEPS group rows, and shows no compose bar', async () => {
     const fetchThread = jest.fn(async () =>
       makeResult({
         items: [
           item({
             id: 'messages:12',
             text: 'who is driving?',
+            macSeconds: 1100,
+            date: '2026-03-14T17:05:00Z',
             isGroup: true,
             chatId: 200,
             chatName: 'Weekend Trip',
@@ -533,151 +569,159 @@ describe('ConversationSection', () => {
     );
 
     const tree = await renderAsync(
-      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+      <ConversationSection
+        personId="group:messages:iMessage;chat200"
+        personName="Weekend Trip"
+        groupChatId={200}
+        readOnly
+        fetchThread={fetchThread}
+      />,
     );
 
-    const headers = groupHeaders(tree);
-    const bubbles = bubbleLabels(tree);
-
-    // A single accordion header for the thread, COLLAPSED by default (its message is hidden until the
-    // user expands it), while the header itself stays visible.
-    expect(headers).toHaveLength(1);
-    expect(headers[0].props.accessibilityLabel).toBe(
-      'Weekend Trip group conversation, 1 message. Expand',
+    // Loads the whole group thread by its chat ROWID (not a 1:1 handle).
+    expect(fetchThread).toHaveBeenCalledWith(expect.objectContaining({ chatId: 200 }));
+    // The group message is KEPT (the 1:1 card would drop it via onlyDirectMessages).
+    expect(hasText(tree, 'who is driving?')).toBe(true);
+    // No addressable contact ⇒ no compose bar to type a reply.
+    const composeInputs = tree.root.findAll(
+      (n) => typeof n.type === 'string' && n.props.placeholder === 'Message…',
     );
-    expect(headers[0].props.accessibilityState).toEqual({ expanded: false });
-    expect(bubbles).toEqual([]);
+    expect(composeInputs).toHaveLength(0);
   });
 
-  it('should expand a collapsed group when its header is tapped, then collapse again', async () => {
+  it('read-only group mode loads a WhatsApp group by its JID', async () => {
     const fetchThread = jest.fn(async () =>
       makeResult({
         items: [
           item({
-            id: 'messages:12',
-            text: 'who is driving?',
-            isGroup: true,
-            chatId: 200,
-            chatName: 'Weekend Trip',
-            senderName: 'Bob',
-          }),
-        ],
-      }),
-    );
-
-    const tree = await renderAsync(
-      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
-    );
-
-    // Collapsed by default: the group's message is hidden.
-    expect(bubbleLabels(tree)).toEqual([]);
-
-    // Tapping the header expands the group and reveals its message.
-    const header = groupHeaders(tree)[0];
-    act(() => header.props.onPress());
-
-    const afterExpand = bubbleLabels(tree);
-    const expandedHeader = groupHeaders(tree)[0];
-
-    expect(afterExpand).toEqual(['Messages group Weekend Trip message from Bob: who is driving?']);
-    expect(expandedHeader.props.accessibilityState).toEqual({ expanded: true });
-
-    // Tapping again collapses it back (message hidden once more).
-    act(() => expandedHeader.props.onPress());
-
-    expect(bubbleLabels(tree)).toEqual([]);
-  });
-
-  it('should expand each group independently, leaving other groups collapsed', async () => {
-    const fetchThread = jest.fn(async () =>
-      makeResult({
-        items: [
-          item({ id: 'messages:12', text: 'who is driving?', macSeconds: 1000, date: '2026-03-14T17:00:00Z', isGroup: true, chatId: 200, chatName: 'Weekend Trip', senderName: 'Bob' }),
-          item({ id: 'messages:13', text: 'dinner tonight?', macSeconds: 1100, date: '2026-03-14T17:05:00Z', isGroup: true, chatId: 300, chatName: 'Book Club', senderName: 'Cara' }),
-        ],
-      }),
-    );
-
-    const tree = await renderAsync(
-      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
-    );
-
-    // Both groups start collapsed, so neither message renders.
-    expect(bubbleLabels(tree)).toEqual([]);
-
-    // Expand only Weekend Trip: its message shows; Book Club stays collapsed.
-    const weekendHeader = groupHeaders(tree).find((h) =>
-      /Weekend Trip/.test(String(h.props.accessibilityLabel)),
-    )!;
-    act(() => weekendHeader.props.onPress());
-
-    const afterExpand = bubbleLabels(tree);
-    const bookClubHeader = groupHeaders(tree).find((h) =>
-      /Book Club/.test(String(h.props.accessibilityLabel)),
-    )!;
-
-    expect(afterExpand).toEqual(['Messages group Weekend Trip message from Bob: who is driving?']);
-    expect(bookClubHeader.props.accessibilityState).toEqual({ expanded: false });
-  });
-
-  it('should open the source app when a WhatsApp group row is pressed', async () => {
-    const fetchThread = jest.fn(async () =>
-      makeResult({
-        items: [
-          item({
-            id: 'whatsapp:30',
+            id: 'whatsapp:5',
             source: 'whatsapp',
-            text: 'who is driving?',
+            text: 'brunch sunday?',
             isGroup: true,
-            chatId: 200,
-            chatName: 'Weekend Trip',
-            senderName: 'Bob',
-          }),
-        ],
-      }),
-    );
-    const tree = await renderAsync(
-      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
-    );
-
-    // Expand the collapsed group first so its message row (the pressable link) is rendered.
-    act(() => groupHeaders(tree)[0].props.onPress());
-
-    const link = linkRows(tree)[0];
-    act(() => link.props.onPress());
-
-    expect(link.props.accessibilityLabel).toBe('Open in WhatsApp');
-    expect(Linking.openURL).toHaveBeenCalledWith('whatsapp://');
-  });
-
-  it('should open Messages when a Messages group row is pressed', async () => {
-    const fetchThread = jest.fn(async () =>
-      makeResult({
-        items: [
-          item({
-            id: 'messages:40',
-            source: 'messages',
-            text: 'dinner tonight?',
-            isGroup: true,
-            chatId: 300,
-            chatName: 'Book Club',
+            chatId: 9,
+            chatName: 'Brunch Crew',
             senderName: 'Cara',
           }),
         ],
       }),
     );
+
+    await renderAsync(
+      <ConversationSection
+        personId="group:whatsapp:123@g.us"
+        personName="Brunch Crew"
+        whatsappGroupJid="123@g.us"
+        readOnly
+        fetchThread={fetchThread}
+      />,
+    );
+
+    expect(fetchThread).toHaveBeenCalledWith(expect.objectContaining({ whatsappGroupJid: '123@g.us' }));
+  });
+
+  it('should page older instead of showing a false empty state when a whole page is group-only', async () => {
+    // First page is entirely group messages (filtered to nothing) but more history remains; the
+    // auto-pager pulls the OLDER page, which carries the 1:1 message — so no false "no messages".
+    const fetchThread = jest.fn();
+    fetchThread
+      .mockResolvedValueOnce(
+        makeResult({
+          hasMore: true,
+          nextCursor: 500,
+          items: [
+            item({ id: 'messages:12', text: 'group only', macSeconds: 900, isGroup: true, chatId: 200, chatName: 'Weekend Trip', senderName: 'Bob' }),
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeResult({
+          hasMore: false,
+          nextCursor: null,
+          items: [item({ id: 'messages:1', text: 'the direct one', macSeconds: 400 })],
+        }),
+      );
+
     const tree = await renderAsync(
       <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
     );
+    // Flush the auto-pager's older fetch + its state commit.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
 
-    // Expand the collapsed group first so its message row (the pressable link) is rendered.
-    act(() => groupHeaders(tree)[0].props.onPress());
+    // Two fetches: the first (group-only) page, then the older page threaded with the raw cursor.
+    expect(fetchThread).toHaveBeenCalledTimes(2);
+    expect(fetchThread).toHaveBeenLastCalledWith(expect.objectContaining({ beforeMacSeconds: 500 }));
+    // The 1:1 message from the older page is what renders — never a false empty state.
+    expect(bubbleLabels(tree)).toEqual(['Messages message: the direct one']);
+    expect(hasText(tree, 'No conversation yet.')).toBe(false);
+  });
 
-    const link = linkRows(tree)[0];
-    act(() => link.props.onPress());
+  it('should fill the pane height and pin the compose in fillHeight mode, leaving the embedded default intact', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [item({ id: 'messages:1', text: 'hi there' })] }));
 
-    expect(link.props.accessibilityLabel).toBe('Open in Messages');
-    expect(Linking.openURL).toHaveBeenCalledWith('imessage://');
+    // PANE: fillHeight → the section container flexes to fill the pane and the messages ScrollView
+    // flexes (no fixed max-height), so the compose bar pins to the bottom.
+    const paneTree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} fillHeight />,
+    );
+    expect(StyleSheet.flatten(sectionContainer(paneTree).props.style).flex).toBe(1);
+    const paneScroll = StyleSheet.flatten(scrollView(paneTree).props.style);
+    expect(paneScroll.flex).toBe(1);
+    expect(paneScroll.maxHeight).toBeUndefined();
+    expect(composeInput(paneTree).props.accessibilityLabel).toBe('Message');
+
+    // EMBEDDED (default): NOT full-height — the section keeps its natural height and the list keeps
+    // its bounded max-height, while the compose still renders.
+    const embeddedTree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} />,
+    );
+    expect(StyleSheet.flatten(sectionContainer(embeddedTree).props.style).flex).toBeUndefined();
+    expect(StyleSheet.flatten(scrollView(embeddedTree).props.style).maxHeight).toBe(340);
+    expect(composeInput(embeddedTree).props.accessibilityLabel).toBe('Message');
+  });
+
+  it('should hide the "Conversations" eyebrow in pane (fillHeight) mode but keep it embedded', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [item({ id: 'messages:1', text: 'hi' })] }));
+
+    // PANE: the two-pane right pane owns its own header, so the redundant eyebrow is suppressed — but
+    // the accessible section label stays on the container for screen readers.
+    const paneTree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} fillHeight />,
+    );
+    expect(hasText(paneTree, 'Conversations')).toBe(false);
+    expect(sectionContainer(paneTree).props.accessibilityLabel).toBe('Conversations with Ada');
+
+    // EMBEDDED (default): the eyebrow renders, since that surface has no other header.
+    const embeddedTree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} />,
+    );
+    expect(hasText(embeddedTree, 'Conversations')).toBe(true);
+  });
+
+  it('should drop the card box behind the timeline in pane mode but keep it embedded', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ items: [item({ id: 'messages:1', text: 'hi' })] }));
+
+    // PANE: full-bleed — the messages ScrollView has NO border/radius/backdrop box.
+    const paneTree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} fillHeight />,
+    );
+    const paneScroll = StyleSheet.flatten(scrollView(paneTree).props.style);
+    expect(paneScroll.borderWidth).toBeUndefined();
+    expect(paneScroll.borderRadius).toBeUndefined();
+    expect(paneScroll.backgroundColor).toBeUndefined();
+
+    // EMBEDDED (default): keeps its bordered/rounded card look on the `surface` backdrop.
+    const embeddedTree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" handle="+15551234567" fetchThread={fetchThread} />,
+    );
+    const embeddedScroll = StyleSheet.flatten(scrollView(embeddedTree).props.style);
+    expect(embeddedScroll.borderWidth).toBe(1);
+    expect(embeddedScroll.borderRadius).toBeGreaterThan(0);
+    expect(embeddedScroll.backgroundColor).toBeDefined();
   });
 
   it('should deep-link a 1:1 Messages row to the person conversation via their handle', async () => {
@@ -996,7 +1040,7 @@ describe('ConversationSection compose bar', () => {
     expect(sendButton(tree).props.accessibilityState).toEqual({ disabled: false });
   });
 
-  it('should send directly, clear the input, log a touchpoint, and reflect the sent message', async () => {
+  it('should send directly, clear the input, log a touchpoint, and reflect the sent message with no "Sent ✓" note', async () => {
     const fetchThread = jest.fn(async () => makeResult({ items: [item({ text: 'earlier' })] }));
     const sendMessage = jest.fn(async () => ({ ok: true }));
     const logTouchpoint = jest.fn();
@@ -1019,7 +1063,8 @@ describe('ConversationSection compose bar', () => {
     expect(logTouchpoint).toHaveBeenCalledWith('p1', 'text');
     expect(composeInput(tree).props.value).toBe('');
     expect(bubbleLabels(tree).some((l) => l.includes('message from you: See you at 5'))).toBe(true);
-    expect(hasText(tree, 'Sent ✓')).toBe(true);
+    // The positive "Sent ✓" confirmation caption was removed — the sent bubble itself is the feedback.
+    expect(hasText(tree, 'Sent ✓')).toBe(false);
   });
 
   it('should fall back to copy-and-open on a permission denial, keep the text, and hint one-tap send', async () => {
@@ -1046,7 +1091,15 @@ describe('ConversationSection compose bar', () => {
     expect(openComposer).toHaveBeenCalledWith('+15551234567', 'Prefilled body');
     expect(composeInput(tree).props.value).toBe('Prefilled body');
     expect(logTouchpoint).toHaveBeenCalledWith('p1', 'text');
-    expect(hasText(tree, 'Enable one-tap send')).toBe(true);
+    // The permission hint is actionable: a tappable "Open Automation settings" deep-link.
+    expect(hasText(tree, 'Open Automation settings')).toBe(true);
+    expect(
+      tree.root.findAll(
+        (n) =>
+          n.props.accessibilityRole === 'link' &&
+          /Automation settings/.test(String(n.props.accessibilityLabel ?? '')),
+      ).length,
+    ).toBeGreaterThan(0);
   });
 
   it('should fall back to copy-and-open when the send bridge is unsupported, with no permission hint', async () => {
@@ -1072,6 +1125,132 @@ describe('ConversationSection compose bar', () => {
 
     expect(openComposer).toHaveBeenCalledWith('+15551234567', 'Prefilled body');
     expect(hasText(tree, 'Enable one-tap send')).toBe(false);
+  });
+
+  // ── macOS Automation pre-permission primer ──
+  // The primer only gates a send when the true background-send bridge is actually present (desktop);
+  // these tests install a stub `__dunbarMessagesSend` so `isDesktopMessagesSendAvailable()` is true.
+  const continueButton = (tree: TestRenderer.ReactTestRenderer): ReactTestInstance =>
+    tree.root.find(
+      (n) =>
+        n.props.accessibilityRole === 'button' &&
+        n.props.accessibilityLabel === 'Continue and show the macOS permission prompt',
+    );
+
+  describe('with the desktop background-send bridge present', () => {
+    const g = globalThis as unknown as {
+      __dunbarMessagesSend?: unknown;
+      __dunbarMessages?: unknown;
+    };
+    let originalOS: typeof Platform.OS;
+    beforeEach(() => {
+      originalOS = Platform.OS;
+      Platform.OS = 'web';
+      g.__dunbarMessagesSend = () => Promise.resolve({ ok: true });
+    });
+    afterEach(() => {
+      Platform.OS = originalOS;
+      delete g.__dunbarMessagesSend;
+      delete g.__dunbarMessages;
+    });
+
+    it('shows the primer before a Messages send (grant not yet confirmed) and defers the send', async () => {
+      const resetAutomationPermission = jest.fn(async () => ({ ok: true }));
+      g.__dunbarMessages = { search: jest.fn(), resetAutomationPermission };
+      const fetchThread = jest.fn(async () => makeResult({ items: [] }));
+      const sendMessage = jest.fn(async () => ({ ok: true }));
+
+      const tree = await renderAsync(
+        <ConversationSection
+          personId="p1"
+          personName="Ada"
+          handle="+15551234567"
+          phone="+15551234567"
+          fetchThread={fetchThread}
+          sendMessage={sendMessage}
+        />,
+      );
+
+      await typeAndSend(tree, 'Coffee at 3?');
+      // Deferred: the primer is up, nothing has gone to Messages yet.
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(hasText(tree, 'Let Dunbar send in Messages')).toBe(true);
+
+      // Continue → reset our stuck Automation state, THEN send (which re-triggers the OS prompt).
+      await act(async () => {
+        await continueButton(tree).props.onPress();
+      });
+      expect(resetAutomationPermission).toHaveBeenCalledTimes(1);
+      expect(sendMessage).toHaveBeenCalledWith('+15551234567', 'Coffee at 3?');
+      expect(resetAutomationPermission.mock.invocationCallOrder[0]).toBeLessThan(
+        sendMessage.mock.invocationCallOrder[0],
+      );
+      // The typed text cleared on the successful send.
+      expect(composeInput(tree).props.value).toBe('');
+    });
+
+    it('stops gating once a send succeeds — the next send goes straight through', async () => {
+      g.__dunbarMessages = { search: jest.fn(), resetAutomationPermission: jest.fn(async () => ({ ok: true })) };
+      const fetchThread = jest.fn(async () => makeResult({ items: [] }));
+      const sendMessage = jest.fn(async () => ({ ok: true }));
+
+      const tree = await renderAsync(
+        <ConversationSection
+          personId="p1"
+          personName="Ada"
+          handle="+15551234567"
+          phone="+15551234567"
+          fetchThread={fetchThread}
+          sendMessage={sendMessage}
+        />,
+      );
+
+      // First send: gated → Continue confirms the grant.
+      await typeAndSend(tree, 'first');
+      await act(async () => {
+        await continueButton(tree).props.onPress();
+      });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+
+      // Second send: no primer, straight to Messages.
+      await typeAndSend(tree, 'second');
+      expect(sendMessage).toHaveBeenCalledTimes(2);
+      expect(sendMessage).toHaveBeenLastCalledWith('+15551234567', 'second');
+    });
+
+    it('re-gates after a denial: a failed send drops the grant so the next send shows the primer again', async () => {
+      g.__dunbarMessages = { search: jest.fn(), resetAutomationPermission: jest.fn(async () => ({ ok: true })) };
+      const fetchThread = jest.fn(async () => makeResult({ items: [] }));
+      // First attempt (through the primer) is denied; the fallback composer opens.
+      const sendMessage = jest
+        .fn()
+        .mockResolvedValueOnce({ ok: false, code: 'denied', needsAutomationPermission: true })
+        .mockResolvedValue({ ok: true });
+      const openComposer = jest.fn(async () => true);
+
+      const tree = await renderAsync(
+        <ConversationSection
+          personId="p1"
+          personName="Ada"
+          handle="+15551234567"
+          phone="+15551234567"
+          fetchThread={fetchThread}
+          sendMessage={sendMessage}
+          openComposer={openComposer}
+        />,
+      );
+
+      await typeAndSend(tree, 'nope');
+      await act(async () => {
+        await continueButton(tree).props.onPress();
+      });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+
+      // Denied → grant NOT confirmed → the next send is gated again (send not fired until Continue).
+      await typeAndSend(tree, 'again');
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(hasText(tree, 'Let Dunbar send in Messages')).toBe(true);
+    });
   });
 
   it('should prefill WhatsApp with the encoded body and log a touchpoint on launch', async () => {
@@ -1122,6 +1301,47 @@ describe('ConversationSection compose bar', () => {
 
     expect(sendMessage).toHaveBeenCalledWith('+15551234567', 'Hello');
     expect(Linking.openURL).not.toHaveBeenCalledWith(expect.stringContaining('whatsapp://send'));
+  });
+
+  it('should show the Send channel hint as the Messages glyph when the channel resolves to Messages', async () => {
+    // phone + preferredTextChannel="messages" → resolvedChannel is "messages" (toggle hidden), so the
+    // always-on hint must still tell the user the send routes via Messages.
+    const fetchThread = jest.fn(async () => makeResult({ items: [] }));
+
+    const tree = await renderAsync(
+      <ConversationSection
+        personId="p1"
+        personName="Ada"
+        handle="+15551234567"
+        phone="+15551234567"
+        preferredTextChannel="messages"
+        fetchThread={fetchThread}
+      />,
+    );
+
+    // Resolved → no segmented toggle, but the hint still renders the Messages (imessage) glyph.
+    expect(channelButtons(tree)).toHaveLength(0);
+    expect(sendChannelHint(tree).props.accessibilityLabel).toBe('Sends via Messages');
+    expect(hintBrandName(tree)).toBe('imessage');
+  });
+
+  it('should show the Send channel hint as the WhatsApp glyph when the channel resolves to WhatsApp', async () => {
+    const fetchThread = jest.fn(async () => makeResult({ whatsappAvailable: true, items: [] }));
+
+    const tree = await renderAsync(
+      <ConversationSection
+        personId="p1"
+        personName="Ada"
+        handle="+1 (555) 123-4567"
+        phone="+1 (555) 123-4567"
+        preferredTextChannel="whatsapp"
+        fetchThread={fetchThread}
+      />,
+    );
+
+    expect(channelButtons(tree)).toHaveLength(0);
+    expect(sendChannelHint(tree).props.accessibilityLabel).toBe('Sends via WhatsApp');
+    expect(hintBrandName(tree)).toBe('whatsapp');
   });
 
   it('should show a Messages/WhatsApp toggle when both are viable and unresolved, persisting + routing a pick', async () => {
@@ -1320,6 +1540,134 @@ describe('ConversationSection message links', () => {
 
     expect(merged.aspectRatio).toBeCloseTo(1200 / 630);
     expect(merged.height).toBeUndefined();
+  });
+
+  it('should render an animated GIF as a silent looping video rather than a still', async () => {
+    // WhatsApp transcodes every GIF to MP4, so the bridge delivers a `kind: 'video'` attachment and a
+    // looping muted clip is the only way it can animate. Muted + autoplay is also what lets a browser
+    // play it without a user gesture.
+    //
+    // Web-only on purpose: the desktop shell is the only thing that reads the WhatsApp store, so it is
+    // the only platform these attachments can reach.
+    const originalOS = Platform.OS;
+    Platform.OS = 'web';
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({
+            id: 'whatsapp:301',
+            source: 'whatsapp',
+            text: '',
+            attachments: [
+              {
+                url: 'data:video/mp4;base64,AAAA',
+                kind: 'video',
+                poster: 'data:image/jpeg;base64,BBBB',
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    try {
+      const tree = await renderAsync(
+        <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+      );
+
+      const videos = tree.root.findAll((n) => n.type === 'video', { deep: true });
+      expect(videos).toHaveLength(1);
+      expect(videos[0].props.src).toBe('data:video/mp4;base64,AAAA');
+      expect(videos[0].props.poster).toBe('data:image/jpeg;base64,BBBB');
+      expect(videos[0].props.autoPlay).toBe(true);
+      expect(videos[0].props.loop).toBe(true);
+      expect(videos[0].props.muted).toBe(true);
+      // No forced aspect ratio: WhatsApp square-crops the poster, so the MP4 header is the only
+      // trustworthy source for the clip's real shape.
+      expect(videos[0].props.style).not.toHaveProperty('aspectRatio');
+      // A GIF must not ALSO render as a still image.
+      expect(attachmentImages(tree)).toHaveLength(0);
+    } finally {
+      Platform.OS = originalOS;
+    }
+  });
+
+  it('should fall back to the poster still for a GIF off the web', async () => {
+    // Native has no inline player wired, so the clip degrades to its first frame rather than vanishing.
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({
+            id: 'whatsapp:304',
+            source: 'whatsapp',
+            text: '',
+            attachments: [
+              { url: 'data:video/mp4;base64,AAAA', kind: 'video', poster: 'data:image/jpeg;base64,BBBB' },
+            ],
+          }),
+        ],
+      }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    expect(tree.root.findAll((n) => n.type === 'video', { deep: true })).toHaveLength(0);
+    const imgs = attachmentImages(tree);
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0].props.source.uri).toBe('data:image/jpeg;base64,BBBB');
+  });
+
+  it('should render a pruned-original thumbnail compactly instead of upscaling it', async () => {
+    // WhatsApp keeps only a 48–140px `.thumb` once it prunes the original. Blown up to the normal
+    // 200px attachment frame that reads as a broken image, so `lowRes` gets a narrower frame.
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({
+            id: 'whatsapp:302',
+            source: 'whatsapp',
+            text: '',
+            attachments: [{ url: 'data:image/jpeg;base64,AAAA', width: 72, height: 72, lowRes: true }],
+          }),
+        ],
+      }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const img = attachmentImages(tree)[0];
+    const flat = [img.props.style].flat(Infinity).filter(Boolean) as Record<string, unknown>[];
+    const merged = Object.assign({}, ...flat) as { width?: number };
+    expect(merged.width).toBe(120);
+  });
+
+  it('should render a full-resolution photo at the normal attachment width', async () => {
+    // The counterpart to the case above: an original that IS still on disk gets the full frame.
+    const fetchThread = jest.fn(async () =>
+      makeResult({
+        items: [
+          item({
+            id: 'whatsapp:303',
+            source: 'whatsapp',
+            text: '',
+            attachments: [{ url: 'data:image/jpeg;base64,AAAA', width: 1024, height: 768 }],
+          }),
+        ],
+      }),
+    );
+
+    const tree = await renderAsync(
+      <ConversationSection personId="p1" personName="Ada" fetchThread={fetchThread} />,
+    );
+
+    const img = attachmentImages(tree)[0];
+    const flat = [img.props.style].flat(Infinity).filter(Boolean) as Record<string, unknown>[];
+    const merged = Object.assign({}, ...flat) as { width?: number };
+    expect(merged.width).toBe(200);
   });
 });
 

@@ -253,6 +253,21 @@ export function usePeople(): Person[] {
   return useDbValue(listPeople, [], [], { defer: true });
 }
 
+const EMPTY_PEOPLE: Person[] = [];
+
+/**
+ * Like {@link usePeople}, but also reports whether the first whole-list scan is
+ * still in flight — so a screen can hold its body blank until people resolve
+ * rather than flashing an empty ("all caught up") state on the DEFERRED first
+ * paint, and can still tell that apart from a genuinely-empty account.
+ *
+ * Uses the SAME `listPeople` loader, so a caller reading this MUST NOT also call
+ * `usePeople` (that would run the heavy scan twice) — read `.value` from here.
+ */
+export function usePeopleWithStatus(): DbValueStatus<Person[]> {
+  return useDbValueWithStatus(listPeople, EMPTY_PEOPLE, []);
+}
+
 /**
  * The paired-desktop record (or null when unpaired), reactive to pair/unpair/connect writes (each
  * bumps the store). Drives the Settings "Paired devices" status + Unpair row. Read is synchronous

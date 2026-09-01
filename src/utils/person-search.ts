@@ -1,4 +1,5 @@
 import type { Person } from '@/data/types';
+import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
 import { normalizeEmail, phoneKey } from '@/lib/format';
 
 /**
@@ -81,6 +82,70 @@ export function personMatchesAllTerms(
   if (terms.length === 0) return false;
   const haystack = buildPersonHaystack(person, extras);
   return terms.every((term) => haystack.includes(term.trim().toLowerCase()));
+}
+
+/**
+ * Relevance score for a matched person (higher = better), used to RANK friend-search results so a
+ * capped dropdown surfaces the best hits — not just the first in list order. Tiers, by WHERE the terms
+ * land in the NAME specifically (a name hit always beats a hit that only landed in email/phone/notes):
+ *   4  exact full-name equals the query   ·  3  name word(s) start with the term(s)
+ *   2  name merely contains the term(s)    ·  1  matched only via non-name fields   ·  0  no match
+ * Plus a small INTAKE boost so a "New Friends" contact ranks just above an equal-tier saved contact —
+ * this is what guarantees a freshly-imported New Friend (e.g. "stacie mori") isn't buried past the cap
+ * behind other same-tier matches. Returns 0 when the person doesn't match all terms.
+ */
+export function scorePersonMatch(
+  person: Person,
+  terms: readonly string[],
+  extras: PersonSearchExtras = [],
+): number {
+  if (terms.length === 0) return 0;
+  const normTerms = terms.map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0);
+  if (normTerms.length === 0) return 0;
+  if (!personMatchesAllTerms(person, normTerms, extras)) return 0;
+
+  const name = normalize(person.name);
+  const words = name.split(/\s+/).filter(Boolean);
+  let base: number;
+  if (name === normTerms.join(' ')) {
+    base = 4;
+  } else if (normTerms.every((t) => words.some((w) => w.startsWith(t)))) {
+    base = 3;
+  } else if (normTerms.every((t) => name.includes(t))) {
+    base = 2;
+  } else {
+    base = 1; // matched only via email / phone / note / address / family / tags
+  }
+  const intakeBoost = person.circle === INTAKE_CIRCLE_KEY ? 0.5 : 0;
+  return base + intakeBoost;
+}
+
+/**
+ * Rank people against `terms` by {@link scorePersonMatch} (desc), tie-broken by shorter (more specific)
+ * name then alphabetically. Drops non-matches. Pass `limit` to cap the returned slice AFTER ranking, so
+ * the cap keeps the strongest matches rather than the first-encountered ones.
+ */
+export function rankPersonMatches(
+  people: readonly Person[],
+  terms: readonly string[],
+  extrasByPerson?: ReadonlyMap<string, PersonSearchExtras>,
+  limit?: number,
+): Person[] {
+  if (terms.length === 0) return [];
+  const scored: { person: Person; score: number }[] = [];
+  for (const p of people) {
+    const score = scorePersonMatch(p, terms, extrasByPerson?.get(p.id));
+    if (score > 0) scored.push({ person: p, score });
+  }
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    const an = normalize(a.person.name);
+    const bn = normalize(b.person.name);
+    if (an.length !== bn.length) return an.length - bn.length;
+    return an.localeCompare(bn);
+  });
+  const ranked = scored.map((s) => s.person);
+  return typeof limit === 'number' && limit >= 0 ? ranked.slice(0, limit) : ranked;
 }
 
 /**

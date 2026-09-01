@@ -10,6 +10,7 @@ import {
   linkRelationship,
   linkedRelationshipExists,
   markInfoFieldsUpdated,
+  mergePeopleWithUndo,
   setBirthday,
   setContactDetail,
   setLinkedinUrl,
@@ -82,6 +83,9 @@ type ApplyContactPhotoResult = { ok: true; applied: boolean };
 type ApplyContactPhotoBridge = (
   input: ApplyContactPhotoInput,
 ) => Promise<ApplyContactPhotoResult | WriteError>;
+type MergePeopleInput = { ids: string[] };
+type MergePeopleResult = { ok: true; survivorId: string };
+type MergePeopleBridge = (input: MergePeopleInput) => Promise<MergePeopleResult | WriteError>;
 
 function toError(err: unknown): WriteError {
   return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -95,6 +99,7 @@ export function DesktopWriteBridge() {
       __dunbarUpdateFriend?: UpdateBridge;
       __dunbarAddRelationships?: AddRelationshipsBridge;
       __dunbarApplyContactPhoto?: ApplyContactPhotoBridge;
+      __dunbarMergePeople?: MergePeopleBridge;
     };
     w.__dunbarCreateFriend = async (input) => {
       try {
@@ -128,11 +133,27 @@ export function DesktopWriteBridge() {
         return toError(err);
       }
     };
+    // CAPABILITY B: accept a desktop Assistant merge/update SUGGESTION — fold a freshly-imported "New
+    // Friends" intake contact into the existing saved contact it duplicates. Delegates to the app's
+    // proven `mergePeopleWithUndo`, whose `mergeRank` keeps the stronger (existing, photo'd, real-circle)
+    // row as survivor and absorbs the intake row — so the caller passes `[matchId, intakeId]` and gets
+    // the survivor back. Full undo is captured inside the repository as with any manual merge.
+    w.__dunbarMergePeople = async (input) => {
+      try {
+        const ids = Array.isArray(input?.ids) ? input.ids : [];
+        const res = await mergePeopleWithUndo(ids);
+        if (!res) return { ok: false, error: 'nothing to merge (need two distinct people)' };
+        return { ok: true, survivorId: res.survivorId };
+      } catch (err) {
+        return toError(err);
+      }
+    };
     return () => {
       delete w.__dunbarCreateFriend;
       delete w.__dunbarUpdateFriend;
       delete w.__dunbarAddRelationships;
       delete w.__dunbarApplyContactPhoto;
+      delete w.__dunbarMergePeople;
     };
   }, []);
 

@@ -45,18 +45,40 @@ export type MessageHit = {
 };
 
 /**
- * An inline IMAGE attachment on a {@link ThreadItem} (a photo sent/received in the conversation).
- * Carries a displayable `url` (a CSP-safe `data:` URI or a file/https URL the host can load) plus
- * optional `alt` text and intrinsic pixel size hints (used to preserve aspect ratio in a bounded
- * frame). Non-image attachments are NOT represented here — their placeholder still arrives in the
- * message `text` (e.g. WhatsApp's "[Photo]").
+ * An inline MEDIA attachment on a {@link ThreadItem} — a photo, or a looping video standing in for an
+ * animated GIF. Carries a displayable `url` (a CSP-safe `data:` URI or a file/https URL the host can
+ * load) plus optional `alt` text and intrinsic pixel size hints (used to preserve aspect ratio in a
+ * bounded frame).
+ *
+ * Media that can't be rendered still arrives as its placeholder in the message `text` (WhatsApp's
+ * "[Voice message]", "[Document]"), and a real video keeps its "[Video]" label alongside the poster
+ * frame it renders — a still can't say that there is something to play.
+ *
+ * The name is historical: this was images-only before WhatsApp media was wired in.
  */
 export type ThreadImageAttachment = {
-  /** A displayable image source: a CSP-safe `data:` URI or a file/https URL the host can load. */
+  /** A displayable media source: a CSP-safe `data:` URI or a file/https URL the host can load. */
   url: string;
+  /**
+   * What `url` points at. Absent/`'image'` is a still. `'video'` is a silent, looping clip — WhatsApp
+   * transcodes every GIF to MP4, so this is the only way an animated GIF can be delivered.
+   */
+  kind?: 'image' | 'video';
+  /** First-frame still for a `'video'`, shown until it plays (and if autoplay is refused). */
+  poster?: string;
+  /**
+   * True when `url` is a 48–140px thumbnail standing in for an original that isn't on this Mac —
+   * WhatsApp prunes older media and keeps only the thumb. Render it compactly: upscaling a postage
+   * stamp to full bubble width looks broken.
+   */
+  lowRes?: boolean;
   /** Alt text for screen readers; a generic "Photo" label is used when absent. */
   alt?: string;
-  /** Intrinsic pixel width, used with `height` to preserve aspect ratio in the bounded frame. */
+  /**
+   * Intrinsic pixel width, used with `height` to preserve aspect ratio in the bounded frame. Absent
+   * for `'video'`, whose true size comes from the MP4 header (its poster is square-cropped and would
+   * report the wrong ratio).
+   */
   width?: number;
   /** Intrinsic pixel height, used with `width` to preserve aspect ratio in the bounded frame. */
   height?: number;
@@ -142,8 +164,10 @@ export type MessagesThreadParams = {
   personId: string;
   /** A handle (phone/email) fallback used when the person can't be resolved from the app DB contacts. */
   handle?: string;
-  /** Exact clicked chat ROWID (deep-link): zero in on THIS thread. */
+  /** Exact clicked chat ROWID (deep-link): zero in on THIS thread. Also loads an iMessage GROUP. */
   chatId?: number;
+  /** WhatsApp GROUP session JID — load that group's whole thread (no iMessage side). */
+  whatsappGroupJid?: string;
   /** Clicked message ROWID (deep-link): highlight + scroll to it. */
   aroundMessageRowId?: number;
   /** Clicked message mac-seconds (deep-link): seeds the scan so the message + its history load. */
@@ -186,10 +210,141 @@ export type MessagesSearchOptions = {
   beforeMacSeconds?: number;
 };
 
+/**
+ * Which app a thread's newest message arrived on. Lets a reply default to the medium the conversation
+ * is actually happening in, instead of assuming SMS for someone you only ever WhatsApp.
+ */
+export type DirectionChannel = 'messages' | 'whatsapp';
+
+/** One person's latest-message direction, for the Today unified inbox's "unread" partition. */
+export type RecentDirection = {
+  personId: string;
+  /** ms timestamp of that person's most recent message. */
+  lastMessageAt: number;
+  /** True when the user sent the most recent message; false ⇒ INBOUND (they messaged last). */
+  isFromMe: boolean;
+  /**
+   * True ⇒ genuinely UNREAD, mirroring the Messages blue dot (and the WhatsApp badge): the latest
+   * message is inbound AND still unread. Distinct from `!isFromMe`, which is merely "they messaged
+   * last" — an inbound message you've already read is NOT unread. Absent on older bridges ⇒ read.
+   *
+   * Across channels this is the OR of both: an unread WhatsApp message still counts even when a more
+   * recent iMessage on the same card has been read.
+   */
+  unread?: boolean;
+  /**
+   * The channel `lastMessageAt`/`isFromMe` came from — whichever of Messages/WhatsApp is NEWER for
+   * this person. Absent on older desktop builds (pre-WhatsApp merge) ⇒ treat as 'messages'.
+   */
+  channel?: DirectionChannel;
+};
+
+/**
+ * One recent 1:1 Messages or WhatsApp thread whose participant number/email isn't a saved contact yet
+ * — what lets the Today inbox "mirror" both apps and file a person you just messaged from an unsaved
+ * number. Deduped across channels by the helper, so the same number never arrives twice.
+ */
+export type UnmatchedThread = {
+  /** The raw handle — a phone (any format) or an email — to file the new contact under. */
+  handle: string;
+  /**
+   * The display name resolved for this handle (macOS Contacts for Messages, the WhatsApp profile name
+   * for WhatsApp), or null/absent when neither could name it (an unknown number, shortcode, or
+   * business). This is the AUTO-FILE gate, not a display gate: every unsaved thread is surfaced so the
+   * inbox mirrors both apps, but only a NAMED one may be filed as a contact — a nameless one renders
+   * as its formatted number with an "Add contact" action instead.
+   */
+  name?: string | null;
+  /**
+   * True ⇒ this handle is already in macOS Contacts (an existing SOURCE could name it), so it is NOT a
+   * genuinely new person even if Dunbar has no card for it yet. Derived from the Contacts resolver
+   * ALONE — a WhatsApp profile name does not set it. Drives intake: an already-known handle is filed
+   * into Network, never the "New" circle. Absent on older desktop builds ⇒ treat as false.
+   */
+  inContacts?: boolean;
+  /** ms timestamp of that thread's most recent message. */
+  lastMessageAt: number;
+  /**
+   * ms timestamp of that thread's EARLIEST message across all channels (the relationship's true first
+   * contact), unbounded by the recency window. Lets intake distinguish a brand-new conversation from a
+   * long relationship that merely resurfaced. Absent on older desktop builds ⇒ unknown (possibly new).
+   */
+  firstMessageAt?: number;
+  /** True when the user sent the most recent message. */
+  isFromMe: boolean;
+  /** True ⇒ latest message is inbound and unread (Messages blue dot / WhatsApp badge). */
+  unread?: boolean;
+  /** The channel this thread's newest message arrived on. Absent on older builds ⇒ 'messages'. */
+  channel?: DirectionChannel;
+};
+
+/**
+ * One recent GROUP thread (Messages or WhatsApp) with something UNREAD, folded across both apps by the
+ * helper (`mergeGroupThreads`). A group has no `Person` behind it — it's surfaced so the Today inbox
+ * mirrors the unread group activity both apps show, exactly as {@link UnmatchedThread} does for 1:1s.
+ * Unread-only by design: the stores hold hundreds of ambient groups, so a group earns a row only when
+ * it has something you haven't read.
+ */
+export type GroupThread = {
+  /** Stable identity: the iMessage chat GUID, or the WhatsApp group JID. Also the React key seed. */
+  id: string;
+  /**
+   * The chat.db chat ROWID (iMessage groups only) — the in-app reader loads the group thread by this
+   * via {@link getThread}. Absent for WhatsApp groups, which load by their JID (`id`) instead.
+   */
+  chatId?: number;
+  /** Which app the group lives in — drives the source tag on the row. */
+  channel: DirectionChannel;
+  /** The group's display name, or a participant-derived title for an unnamed group. */
+  name: string;
+  /** True when `name` is the user's own group title (false ⇒ a derived title we must never persist). */
+  named: boolean;
+  /** How many people are in the group (iMessage only; 0 when unknown, e.g. WhatsApp). */
+  participantCount: number;
+  /** ms timestamp of the group's most recent message — the recency sort key. */
+  lastMessageAt: number;
+  /** True when the user sent the most recent message (for a "You: …" preview prefix). */
+  isFromMe: boolean;
+  /** Always true here (the helper only emits unread groups) — drives the blue dot. */
+  unread: boolean;
+  /** Last-message preview, when readable. */
+  snippet: string;
+};
+
+/** The envelope returned by the recent-directions bridge (and the {@link getRecentDirections} wrapper). */
+export type RecentDirectionsResult = {
+  /** False when the batch couldn't be read (no bridge, no Full Disk Access, or a driver error). */
+  available: boolean;
+  /** Latest-message direction for each person that had a readable thread (others are simply absent). */
+  directions: RecentDirection[];
+  /** Recent 1:1 threads with NO saved contact yet, keyed by raw handle (absent on older desktop builds). */
+  unmatched?: UnmatchedThread[];
+  /** Recent UNREAD group threads across Messages + WhatsApp (absent on older desktop builds). */
+  groups?: GroupThread[];
+  /** Set by main when Full Disk Access is missing. */
+  needsFullDiskAccess?: boolean;
+  /** Set when a wrong-ABI better-sqlite3 driver blocked the read. */
+  driverError?: string | null;
+  /** Any other error message. */
+  error?: string;
+};
+
+/** Result of asking the host to surface a group thread in its native app. */
+export type OpenGroupResult = { ok: boolean; channel?: DirectionChannel; error?: string };
+
+/** Result of asking the host to reset our macOS Automation (Apple Events) permission. */
+export type ResetAutomationResult = { ok: boolean; bundleId?: string; error?: string };
+
 type MessagesBridge = {
   search: (query: string, opts?: MessagesSearchOptions) => Promise<MessagesSearchResult>;
   /** Optional: older desktop builds may not expose it, so callers must guard before use. */
   getThread?: (params: MessagesThreadParams) => Promise<MessagesThreadResult>;
+  /** Optional: only newer desktop builds expose it, so callers must guard before use. */
+  recentDirections?: (params: { personIds: string[] }) => Promise<RecentDirectionsResult>;
+  /** Optional: only newer desktop builds expose it (bring a group's native app to the foreground). */
+  openGroup?: (params: { channel: DirectionChannel }) => Promise<OpenGroupResult>;
+  /** Optional: only newer desktop builds expose it (reset our Apple Events grant → re-arm the OS prompt). */
+  resetAutomationPermission?: () => Promise<ResetAutomationResult>;
 };
 
 /** The desktop-only global the preload installs. Absent on native and in a plain browser export. */
@@ -276,6 +431,96 @@ export async function getThread(params: MessagesThreadParams): Promise<MessagesT
       hasMore: false,
       whatsappAvailable: false,
       focusId: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/** True when the desktop recent-directions bridge is present (newer desktop web build only). */
+export function isRecentDirectionsAvailable(): boolean {
+  const bridge = getMessagesBridge();
+  return !!bridge && typeof bridge.recentDirections === 'function';
+}
+
+/** True when the host can surface a group thread in its native app (newer desktop web build only). */
+export function isOpenGroupAvailable(): boolean {
+  const bridge = getMessagesBridge();
+  return !!bridge && typeof bridge.openGroup === 'function';
+}
+
+/**
+ * Ask the desktop host to bring a group thread's native app (Messages / WhatsApp) to the foreground.
+ * We can't deep-link to a specific group — WhatsApp has no group URL and Messages no scriptable
+ * open-by-guid — so this is the reliable "take me to this group" for a tapped group row. Always
+ * resolves: an unavailable envelope when there's no bridge, and any rejection surfaced as `ok: false`.
+ */
+export async function openGroupThread(channel: DirectionChannel): Promise<OpenGroupResult> {
+  const bridge = getMessagesBridge();
+  if (!bridge || typeof bridge.openGroup !== 'function') return { ok: false, error: 'unavailable' };
+  try {
+    const result = await bridge.openGroup({ channel });
+    return result && typeof result === 'object' ? result : { ok: false, error: 'bad-result' };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** True when the host can reset our Automation permission (newer desktop web build only). */
+export function isResetAutomationAvailable(): boolean {
+  const bridge = getMessagesBridge();
+  return !!bridge && typeof bridge.resetAutomationPermission === 'function';
+}
+
+/**
+ * Ask the desktop host to reset THIS app's macOS Automation (Apple Events) permission for Messages, so
+ * the next background send re-triggers the native permission prompt. This recovers a STUCK deny (macOS
+ * never re-prompts on its own once the user has declined) from inside the app — the pre-permission
+ * primer calls it on "Continue" before re-attempting the send. Always resolves: an unavailable envelope
+ * off-desktop / on an older build, and any rejection surfaced as `ok:false`.
+ */
+export async function resetAutomationPermission(): Promise<ResetAutomationResult> {
+  const bridge = getMessagesBridge();
+  if (!bridge || typeof bridge.resetAutomationPermission !== 'function') {
+    return { ok: false, error: 'unavailable' };
+  }
+  try {
+    const result = await bridge.resetAutomationPermission();
+    return result && typeof result === 'object' ? result : { ok: false, error: 'bad-result' };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+const EMPTY_DIRECTIONS: RecentDirectionsResult = { available: false, directions: [] };
+
+/**
+ * Fetch the latest-message DIRECTION for a BOUNDED set of people, so the Today unified inbox can lead
+ * with "unread" (they messaged last) conversations. Always resolves: returns an unavailable envelope
+ * (with `directions: []`) when there is no bridge, the build is too old to expose it, or `personIds`
+ * is empty — so callers never guard the platform and just treat an absent entry as "direction
+ * unknown" (not unread). Normalizes a missing `directions` array to `[]`. Any bridge rejection is
+ * caught and surfaced as `{ available: false, error }`.
+ */
+export async function getRecentDirections(personIds: string[]): Promise<RecentDirectionsResult> {
+  const ids = Array.isArray(personIds) ? personIds.filter((id) => typeof id === 'string' && id) : [];
+  if (ids.length === 0) return { available: true, directions: [] };
+
+  const bridge = getMessagesBridge();
+  if (!bridge || typeof bridge.recentDirections !== 'function') return EMPTY_DIRECTIONS;
+
+  try {
+    const result = await bridge.recentDirections({ personIds: ids });
+    if (!result || typeof result !== 'object') return EMPTY_DIRECTIONS;
+    return {
+      ...result,
+      directions: Array.isArray(result.directions) ? result.directions : [],
+      unmatched: Array.isArray(result.unmatched) ? result.unmatched : [],
+      groups: Array.isArray(result.groups) ? result.groups : [],
+    };
+  } catch (err) {
+    return {
+      available: false,
+      directions: [],
       error: err instanceof Error ? err.message : String(err),
     };
   }

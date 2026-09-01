@@ -3,15 +3,29 @@ import { Platform } from 'react-native';
 
 import {
   getMessagesBridge,
+  getRecentDirections,
   isMessagesSearchAvailable,
+  isOpenGroupAvailable,
+  isRecentDirectionsAvailable,
+  isResetAutomationAvailable,
+  openGroupThread,
+  resetAutomationPermission,
   searchMessages,
   splitSnippet,
   splitSnippetTerms,
   tokenizeQuery,
   type MessagesSearchResult,
+  type RecentDirectionsResult,
 } from './messages-bridge';
 
-type BridgeGlobal = { __dunbarMessages?: { search: jest.Mock } };
+type BridgeGlobal = {
+  __dunbarMessages?: {
+    search: jest.Mock;
+    recentDirections?: jest.Mock;
+    openGroup?: jest.Mock;
+    resetAutomationPermission?: jest.Mock;
+  };
+};
 
 const g = globalThis as BridgeGlobal;
 
@@ -214,5 +228,205 @@ describe('searchMessages', () => {
 
     expect(result.available).toBe(false);
     expect(result.error).toBe('ipc blew up');
+  });
+});
+
+describe('isRecentDirectionsAvailable / getRecentDirections', () => {
+  const originalOS = Platform.OS;
+
+  afterEach(() => {
+    Platform.OS = originalOS;
+    delete g.__dunbarMessages;
+  });
+
+  it('should report unavailable when the bridge lacks recentDirections (older build)', () => {
+    Platform.OS = 'web';
+    g.__dunbarMessages = { search: jest.fn() };
+
+    expect(isRecentDirectionsAvailable()).toBe(false);
+  });
+
+  it('should report available when the bridge exposes recentDirections', () => {
+    Platform.OS = 'web';
+    g.__dunbarMessages = { search: jest.fn(), recentDirections: jest.fn() };
+
+    expect(isRecentDirectionsAvailable()).toBe(true);
+  });
+
+  it('should short-circuit an empty id list to an available, empty result (no bridge call)', async () => {
+    Platform.OS = 'web';
+    const recentDirections = jest.fn();
+    g.__dunbarMessages = { search: jest.fn(), recentDirections };
+
+    const result = await getRecentDirections([]);
+
+    expect(result).toEqual({ available: true, directions: [] });
+    expect(recentDirections).not.toHaveBeenCalled();
+  });
+
+  it('should return an unavailable envelope when the bridge is too old to expose it', async () => {
+    Platform.OS = 'web';
+    g.__dunbarMessages = { search: jest.fn() };
+
+    const result = await getRecentDirections(['p1']);
+
+    expect(result.available).toBe(false);
+    expect(result.directions).toEqual([]);
+  });
+
+  it('should forward filtered ids and normalize a missing directions array', async () => {
+    Platform.OS = 'web';
+    const recentDirections = jest.fn(async () => ({ available: true }) as RecentDirectionsResult);
+    g.__dunbarMessages = { search: jest.fn(), recentDirections };
+
+    const result = await getRecentDirections(['p1', '', 'p2']);
+
+    expect(recentDirections).toHaveBeenCalledWith({ personIds: ['p1', 'p2'] });
+    expect(result.directions).toEqual([]);
+  });
+
+  it('should pass the directions payload straight back through', async () => {
+    Platform.OS = 'web';
+    const directions = [{ personId: 'p1', lastMessageAt: 1000, isFromMe: false }];
+    g.__dunbarMessages = {
+      search: jest.fn(),
+      recentDirections: jest.fn(async () => ({ available: true, directions }) as RecentDirectionsResult),
+    };
+
+    const result = await getRecentDirections(['p1']);
+
+    expect(result.available).toBe(true);
+    expect(result.directions).toEqual(directions);
+  });
+
+  it('should normalize a missing groups array to [] and pass a present one through', async () => {
+    Platform.OS = 'web';
+    // Older desktop build: no `groups` key at all → normalized to [].
+    g.__dunbarMessages = {
+      search: jest.fn(),
+      recentDirections: jest.fn(async () => ({ available: true, directions: [] }) as RecentDirectionsResult),
+    };
+    expect((await getRecentDirections(['p1'])).groups).toEqual([]);
+
+    // Newer build: the group payload passes straight through.
+    const groups = [
+      {
+        id: 'g!1',
+        channel: 'whatsapp' as const,
+        name: 'Casa Simpática',
+        named: true,
+        participantCount: 0,
+        lastMessageAt: 1000,
+        isFromMe: false,
+        unread: true,
+        snippet: 'hi',
+      },
+    ];
+    g.__dunbarMessages = {
+      search: jest.fn(),
+      recentDirections: jest.fn(
+        async () => ({ available: true, directions: [], groups }) as RecentDirectionsResult,
+      ),
+    };
+    expect((await getRecentDirections(['p1'])).groups).toEqual(groups);
+  });
+
+  it('should surface a bridge rejection as an unavailable envelope with the error', async () => {
+    Platform.OS = 'web';
+    g.__dunbarMessages = {
+      search: jest.fn(),
+      recentDirections: jest.fn(async () => {
+        throw new Error('ipc blew up');
+      }),
+    };
+
+    const result = await getRecentDirections(['p1']);
+
+    expect(result.available).toBe(false);
+    expect(result.error).toBe('ipc blew up');
+  });
+});
+
+describe('isOpenGroupAvailable / openGroupThread', () => {
+  beforeEach(() => {
+    Platform.OS = 'web';
+    delete g.__dunbarMessages;
+  });
+
+  it('should report unavailable when the bridge lacks openGroup (older build)', () => {
+    g.__dunbarMessages = { search: jest.fn() };
+    expect(isOpenGroupAvailable()).toBe(false);
+  });
+
+  it('should report available when the bridge exposes openGroup', () => {
+    g.__dunbarMessages = { search: jest.fn(), openGroup: jest.fn() };
+    expect(isOpenGroupAvailable()).toBe(true);
+  });
+
+  it('should return an unavailable envelope when there is no bridge', async () => {
+    expect(await openGroupThread('whatsapp')).toEqual({ ok: false, error: 'unavailable' });
+  });
+
+  it('should forward the channel and pass the host result through', async () => {
+    const openGroup = jest.fn(async () => ({ ok: true, channel: 'whatsapp' as const }));
+    g.__dunbarMessages = { search: jest.fn(), openGroup };
+
+    const result = await openGroupThread('whatsapp');
+
+    expect(openGroup).toHaveBeenCalledWith({ channel: 'whatsapp' });
+    expect(result).toEqual({ ok: true, channel: 'whatsapp' });
+  });
+
+  it('should surface a bridge rejection as ok:false with the error', async () => {
+    g.__dunbarMessages = {
+      search: jest.fn(),
+      openGroup: jest.fn(async () => {
+        throw new Error('open blew up');
+      }),
+    };
+
+    expect(await openGroupThread('messages')).toEqual({ ok: false, error: 'open blew up' });
+  });
+});
+
+describe('isResetAutomationAvailable / resetAutomationPermission', () => {
+  beforeEach(() => {
+    Platform.OS = 'web';
+    delete g.__dunbarMessages;
+  });
+
+  it('should report unavailable when the bridge lacks resetAutomationPermission (older build)', () => {
+    g.__dunbarMessages = { search: jest.fn() };
+    expect(isResetAutomationAvailable()).toBe(false);
+  });
+
+  it('should report available when the bridge exposes resetAutomationPermission', () => {
+    g.__dunbarMessages = { search: jest.fn(), resetAutomationPermission: jest.fn() };
+    expect(isResetAutomationAvailable()).toBe(true);
+  });
+
+  it('should return an unavailable envelope when there is no bridge', async () => {
+    expect(await resetAutomationPermission()).toEqual({ ok: false, error: 'unavailable' });
+  });
+
+  it('should pass the host result through', async () => {
+    const reset = jest.fn(async () => ({ ok: true, bundleId: 'com.dunbar.desktop.dev' }));
+    g.__dunbarMessages = { search: jest.fn(), resetAutomationPermission: reset };
+
+    const result = await resetAutomationPermission();
+
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ ok: true, bundleId: 'com.dunbar.desktop.dev' });
+  });
+
+  it('should surface a bridge rejection as ok:false with the error', async () => {
+    g.__dunbarMessages = {
+      search: jest.fn(),
+      resetAutomationPermission: jest.fn(async () => {
+        throw new Error('reset blew up');
+      }),
+    };
+
+    expect(await resetAutomationPermission()).toEqual({ ok: false, error: 'reset blew up' });
   });
 });

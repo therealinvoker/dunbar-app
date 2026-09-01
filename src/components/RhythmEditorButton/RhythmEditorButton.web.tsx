@@ -42,7 +42,7 @@ export function RhythmEditorButton({
         borderRadius: Radius.md,
         border: `1px solid ${c.borderStrong}`,
         background: c.surface,
-        marginTop: Spacing.xs,
+        marginTop: Spacing.sm,
         padding: 0,
         cursor: 'pointer',
         boxSizing: 'border-box',

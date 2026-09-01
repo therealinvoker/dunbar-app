@@ -48,6 +48,7 @@
     "expo-updates": "~56.0.19",
     "expo-web-browser": "~56.0.5",
     "fflate": "^0.8.3",
+    "lucide-react-native": "^1.39.0",
     "maplibre-gl": "^6.1.0",
     "posthog-react-native": "^4.63.2",
     "react": "19.2.3",
@@ -103,7 +104,8 @@
         "preset": "jest-expo",
         "moduleNameMapper": {
           "^@/assets/(.*)$": "<rootDir>/assets/$1",
-          "^@/(.*)$": "<rootDir>/src/$1"
+          "^@/(.*)$": "<rootDir>/src/$1",
+          "^lucide-react-native$": "<rootDir>/node_modules/lucide-react-native/dist/cjs/lucide-react-native.js"
         },
         "testPathIgnorePatterns": [
           "/node_modules/",
@@ -116,7 +118,8 @@
         "preset": "jest-expo",
         "moduleNameMapper": {
           "^@/assets/(.*)$": "<rootDir>/assets/$1",
-          "^@/(.*)$": "<rootDir>/src/$1"
+          "^@/(.*)$": "<rootDir>/src/$1",
+          "^lucide-react-native$": "<rootDir>/node_modules/lucide-react-native/dist/cjs/lucide-react-native.js"
         },
         "transform": {
           "\\.[jt]sx?$": "<rootDir>/scripts/jest/react-compiler-transform.js"

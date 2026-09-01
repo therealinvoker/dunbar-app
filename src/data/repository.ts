@@ -91,7 +91,7 @@ import {
 } from '@/lib/circle-sort';
 import { DEVICE_SYNC_SOURCE } from '@/lib/import-history';
 import { normalizeLinkedinUrl } from '@/lib/linkedin';
-import { isRecentlyUpdatedForBadge, selectNewAndUpdatedMembers } from '@/lib/new-and-updated';
+import { hasHumanName, isRecentlyUpdatedForBadge, selectNewAndUpdatedMembers } from '@/lib/new-and-updated';
 import { selectAgedOutNewPeople } from '@/lib/new-circle-ageout';
 import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
 import type { MeetupTouchpoint } from '@/lib/where-timeline';
@@ -3018,6 +3018,125 @@ export async function createManualPerson(
 ): Promise<string | undefined> {
   const result = await createOrRestoreManualPerson(input);
   return result.id;
+}
+
+/**
+ * Idempotently ensure a contact exists for a Messages handle (a phone or email) that surfaced as a
+ * recent 1:1 thread with no saved contact — the "mirror the Messages inbox" write path (see
+ * {@link ensureMessagesContact}'s caller in TodayStream). Returns the resolved person id, or null when
+ * nothing should be created:
+ *
+ *  - an ACTIVE person already owns this number/email (primary OR a `contact_points` extra) → returns
+ *    that id and creates nothing. This is the dedupe that stops a 15s poll from spawning duplicates,
+ *    and also covers a saved friend whose thread the helper flagged unmatched (it only knows primaries).
+ *  - a previously DELETED (soft-hidden) or suppressed identity that just messaged → RESTORED (un-hidden
+ *    + tombstone cleared), returning the revived person's id. An incoming message resurrects an
+ *    accidentally-removed friend so they reappear in the inbox and search with their history intact,
+ *    rather than staying invisible forever (the reason "Paul" never came back before).
+ *  - a short code / too-short number (2FA codes, marketing shortcodes) → null.
+ *  - a handle with NO human name (a bare number the caller couldn't resolve in macOS Contacts — a
+ *    business / robocall) → null, so the New circle only ever gains named people.
+ *
+ * Otherwise a fresh, NAMED contact is created, anchored on the REAL last-message time
+ * (`contactAnchorReal: 1`) so it lands in Today with honest recency rather than a bogus "just
+ * imported" stamp. It enters the intake ("New") circle ONLY when it is genuinely new — not already in
+ * macOS Contacts AND with no message history older than the New window. An already-known handle (in
+ * Contacts, or carrying real prior history) is filed into Network instead, so a year-old WhatsApp
+ * thread that merely resurfaced is never mislabeled a brand-new friend.
+ */
+export async function ensureMessagesContact(input: {
+  handle: string;
+  name?: string | null;
+  lastMessageAt?: number;
+  /** ms timestamp of the relationship's EARLIEST message (any channel). Older builds omit it. */
+  firstMessageAt?: number;
+  /** True ⇒ the handle is already in macOS Contacts (an existing source), so it is not new. */
+  inContacts?: boolean;
+}): Promise<string | null> {
+  if (!db) return null;
+  const handle = (input.handle ?? '').trim();
+  if (!handle) return null;
+  const isEmailHandle = handle.includes('@');
+  const phone = isEmailHandle ? null : toE164(handle) || null;
+  const email = isEmailHandle ? normalizeEmail(handle) ?? null : null;
+  if (!phone && !email) return null;
+  // Short codes / marketing senders aren't people — a real personal number has at least 7 digits.
+  if (phone && !email) {
+    const digits = phone.replace(/\D/g, '');
+    if (digits.length < 7) return null;
+  }
+
+  const parts = { phone, email };
+  const now = Date.now();
+  const anchor = Number.isFinite(input.lastMessageAt) ? Number(input.lastMessageAt) : now;
+
+  // 1. Active dedupe (primary + contact_points): never a second card for someone we already have.
+  const existing = await findPersonIdByContact({ phone, email });
+  if (existing) return existing;
+
+  // 2. A DELETED (soft-hidden) or suppressed identity that just messaged us: bring them back.
+  // A live message is treated as the user re-engaging, so we un-hide the row and clear the
+  // tombstone (the same restore an explicit re-add performs), reconnecting their full history.
+  // This is why an accidentally-deleted friend now reappears in the inbox and search instead of
+  // being silently withheld.
+  const hidden = findHiddenPersonByIdentity(parts);
+  if (hidden || isSuppressed(identityKeys(parts))) {
+    const outcome = await clearSuppressionForExplicitAdd(parts);
+    const restoredId = outcome.restoredPersonId ?? hidden?.id ?? null;
+    if (restoredId) {
+      // Re-anchor on the real last-message time so they sort into Today with honest recency.
+      db.update(schema.people)
+        .set({ lastContactAt: anchor, contactAnchorReal: 1 })
+        .where(eq(schema.people.id, restoredId))
+        .run();
+      bumpVersion();
+      return restoredId;
+    }
+    // Suppression cleared but no soft-deleted row to revive → fall through and create fresh.
+  }
+
+  // 3. File a fresh intake contact — but only when we have a real (human) NAME for it. The caller
+  // resolves unsaved handles against macOS Contacts and only forwards ones it could name; a nameless
+  // handle here is a business / robocall we refuse to clutter the New circle with.
+  const name = (input.name ?? '').trim();
+  if (!hasHumanName(name)) return null;
+
+  // "New" is reserved for people genuinely new to you — not merely newly DISCOVERED by Dunbar. A
+  // handle is NOT new when either signal says the relationship predates this discovery:
+  //   • it is already in macOS Contacts (an existing source could name it — its card was just never
+  //     synced into Dunbar), or
+  //   • its first message predates the New window, i.e. you have real history with them.
+  // Those land in Network (the unsorted "everyone else" group) with their honest last-contact time and
+  // NO New badge; only a truly first-time handle enters the intake ("New") circle. `firstMessageAt` is
+  // best-effort — when a bridge omits it we fall back to the create time, so an unknown history reads
+  // as "possibly new" rather than forcing everyone into Network.
+  const NEW_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+  const firstAt = Number.isFinite(input.firstMessageAt) ? Number(input.firstMessageAt) : now;
+  const hasPriorHistory = firstAt < now - NEW_WINDOW_MS;
+  const alreadyKnown = input.inContacts === true || hasPriorHistory;
+  const circle: CircleKey = alreadyKnown ? ('network' as CircleKey) : INTAKE_CIRCLE_KEY;
+  const id = `messages_${now}_${Math.random().toString(36).slice(2, 8)}`;
+  db.insert(schema.people)
+    .values({
+      id,
+      name,
+      initials: initialsFromName(name),
+      circle,
+      cadence: cadenceWordFor(circle),
+      channelLabel: 'From Messages',
+      phone,
+      email,
+      lastContactAt: anchor,
+      contactAnchorReal: 1,
+      source: 'messages',
+      createdAt: now,
+      // Only the intake ("New") circle carries the 7-day age-out stamp; an established relationship
+      // filed into Network must not masquerade as a just-arrived New friend.
+      ...(circle === INTAKE_CIRCLE_KEY ? { enteredNewAt: now } : {}),
+    })
+    .run();
+  bumpVersion();
+  return id;
 }
 
 /** A manually-added person carrying the coordinate stamped at add time. */

@@ -87,6 +87,16 @@ function resolveMessagesBridge(): DunbarMessagesSend | undefined {
 }
 
 /**
+ * True when the TRUE background-send bridge is present — i.e. a send would drive macOS Messages via
+ * AppleScript (the Automation-gated path), rather than falling back to the permission-free
+ * clipboard+open hand-off. Callers use it to decide whether the Automation pre-permission primer is
+ * even relevant: off-desktop / on an older build there's no Apple Events prompt to prime for.
+ */
+export function isDesktopMessagesSendAvailable(): boolean {
+  return resolveMessagesBridge() !== undefined;
+}
+
+/**
  * Read a picked attachment (a `blob:`/`file:` uri inside the desktop <webview>) into the base64 payload
  * the bridge forwards to main. Resolves `null` on any read failure so the caller can fail honestly
  * rather than silently sending text without the file the user attached.

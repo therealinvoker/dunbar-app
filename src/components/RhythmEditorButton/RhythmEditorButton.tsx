@@ -53,7 +53,7 @@ const makeStyles = (c: Palette) =>
       // Keeps the chip hugging the leading edge of the header rather than
       // stretching across it.
       alignSelf: 'flex-start',
-      marginTop: Spacing.xs,
+      marginTop: Spacing.sm,
     },
     pressed: {
       opacity: 0.6,

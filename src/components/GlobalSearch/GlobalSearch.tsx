@@ -29,7 +29,7 @@ import { type MessageHit, splitSnippetTerms, tokenizeQuery } from '@/lib/message
 import {
   buildPeopleByIdentity,
   handleIdentityKey,
-  personMatchesAllTerms,
+  rankPersonMatches,
 } from '@/utils/person-search';
 
 /** Most people to list in the web dropdown at once — a scannable slice, not the whole book. */
@@ -179,17 +179,13 @@ function WebGlobalSearch({ styles, top }: { styles: Styles; top: number }) {
   // no single field with the whole phrase and skipping straight to Messages.
   const terms = useMemo(() => tokenizeQuery(query), [query]);
 
-  const friendResults = useMemo(() => {
-    if (terms.length === 0) return [];
-    const matches: Person[] = [];
-    for (const p of people) {
-      if (personMatchesAllTerms(p, terms, extrasByPerson.get(p.id))) {
-        matches.push(p);
-        if (matches.length >= MAX_RESULTS) break;
-      }
-    }
-    return matches;
-  }, [people, terms, extrasByPerson]);
+  // Rank by match quality (name hits beat field-only hits) and cap AFTER ranking, so the strongest
+  // matches win the limited slots — and a "New Friends" intake contact gets a small boost so it always
+  // surfaces alongside equal-tier saved contacts instead of being cut by list order (see rankPersonMatches).
+  const friendResults = useMemo(
+    () => rankPersonMatches(people, terms, extrasByPerson, MAX_RESULTS),
+    [people, terms, extrasByPerson],
+  );
 
   // Message-content hits (desktop-web only — the hook is inert off web / without the bridge).
   const messages = useMessageSearch(query);

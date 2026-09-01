@@ -41,7 +41,7 @@ import { INTAKE_CIRCLE_KEY, neighborKey } from '@/lib/circles';
 import { relativeDayLabel } from '@/lib/format';
 import { tokenizeQuery } from '@/lib/messages-bridge';
 import { pendingMoveLabel, type PendingMove } from '@/lib/pending-move';
-import { personMatchesAllTerms } from '@/utils/person-search';
+import { rankPersonMatches } from '@/utils/person-search';
 
 /** Breathing room above the bottom safe area for the anchored bar / snackbar. */
 const BOTTOM_CLEARANCE = Spacing.md;
@@ -342,12 +342,12 @@ function SearchResults({
   // field holds the whole phrase.
   const terms = useMemo(() => tokenizeQuery(q), [q]);
 
-  // Matches across every circle via the shared `personMatchesAllTerms` helper.
+  // Matches across every circle, ranked by match quality via the shared `rankPersonMatches` helper
+  // (name hits above field-only hits; New Friends boosted so they always surface). Uncapped here.
   const results = useMemo(() => {
     if (terms.length === 0) return [];
-    return people.filter(
-      (p) => !removedIds.has(p.id) && personMatchesAllTerms(p, terms, extrasByPerson.get(p.id)),
-    );
+    const ranked = rankPersonMatches(people, terms, extrasByPerson);
+    return removedIds.size === 0 ? ranked : ranked.filter((p) => !removedIds.has(p.id));
   }, [people, terms, removedIds, extrasByPerson]);
 
   if (results.length === 0) {

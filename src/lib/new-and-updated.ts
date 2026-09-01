@@ -31,11 +31,23 @@ export type UpdatableMember = {
   id: string;
   /** stored home circle (`people.circle`) — never mutated by these selectors */
   circle: string;
+  /** display name; used to keep bare-number rows out of the intake view (see {@link hasHumanName}) */
+  name?: string | null;
   /** epoch ms of the last completed info request, when known */
   infoUpdatedAt?: number | null;
   /** truthy when permanently removed (accepts the row's 0/1 or the Person bool) */
   hidden?: boolean | number | null;
 };
+
+/**
+ * PURE: whether a string is a real (human) name — not a bare phone number or blank. Strips phone
+ * punctuation and digits; if any character (a letter) survives, it's a name. Used to keep number-only
+ * intake rows (an unsaved handle filed as its raw number, a business / robocall) out of the New view.
+ */
+export function hasHumanName(name: string | null | undefined): boolean {
+  if (!name) return false;
+  return name.replace(/[\d\s+()\-.]/g, '').length > 0;
+}
 
 /**
  * PURE: was this person's info updated within the recency window? Mirrors the
@@ -114,7 +126,15 @@ export function selectNewAndUpdatedMembers<T extends UpdatableMember>(
   now: number,
   maxAgeDays: number = NEW_UPDATE_RECENCY_DAYS,
 ): T[] {
-  const intake = people.filter((p) => !p.hidden && p.circle === INTAKE_CIRCLE_KEY);
+  // Intake members must have a real name to surface — a bare-number row (an unsaved handle filed as
+  // its raw digits, or a business / robocall) never clutters the New view. Rows that don't carry a
+  // `name` at all are left untouched (their membership is decided elsewhere).
+  const intake = people.filter(
+    (p) =>
+      !p.hidden &&
+      p.circle === INTAKE_CIRCLE_KEY &&
+      (p.name === undefined || hasHumanName(p.name)),
+  );
   const seen = new Set(intake.map((p) => p.id));
   const updated = selectRecentlyUpdatedMembers(people, now, maxAgeDays).filter(
     (p) => !seen.has(p.id),

@@ -176,4 +176,25 @@ describe('selectNewAndUpdatedMembers', () => {
 
     expect(out).toEqual([]);
   });
+
+  it('should exclude intake members whose name is only a phone number (no human name)', () => {
+    const people = [
+      member({ id: 'named', circle: 'new', name: 'Paul Smith' }),
+      member({ id: 'number', circle: 'new', name: '18885341418' }),
+      member({ id: 'e164', circle: 'new', name: '+1 (604) 555-1234' }),
+      member({ id: 'blank', circle: 'new', name: '' }),
+    ];
+
+    const out = selectNewAndUpdatedMembers(people, NOW).map((p) => p.id);
+
+    expect(out).toEqual(['named']);
+  });
+
+  it('should keep intake members that carry no name field at all (name decided elsewhere)', () => {
+    const people = [member({ id: 'new1', circle: 'new' })];
+
+    const out = selectNewAndUpdatedMembers(people, NOW).map((p) => p.id);
+
+    expect(out).toEqual(['new1']);
+  });
 });

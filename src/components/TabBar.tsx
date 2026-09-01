@@ -19,7 +19,7 @@ const ICONS: Record<string, (active: boolean, c: Palette) => React.ReactNode> = 
 };
 
 const LABELS: Record<string, string> = {
-  today: 'Today',
+  today: 'Inbox',
   circles: 'Circles',
   where: 'Where',
   insights: 'Insights',

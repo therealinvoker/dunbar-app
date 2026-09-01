@@ -12,26 +12,50 @@ import {
   Text,
   TextInput,
   type TextInputKeyPressEventData,
+  type TextStyle,
   View,
 } from 'react-native';
 
+import { AutomationPermissionModal } from '@/components/AutomationPermissionModal';
+import { useMediaAttachment } from '@/components/AttachmentField/use-media-attachment';
 import { BrandLogo } from '@/components/BrandLogo';
+import { ComposeActionsSheet } from '@/components/ComposeActionsSheet';
+import { ConversationStarterPicker } from '@/components/ConversationStarterPicker';
+import { EmojiReactionPicker } from '@/components/EmojiReactionPicker';
 import { Body, Eyebrow, Muted } from '@/components/Text';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { addTouchpoint, setPreferredTextChannel } from '@/data/repository';
+import { addTouchpoint, getSetting, setPreferredTextChannel, setSetting } from '@/data/repository';
 import { useColors, useThemedStyles } from '@/hooks/use-theme';
+import { getOrCreateAnonId } from '@/lib/analytics';
+import type { AttachmentAsset } from '@/lib/attachment';
+import {
+  getAutomationGranted,
+  setAutomationGranted as persistAutomationGranted,
+} from '@/lib/automation-permission';
+import { personalizeStarter } from '@/lib/conversation-starters';
 import {
   type DesktopMessageResult,
+  isDesktopMessagesSendAvailable,
   openDesktopTextComposer,
   sendDesktopMessage,
 } from '@/lib/desktop-text';
 import { calendarDaysBetween, initialsFromName } from '@/lib/format';
 import { buildImessageUrl } from '@/lib/imessage';
+import { buildInviteUrl, inviteMessage } from '@/lib/invite';
+import {
+  addSentReaction,
+  applySentReactions,
+  parseSentReactions,
+  reactionsSettingKey,
+  type SentReaction,
+  serializeSentReactions,
+} from '@/lib/message-reactions';
 import {
   getThread as defaultGetThread,
   isMessagesThreadAvailable,
   type MessagesThreadParams,
   type MessagesThreadResult,
+  resetAutomationPermission,
   type ThreadItem,
 } from '@/lib/messages-bridge';
 import {
@@ -46,6 +70,16 @@ import {
 // Brand accent colors for the tiny per-row source badges. WhatsApp green + a Messages blue; the mark
 // itself is tinted white via BrandLogo so both read crisply in light and dark.
 const SOURCE_COLOR = { messages: '#0A84FF', whatsapp: '#25D366' } as const;
+
+/**
+ * RN Web renders the compose `TextInput` as a native `<textarea>`; strip its UA focus outline (the
+ * yellow/blue ring) so the field's own border owns the focus affordance. No-op off web. Mirrors the
+ * search / picker inputs so the app's focus policy stays consistent.
+ */
+const webInputNoOutline =
+  Platform.OS === 'web'
+    ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as TextStyle)
+    : undefined;
 
 /** DOM id set on the conversation ScrollView (web) so the themed-scrollbar CSS can target it. */
 export const CONVERSATION_SCROLL_ID = 'dunbar-conversation-scroll';
@@ -119,10 +153,22 @@ type ConversationSectionProps = {
   /** The person's saved per-friend text channel, feeding the compose bar's target resolver. */
   preferredTextChannel?: TextChannel;
   /**
-   * Injectable DIRECT-send (macOS Messages background send). Defaults to the real desktop bridge;
-   * tests pass a fake so no OS hand-off happens. `ok:true` = sent directly.
+   * The medium the person's most recent message actually arrived on, when known (desktop live read).
+   * Resolves one rank BELOW `preferredTextChannel` and above the global default, so replying to
+   * someone you only ever WhatsApp doesn't open Messages.
    */
-  sendMessage?: (handle: string, body: string) => Promise<DesktopMessageResult>;
+  lastTextMedium?: TextChannel;
+  /**
+   * Injectable DIRECT-send (macOS Messages background send). Defaults to the real desktop bridge;
+   * tests pass a fake so no OS hand-off happens. `ok:true` = sent directly. The optional third
+   * argument carries a picked photo/video (the `+` menu's attachment) — Messages only, since it rides
+   * the AppleScript `send (POSIX file …)` leg that the WhatsApp deep-link hand-off has no equivalent for.
+   */
+  sendMessage?: (
+    handle: string,
+    body: string,
+    attachment?: { uri: string; filename: string; mimeType: string } | null,
+  ) => Promise<DesktopMessageResult>;
   /**
    * Injectable Messages PRE-FILL fallback (copies the body + opens the conversation to paste-and-send).
    * Defaults to the real `openDesktopTextComposer`; used when direct send is denied/unsupported.
@@ -137,6 +183,30 @@ type ConversationSectionProps = {
   logTouchpoint?: (personId: string, channel: 'text') => void;
   /** Injectable per-friend channel persist (from the compose toggle). Defaults to the repository. */
   setChannel?: (personId: string, channel: TextChannel) => void;
+  /**
+   * Layout mode. Default `false` = EMBEDDED: the section renders inline at its natural height (a
+   * bounded, max-height message list) as ONE block within a larger scrolling page (e.g. the person
+   * detail screen). `true` = PANE: the section becomes a full-height flex column — the messages
+   * region flexes and scrolls while the compose bar pins to the BOTTOM of the available height — for
+   * the desktop Today two-pane right pane. Only the two-pane right pane passes `true`; every other
+   * caller keeps the embedded default so the page-level scroll behaviour is unchanged.
+   */
+  fillHeight?: boolean;
+  /**
+   * READ-ONLY GROUP mode. When set, the section loads a whole GROUP thread by this iMessage chat
+   * ROWID (mutually exclusive with `whatsappGroupJid`) instead of a person's 1:1 conversation, keeps
+   * the group rows (the 1:1 card drops them), and expands the thread. Compose is already hidden with
+   * no addressable handle/phone.
+   */
+  groupChatId?: number;
+  /** READ-ONLY GROUP mode, WhatsApp: load the group thread by its session JID (see `groupChatId`). */
+  whatsappGroupJid?: string;
+  /**
+   * When true, this is a read-only group VIEW: keep group-chat rows (skip the 1:1 `onlyDirectMessages`
+   * filter) and render each group thread expanded rather than collapsed. Set together with
+   * `groupChatId` / `whatsappGroupJid`.
+   */
+  readOnly?: boolean;
 };
 
 /** A day-separator label, e.g. "Today", "Yesterday", "March 14", "March 14, 2024". PURE. */
@@ -384,13 +454,19 @@ export type ConversationRow =
 /**
  * PURE: turn an ascending list of thread items into render rows. First folds tapback reactions into
  * their target message (see {@link foldReactions}) so a reaction shows as a badge on that message
- * rather than a separate requoting row, then inserts a day-separator row whenever the local calendar
- * day changes. Deterministic, so the list renders "by date" like a chat.
+ * rather than a separate requoting row, then overlays the user's OWN emoji reactions — which Dunbar has
+ * to send as ordinary messages, since Messages exposes no tapback command (see
+ * {@link applySentReactions}) — and finally inserts a day-separator row whenever the local calendar day
+ * changes. Deterministic, so the list renders "by date" like a chat.
  */
-export function buildConversationRows(items: readonly ThreadItem[], now: number = Date.now()): ConversationRow[] {
+export function buildConversationRows(
+  items: readonly ThreadItem[],
+  now: number = Date.now(),
+  sentReactions: readonly SentReaction[] = [],
+): ConversationRow[] {
   const rows: ConversationRow[] = [];
   let lastDayKey = '';
-  for (const folded of foldReactions(items)) {
+  for (const folded of applySentReactions(foldReactions(items), sentReactions)) {
     const { item, reactions, reactionOnly } = folded;
     const d = new Date(item.date);
     const dayKey = Number.isNaN(d.getTime()) ? 'unknown' : `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
@@ -470,6 +546,17 @@ export function buildConversationSegments(rows: readonly ConversationRow[]): Con
   return segments;
 }
 
+/**
+ * PURE: keep only the DIRECT (1:1) messages from a fetched page, dropping every group-chat row
+ * (`isGroup === true`, which also carries `chatName`/`senderName`). A profile's Conversation shows
+ * only the person's direct thread, so group bursts they merely participate in never render. Tolerates
+ * a missing/non-array input (returns `[]`). Applied to BOTH the first page and every older page, so
+ * pagination and the empty-state reason about the visible 1:1 timeline, not the raw fetched mix.
+ */
+export function onlyDirectMessages(items: readonly ThreadItem[] | undefined | null): ThreadItem[] {
+  return Array.isArray(items) ? items.filter((it) => !it.isGroup) : [];
+}
+
 type ThreadState = {
   loaded: boolean;
   available: boolean;
@@ -510,11 +597,16 @@ export function ConversationSection({
   fetchThread = defaultGetThread,
   phone,
   preferredTextChannel,
+  lastTextMedium,
   sendMessage = sendDesktopMessage,
   openComposer = openDesktopTextComposer,
   openWhatsApp = (p, b) => openText('whatsapp', p, b),
   logTouchpoint = addTouchpoint,
   setChannel = setPreferredTextChannel,
+  fillHeight = false,
+  groupChatId,
+  whatsappGroupJid,
+  readOnly = false,
 }: ConversationSectionProps) {
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
@@ -522,6 +614,11 @@ export function ConversationSection({
   const scrollRef = useRef<ScrollView>(null);
   const rowOffsets = useRef<Record<string, number>>({});
   const didScrollRef = useRef(false);
+  // Set right before a send appends its optimistic row: the next content-size
+  // growth is that row landing, so we jump to the bottom to reveal the just-sent
+  // message (see `onContentSizeChange`). Older-page loads never set it, so paging
+  // up doesn't yank the view back down.
+  const scrollOnGrowRef = useRef(false);
 
   const [state, setState] = useState<ThreadState>(INITIAL_STATE);
   const [loading, setLoading] = useState(true);
@@ -538,7 +635,6 @@ export function ConversationSection({
   // Compose bar state (the pinned "type a message" input below the timeline).
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
-  const [justSent, setJustSent] = useState(false);
   // A one-time, non-nagging caption after a permission-denied direct send, explaining the macOS
   // Automation toggle that unlocks true one-tap send (we do NOT build a settings screen for it).
   const [showEnableHint, setShowEnableHint] = useState(false);
@@ -546,6 +642,84 @@ export function ConversationSection({
   // The in-session channel pick from the inline toggle (persisted too). Wins over the resolver until
   // the friend's stored preference lands on a later mount.
   const [channelOverride, setChannelOverride] = useState<TextChannel | null>(null);
+
+  // The `+` menu (starter / invite / photo) and the starter picker it can open.
+  const [actionsVisible, setActionsVisible] = useState(false);
+  const [starterVisible, setStarterVisible] = useState(false);
+  // A photo/video picked from the `+` menu, riding along with the next Messages send.
+  const [attachment, setAttachment] = useState<AttachmentAsset | null>(null);
+  const { pickMedia } = useMediaAttachment(setAttachment);
+
+  // The message whose hover ✿ button was clicked — non-null while the emoji picker is open for it.
+  const [reactTarget, setReactTarget] = useState<ThreadItem | null>(null);
+  // This friend's locally-recorded emoji reactions. They're a DISPLAY layer over the real thread: the
+  // emoji itself went out as an ordinary message (Messages has no scriptable tapback), and these
+  // records fold it onto the bubble it was aimed at. See `@/lib/message-reactions`.
+  const [sentReactions, setSentReactions] = useState<SentReaction[]>([]);
+
+  // ── macOS Automation (Apple Events) pre-permission gate ──
+  // A true background send drives Messages via AppleScript, which macOS gates behind a one-time
+  // "…wants to control Messages" prompt — and once the user declines, it NEVER re-asks, stranding every
+  // future send on a silent failure. So before we trigger that system prompt we show a PRIMER modal
+  // explaining why; on "Continue" we reset our own Automation entry (re-arming the OS prompt even after
+  // a prior deny) and re-attempt the send. `automationGranted` mirrors the LAST send outcome so we only
+  // gate UNTIL the grant is confirmed working — then sends go straight through, and the primer returns
+  // automatically the next time one comes back denied. See `@/lib/automation-permission`.
+  const [automationGranted, setAutomationGranted] = useState(false);
+  const [primerVisible, setPrimerVisible] = useState(false);
+  const [primerBusy, setPrimerBusy] = useState(false);
+  const [primerActionLabel, setPrimerActionLabel] = useState('send this message');
+  const pendingAutomationRef = useRef<null | (() => Promise<void>)>(null);
+  useEffect(() => {
+    let active = true;
+    void getAutomationGranted().then((granted) => {
+      if (active) setAutomationGranted(granted);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Record the outcome of an Automation-gated send so the gate can stop nagging once it works (and
+  // resume the moment it stops). Mirrors macOS's real TCC state, which we can't read directly.
+  const noteAutomationOutcome = useCallback((granted: boolean) => {
+    setAutomationGranted(granted);
+    persistAutomationGranted(granted);
+  }, []);
+
+  // Run an Automation-gated action (a true background Messages send). Off-desktop / on an older build
+  // there's no Apple Events prompt to prime for, and once the grant is confirmed we skip straight to
+  // the action; otherwise we stash it and open the primer, which runs it on "Continue".
+  const runAutomationGated = useCallback(
+    (label: string, action: () => Promise<void>): Promise<void> => {
+      if (automationGranted || !isDesktopMessagesSendAvailable()) return action();
+      pendingAutomationRef.current = action;
+      setPrimerActionLabel(label);
+      setPrimerVisible(true);
+      return Promise.resolve();
+    },
+    [automationGranted],
+  );
+
+  // Primer "Continue": clear our stuck Automation state so macOS re-prompts, then run the deferred send
+  // (which surfaces the native prompt and, on success, records the grant so we stop gating).
+  const onPrimerNext = useCallback(async () => {
+    const action = pendingAutomationRef.current;
+    setPrimerBusy(true);
+    try {
+      await resetAutomationPermission();
+      if (action) await action();
+    } finally {
+      pendingAutomationRef.current = null;
+      setPrimerBusy(false);
+      setPrimerVisible(false);
+    }
+  }, []);
+
+  const onPrimerCancel = useCallback(() => {
+    pendingAutomationRef.current = null;
+    setPrimerVisible(false);
+  }, []);
 
   // On a real desktop host the bridge must expose getThread; when a test injects a fetcher we always
   // run. On native / plain browser (no bridge) we render nothing.
@@ -568,7 +742,9 @@ export function ConversationSection({
     fetchThread({
       personId,
       handle,
-      chatId: focusChatId,
+      // Group view loads the whole thread by its group key; otherwise a deep-link may seed a chatId.
+      chatId: groupChatId ?? focusChatId,
+      whatsappGroupJid,
       aroundMessageRowId: focusMessageRowId,
       aroundMacSeconds: focusMacSeconds,
     })
@@ -577,7 +753,11 @@ export function ConversationSection({
         setState({
           loaded: true,
           available: !!res.available,
-          items: Array.isArray(res.items) ? res.items : [],
+          // 1:1 ONLY: drop group-chat rows so a profile's chat shows just the direct conversation
+          // (see `onlyDirectMessages`). Pagination keeps its raw `hasMore`/`nextCursor` so an
+          // all-group page still pages older until a 1:1 message is found (or history is exhausted).
+          // The read-only GROUP view is the exception: it KEEPS group rows (that's the whole thread).
+          items: readOnly ? Array.isArray(res.items) ? res.items : [] : onlyDirectMessages(res.items),
           hasMore: !!res.hasMore,
           nextCursor: res.nextCursor ?? null,
           whatsappAvailable: !!res.whatsappAvailable,
@@ -591,7 +771,7 @@ export function ConversationSection({
     return () => {
       cancelled = true;
     };
-  }, [bridgeUsable, fetchThread, personId, handle, focusChatId, focusMessageRowId, focusMacSeconds]);
+  }, [bridgeUsable, fetchThread, personId, handle, groupChatId, whatsappGroupJid, readOnly, focusChatId, focusMessageRowId, focusMacSeconds]);
 
   // Once the first page is in, scroll to the deep-linked message (with a little headroom) or, for a
   // normal open, to the newest message at the bottom. Deferred so row onLayout offsets are recorded.
@@ -614,11 +794,13 @@ export function ConversationSection({
   const loadOlder = useCallback(() => {
     if (loadingOlder || !state.hasMore || state.nextCursor == null) return;
     setLoadingOlder(true);
-    fetchThread({ personId, handle, beforeMacSeconds: state.nextCursor })
+    fetchThread({ personId, handle, chatId: groupChatId, whatsappGroupJid, beforeMacSeconds: state.nextCursor })
       .then((res) => {
         setState((prev) => {
           const existing = new Set(prev.items.map((i) => i.id));
-          const older = (Array.isArray(res.items) ? res.items : []).filter((i) => !existing.has(i.id));
+          // Same first-page filtering: the group view keeps group rows; the 1:1 card drops them.
+          const page = readOnly ? (Array.isArray(res.items) ? res.items : []) : onlyDirectMessages(res.items);
+          const older = page.filter((i) => !existing.has(i.id));
           return {
             ...prev,
             items: [...older, ...prev.items],
@@ -629,7 +811,7 @@ export function ConversationSection({
         setLoadingOlder(false);
       })
       .catch(() => setLoadingOlder(false));
-  }, [loadingOlder, state.hasMore, state.nextCursor, fetchThread, personId, handle]);
+  }, [loadingOlder, state.hasMore, state.nextCursor, fetchThread, personId, handle, groupChatId, whatsappGroupJid, readOnly]);
 
   const onScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -637,6 +819,46 @@ export function ConversationSection({
     },
     [loadOlder],
   );
+
+  // Jump the timeline to the newest message. Deferred a frame so a just-appended
+  // optimistic row is laid out before we measure the end.
+  const scrollToBottom = useCallback((animated = true) => {
+    requestAnimationFrame(() => scrollRef.current?.scrollToEnd?.({ animated }));
+  }, []);
+
+  // The list grew: if a send flagged it (an optimistic row just landed), scroll to
+  // the bottom so the sent message is visible. Guarded by the flag so older-page
+  // prepends and the initial fill don't hijack the scroll position.
+  const onContentSizeChange = useCallback(() => {
+    if (!scrollOnGrowRef.current) return;
+    scrollOnGrowRef.current = false;
+    scrollRef.current?.scrollToEnd?.({ animated: true });
+  }, []);
+
+  // Group filtering can empty a whole fetched page (a person seen only in group threads for that
+  // window). With no rows there is nothing to scroll, so proactively pull the next OLDER page while
+  // more history remains — paging until a 1:1 message surfaces or `hasMore` is exhausted. This keeps
+  // the empty state honest (it only shows once there genuinely are no direct messages left to load).
+  useEffect(() => {
+    if (state.loaded && !loading && !loadingOlder && state.items.length === 0 && state.hasMore) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional: drive older-page paging when a fetched page filtered to zero visible (all-group) rows
+      loadOlder();
+    }
+  }, [state.loaded, loading, loadingOlder, state.items.length, state.hasMore, loadOlder]);
+
+  // Load this friend's recorded reactions so folded badges survive a reopen. Best-effort: a missing /
+  // malformed blob just means no badges (the emoji messages then show as the plain messages they are).
+  useEffect(() => {
+    let cancelled = false;
+    void getSetting(reactionsSettingKey(personId))
+      .then((raw) => {
+        if (!cancelled) setSentReactions(parseSentReactions(raw));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [personId]);
 
   // ── Compose bar target resolution ──
   // Messages can address any handle (phone OR email); WhatsApp needs phone DIGITS and a live WhatsApp.
@@ -651,6 +873,7 @@ export function ConversationSection({
   const resolvedChannel = resolveTextChannelWithDefault(
     { phone: phone ?? undefined, preferredTextChannel },
     getDefaultTextChannelSync(),
+    lastTextMedium,
   );
   const pickedChannel = channelOverride ?? resolvedChannel;
   const targetChannel: TextChannel =
@@ -664,7 +887,12 @@ export function ConversationSection({
   // Offer the inline Messages/WhatsApp toggle only when BOTH are viable and nothing has resolved the
   // channel yet (no per-friend override, global default is "ask"/unset).
   const showChannelToggle = resolvedChannel == null && messagesViable && whatsappViable;
-  const canSend = draft.trim().length > 0 && !sending && canCompose;
+  // A photo/video only rides the Messages leg (AppleScript `send (POSIX file …)`); the WhatsApp
+  // hand-off is a deep link and carries no file.
+  const canAttach = targetChannel === 'messages';
+  const pendingAttachment = canAttach ? attachment : null;
+  // A picked photo is sendable on its own — an attachment with no caption is a normal thing to send.
+  const canSend = (draft.trim().length > 0 || !!pendingAttachment) && !sending && canCompose;
 
   const pickChannel = (channel: TextChannel) => {
     setChannelOverride(channel);
@@ -687,46 +915,48 @@ export function ConversationSection({
     setState((prev) => ({ ...prev, items: [...prev.items, optimistic] }));
   };
 
-  // Send is best-effort and never throws out of the UI: any failure leaves the typed text intact and
-  // surfaces a quiet caption. Decision tree:
-  //  • WhatsApp target → open the prefilled deep link (no direct send); on launch clear + log.
-  //  • Messages target → try the true background send; on ok clear + log + optimistic append; on a
-  //    permission-denied / unsupported result fall back to copy-and-open (keep the text) + log on open,
-  //    surfacing the one-time "enable one-tap send" hint only for the permission case.
-  const handleSend = async () => {
-    const body = draft.trim();
-    if (!body || sending || !canCompose) return;
+  // The Automation-gated leg of a Messages send (owns `sending`). Split out from {@link handleSend} so
+  // the pre-permission primer can DEFER it: on a first/denied grant the primer runs this on "Continue"
+  // (after resetting our stuck Automation state), otherwise `handleSend` runs it directly. On ok →
+  // record the grant + optimistic append; on a permission denial → clear the grant (so the primer
+  // returns next time) + fall back to copy-and-open, keeping the typed text.
+  const performMessagesSend = async (body: string, file: AttachmentAsset | null) => {
     setSending(true);
     setComposeError(null);
-    setJustSent(false);
     try {
-      if (targetChannel === 'whatsapp') {
-        const opened = await openWhatsApp(waTarget, body);
-        if (opened) {
-          logTouchpoint(personId, 'text');
-          setDraft('');
-          setJustSent(true);
-        } else {
-          setComposeError("Couldn't open WhatsApp. Try again.");
-        }
-        return;
-      }
-
-      const res = await sendMessage(composeHandle, body);
+      // Omit the attachment argument entirely for a text-only send, mirroring `sendDesktopMessage`'s
+      // own body-only call shape.
+      const res = file
+        ? await sendMessage(composeHandle, body, {
+            uri: file.uri,
+            filename: file.filename,
+            mimeType: file.mimeType,
+          })
+        : await sendMessage(composeHandle, body);
       if (res.ok) {
+        noteAutomationOutcome(true);
         logTouchpoint(personId, 'text');
         setDraft('');
-        setJustSent(true);
-        appendSentOptimistically(body, 'messages');
+        setAttachment(null);
+        // Flag first so the optimistic row's content-size growth scrolls us down.
+        scrollOnGrowRef.current = true;
+        // The optimistic row carries TEXT only — the just-sent file isn't rendered until the next real
+        // read hands back its encoded attachment, so a caption-less photo send appends nothing here.
+        if (body) appendSentOptimistically(body, 'messages');
         return;
       }
 
       // Denied Automation permission OR an older build with no send bridge → prefill fallback.
+      if (res.needsAutomationPermission || res.code === 'denied') noteAutomationOutcome(false);
       const opened = await openComposer(composeHandle, body);
       if (opened) {
         logTouchpoint(personId, 'text');
+        scrollToBottom();
         // Keep the typed text — the user pastes it in Messages.
         if (res.needsAutomationPermission || res.code === 'denied') setShowEnableHint(true);
+        // The prefill leg copies TEXT and opens the conversation; it cannot carry a file. Say so and
+        // keep the pick, rather than clearing it as though the photo went out with the message.
+        if (file) setComposeError('Photo not attached — add it in Messages, or allow one-tap send.');
       } else {
         setComposeError("Couldn't open Messages. Try again.");
       }
@@ -737,9 +967,155 @@ export function ConversationSection({
     }
   };
 
+  // Send is best-effort and never throws out of the UI: any failure leaves the typed text intact and
+  // surfaces a quiet caption. Decision tree:
+  //  • WhatsApp target → open the prefilled deep link (no direct send; no Automation permission needed).
+  //  • Messages target → the true background send, GATED behind the Automation pre-permission primer
+  //    until the grant is confirmed working (see `performMessagesSend` / `runAutomationGated`).
+  const handleSend = async () => {
+    const body = draft.trim();
+    const file = pendingAttachment;
+    if ((!body && !file) || sending || !canCompose) return;
+
+    if (targetChannel === 'whatsapp') {
+      setSending(true);
+      setComposeError(null);
+      try {
+        const opened = await openWhatsApp(waTarget, body);
+        if (opened) {
+          logTouchpoint(personId, 'text');
+          setDraft('');
+          scrollToBottom();
+        } else {
+          setComposeError("Couldn't open WhatsApp. Try again.");
+        }
+      } catch {
+        setComposeError("Couldn't send. Try again.");
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
+    await runAutomationGated('send this message', () => performMessagesSend(body, file));
+  };
+
+  // ── The `+` menu ──
+  // Each action closes the sheet and edits the DRAFT (or the pending attachment); nothing sends until
+  // the user hits Send, so the `+` is always safe to poke at.
+
+  const openStarters = () => {
+    setActionsVisible(false);
+    setStarterVisible(true);
+  };
+
+  /** A picked starter REPLACES the draft, personalized to this friend (one recipient, so resolve now). */
+  const applyStarter = (template: string) => {
+    setStarterVisible(false);
+    setDraft(personalizeStarter(template, personName));
+    setComposeError(null);
+  };
+
+  /** Append the referral-tagged invite link + blurb, mirroring the full composer's `＋ Invite` chip. */
+  const insertInvite = async () => {
+    setActionsVisible(false);
+    try {
+      const invite = inviteMessage(buildInviteUrl(await getOrCreateAnonId()));
+      setDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${invite}` : invite));
+      setComposeError(null);
+    } catch {
+      setComposeError("Couldn't build an invite link. Try again.");
+    }
+  };
+
+  const pickAttachment = () => {
+    setActionsVisible(false);
+    void pickMedia();
+  };
+
+  // ── Reacting with an emoji ──
+  // Messages' scripting surface is `send` / `login` / `logout` — there is NO tapback command, and
+  // WhatsApp isn't scriptable at all. So a reaction is really a one-emoji MESSAGE (the friend sees a
+  // small emoji message, which is honest), plus a local record that folds it onto the target bubble so
+  // Dunbar's thread reads like the tapback UI it resembles. The record is only written once the send
+  // actually succeeds — a failed send leaves no badge claiming a reaction that never left.
+
+  /** Fold a just-sent emoji onto its target bubble (local display layer) + log the touchpoint. */
+  const recordReaction = (target: ThreadItem, emoji: string) => {
+    logTouchpoint(personId, 'text');
+    const record: SentReaction = { targetItemId: target.id, emoji, sentAtMs: Date.now() };
+    const next = addSentReaction(sentReactions, record);
+    setSentReactions(next);
+    void setSetting(reactionsSettingKey(personId), serializeSentReactions(next)).catch(() => {});
+  };
+
+  // The Automation-gated leg of a Messages reaction (owns `sending`), split out like
+  // {@link performMessagesSend} so the pre-permission primer can defer it. A reaction goes out as a
+  // one-emoji Message via AppleScript, hitting the SAME Automation gate as a normal send.
+  const performMessagesReact = async (target: ThreadItem, emoji: string) => {
+    setSending(true);
+    setComposeError(null);
+    try {
+      const res = await sendMessage(composeHandle, emoji);
+      if (res.ok) {
+        noteAutomationOutcome(true);
+        recordReaction(target, emoji);
+        return;
+      }
+      const denied = !!res.needsAutomationPermission || res.code === 'denied';
+      if (denied) {
+        noteAutomationOutcome(false);
+        setShowEnableHint(true);
+      }
+      setComposeError(
+        denied
+          ? 'Dunbar needs permission to control Messages to send the reaction.'
+          : "Couldn't send the reaction. Try again.",
+      );
+    } catch {
+      setComposeError("Couldn't send the reaction. Try again.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleReact = async (target: ThreadItem, emoji: string) => {
+    setReactTarget(null);
+    if (sending || !canCompose) return;
+
+    // React on the SAME medium as the bubble being reacted to — a heart on an iMessage message must go
+    // out via Messages, NOT the composer's resolved `targetChannel` (which can be WhatsApp for a friend
+    // who has both). Routing by the composer channel is what put a heart in WhatsApp's input after
+    // reacting in a Messages thread.
+    if (target.source === 'whatsapp') {
+      setSending(true);
+      setComposeError(null);
+      try {
+        const opened = await openWhatsApp(waTarget, emoji);
+        if (opened) recordReaction(target, emoji);
+        else setComposeError("Couldn't send the reaction. Try again.");
+      } catch {
+        setComposeError("Couldn't send the reaction. Try again.");
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
+    await runAutomationGated('send the reaction', () => performMessagesReact(target, emoji));
+  };
+
+  // Deep-link straight to System Settings ▸ Privacy & Security ▸ Automation so the user can flip on
+  // "Messages" under Dunbar without hunting for the pane. The desktop shell forwards non-http schemes
+  // to the OS (same path the imessage:/whatsapp: row links use), so this opens the real settings pane.
+  const openAutomationSettings = () => {
+    void Linking.openURL(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_Automation',
+    ).catch(() => {});
+  };
+
   const onComposeChange = (text: string) => {
     setDraft(text);
-    if (justSent) setJustSent(false);
     if (composeError) setComposeError(null);
   };
 
@@ -755,7 +1131,9 @@ export function ConversationSection({
 
   if (!bridgeUsable) return null;
 
-  const rows = buildConversationRows(state.items);
+  // `now` is left to the builder's own default (day-separator labels only) — reading the clock here
+  // would be an impure call during render.
+  const rows = buildConversationRows(state.items, undefined, sentReactions);
   const segments = buildConversationSegments(rows);
 
   // Render one flat row (day separator or message bubble). Shared by loose segments and the expanded
@@ -774,6 +1152,7 @@ export function ConversationSection({
         reactionOnly={row.reactionOnly}
         focused={row.item.id === state.focusId}
         styles={styles}
+        onReact={canCompose ? () => setReactTarget(row.item) : undefined}
         onLayout={(e) => {
           rowOffsets.current[row.item.id] = e.nativeEvent.layout.y;
         }}
@@ -781,10 +1160,18 @@ export function ConversationSection({
     );
 
   return (
-    <View style={styles.section} accessibilityLabel={`Conversations with ${personName}`}>
-      <Eyebrow style={styles.sectionLabel}>Conversations</Eyebrow>
+    <View
+      style={[styles.section, fillHeight && styles.sectionFill]}
+      accessibilityLabel={`Conversations with ${personName}`}>
+      {/* PANE (fillHeight) hides this label: the two-pane right pane (TodayStream's RightPaneChat)
+          renders its own header (avatar + name + View profile), so a second "Conversations" eyebrow
+          would be redundant. EMBEDDED (person detail) keeps it — that surface has no other header. The
+          accessible section label stays on the container above for screen readers in BOTH modes. */}
+      {fillHeight ? null : <Eyebrow style={styles.sectionLabel}>Conversations</Eyebrow>}
 
-      {loading && !state.loaded ? (
+      {(loading && !state.loaded) || (state.items.length === 0 && state.hasMore) ? (
+        // Still loading the first page, OR every loaded page was group-only and more history remains
+        // (the auto-pager is pulling older) — keep a loading affordance, never a false empty state.
         <View style={styles.statusRow} accessibilityRole="text" accessibilityLabel="Loading conversation">
           <Muted>Loading conversation…</Muted>
         </View>
@@ -803,9 +1190,10 @@ export function ConversationSection({
           <ScrollView
             ref={scrollRef}
             id={CONVERSATION_SCROLL_ID}
-            style={styles.scroll}
+            style={fillHeight ? styles.scrollFill : styles.scrollEmbedded}
             contentContainerStyle={styles.scrollContent}
             onScroll={onScroll}
+            onContentSizeChange={onContentSizeChange}
             scrollEventThrottle={16}
             accessibilityLabel="Conversation messages">
             {loadingOlder ? (
@@ -820,7 +1208,7 @@ export function ConversationSection({
                 <GroupAccordion
                   key={seg.key}
                   segment={seg}
-                  expanded={!!expandedGroups[seg.groupKey]}
+                  expanded={readOnly || !!expandedGroups[seg.groupKey]}
                   onToggle={() => toggleGroup(seg.groupKey)}
                   styles={styles}
                   renderRow={renderRow}
@@ -867,9 +1255,37 @@ export function ConversationSection({
               })}
             </View>
           ) : null}
+          {/* A picked photo/video sits ABOVE the input as a removable chip — the compose row itself stays
+              a single line of controls, and the pick is visible (with a way out) before it's sent. */}
+          {pendingAttachment ? (
+            <View style={styles.attachChip}>
+              <Muted style={styles.attachChipText} numberOfLines={1}>
+                {pendingAttachment.kind === 'video' ? '🎬' : '🖼'}{' '}
+                {pendingAttachment.displayName || pendingAttachment.filename}
+              </Muted>
+              <Pressable
+                onPress={() => setAttachment(null)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Remove attachment">
+                <Muted style={styles.attachChipRemove}>✕</Muted>
+              </Pressable>
+            </View>
+          ) : null}
           <View style={styles.composeRow}>
+            {/* The `+` menu: starter / invite / photo. Left of the field, the way every messenger puts
+                its attach affordance, so the text field keeps the full remaining width. */}
+            <Pressable
+              onPress={() => setActionsVisible(true)}
+              disabled={sending}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="Add a starter, invite, or photo"
+              style={({ pressed }) => [styles.composePlus, pressed && styles.composePlusPressed]}>
+              <Body style={styles.composePlusGlyph}>＋</Body>
+            </Pressable>
             <TextInput
-              style={styles.composeInput}
+              style={[styles.composeInput, webInputNoOutline]}
               value={draft}
               onChangeText={onComposeChange}
               onKeyPress={onComposeKeyPress}
@@ -879,6 +1295,25 @@ export function ConversationSection({
               editable={!sending}
               accessibilityLabel="Message"
             />
+            {/* Channel hint: the brand glyph of the app this send will route through (`targetChannel`),
+                shown ALWAYS whenever a send is possible — not only when the segmented toggle is visible.
+                So when the channel is already resolved (toggle hidden) the user still sees whether it
+                goes via Messages or WhatsApp. It's the SAME mark the toggle + per-row source badges use;
+                tinted with the channel's brand color (WhatsApp green / Messages blue) so it reads in both
+                themes without needing a colored dot backdrop. When the toggle IS showing it duplicates
+                the selected channel — that's intentional: keeping it on Send makes the routing legible at
+                the moment of sending regardless of the toggle, and the small glyph stays visually clean. */}
+            <View
+              testID="send-channel-hint"
+              accessibilityLabel={`Sends via ${targetChannel === 'whatsapp' ? 'WhatsApp' : 'Messages'}`}
+              style={styles.sendHint}>
+              <BrandLogo
+                name={targetChannel === 'whatsapp' ? 'whatsapp' : 'imessage'}
+                size={15}
+                color={SOURCE_COLOR[targetChannel]}
+                accessibilityLabel=""
+              />
+            </View>
             <Pressable
               onPress={handleSend}
               disabled={!canSend}
@@ -893,24 +1328,69 @@ export function ConversationSection({
               <Body style={styles.sendBtnText}>Send</Body>
             </Pressable>
           </View>
-          {justSent ? (
-            <Muted style={styles.sentNote} accessibilityLiveRegion="polite">
-              Sent ✓
-            </Muted>
-          ) : null}
           {composeError ? (
             <Muted style={styles.composeError} accessibilityRole="alert">
               {composeError}
             </Muted>
           ) : null}
           {showEnableHint ? (
-            <Muted style={styles.composeHint}>
-              Enable one-tap send in macOS Settings ▸ Privacy &amp; Security ▸ Automation so Dunbar can
-              send in Messages directly.
-            </Muted>
+            <Pressable
+              onPress={openAutomationSettings}
+              accessibilityRole="link"
+              accessibilityLabel="Open Automation settings in System Settings"
+              style={({ pressed }) => pressed && styles.rowPressed}>
+              <Muted style={styles.composeHint}>
+                Dunbar needs permission to control Messages.{' '}
+                <Muted style={styles.composeHintLink}>Open Automation settings</Muted>, turn on Messages
+                under Dunbar, then try again.
+              </Muted>
+            </Pressable>
           ) : null}
         </View>
       ) : null}
+
+      <ComposeActionsSheet
+        visible={actionsVisible}
+        onStarter={openStarters}
+        onInvite={() => void insertInvite()}
+        onAttach={pickAttachment}
+        attachDisabled={!canAttach}
+        attachNote={
+          canAttach
+            ? 'Sends through Messages'
+            : "WhatsApp links can't carry a file — switch to Messages"
+        }
+        onCancel={() => setActionsVisible(false)}
+      />
+
+      <ConversationStarterPicker
+        visible={starterVisible}
+        previewName={personName}
+        onSelect={applyStarter}
+        onCancel={() => setStarterVisible(false)}
+      />
+
+      <EmojiReactionPicker
+        visible={reactTarget !== null}
+        targetPreview={reactTarget?.text}
+        deliveryNote={
+          targetChannel === 'whatsapp'
+            ? 'Opens WhatsApp with the emoji ready to send as a message — WhatsApp has no tapback Dunbar can set.'
+            : 'Sends the emoji as a message — Messages has no tapback Dunbar can set. Shown here on the bubble.'
+        }
+        onSelect={(emoji) => {
+          if (reactTarget) void handleReact(reactTarget, emoji);
+        }}
+        onCancel={() => setReactTarget(null)}
+      />
+
+      <AutomationPermissionModal
+        visible={primerVisible}
+        busy={primerBusy}
+        actionLabel={primerActionLabel}
+        onNext={onPrimerNext}
+        onCancel={onPrimerCancel}
+      />
     </View>
   );
 }
@@ -1023,6 +1503,7 @@ function MessageRow({
   reactionOnly,
   focused,
   styles,
+  onReact,
   onLayout,
 }: {
   item: ThreadItem;
@@ -1033,8 +1514,36 @@ function MessageRow({
   reactionOnly?: boolean;
   focused: boolean;
   styles: ReturnType<typeof makeStyles>;
+  /**
+   * Open the emoji picker for this message. Omitted when there's no way to send to this friend (no
+   * handle) — the affordance is hidden rather than offered and then failing.
+   */
+  onReact?: () => void;
   onLayout: (e: LayoutChangeEvent) => void;
 }) {
+  const [hovered, setHovered] = useState(false);
+  // The hover ✿ button lives at the row's outer edge, past a flex gap. Moving the pointer from the
+  // bubble toward the button crosses that gap, and a naive onHoverOut would hide the button before the
+  // click lands. So reveal immediately but hide on a short delay, and cancel the hide when the pointer
+  // reaches the button itself — the button keeps its own hover alive.
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showReact = useCallback(() => {
+    if (hideTimer.current) {
+      clearTimeout(hideTimer.current);
+      hideTimer.current = null;
+    }
+    setHovered(true);
+  }, []);
+  const scheduleHideReact = useCallback(() => {
+    if (hideTimer.current) clearTimeout(hideTimer.current);
+    hideTimer.current = setTimeout(() => setHovered(false), 160);
+  }, []);
+  useEffect(
+    () => () => {
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+    },
+    [],
+  );
   const isMe = item.isFromMe;
   const sourceLabel = item.source === 'whatsapp' ? 'WhatsApp' : 'Messages';
   const isGroup = !!item.isGroup;
@@ -1102,7 +1611,55 @@ function MessageRow({
         ) : (
           <>
             {images.map((img, i) => {
-              const alt = img.alt && img.alt.trim() ? img.alt.trim() : 'Photo attachment';
+              const isVideo = img.kind === 'video';
+              const alt = img.alt && img.alt.trim()
+                ? img.alt.trim()
+                : isVideo
+                  ? 'Animated GIF attachment'
+                  : 'Photo attachment';
+
+              // An animated GIF arrives as a silent looping clip (WhatsApp transcodes GIFs to MP4).
+              // Rendered as a real <video> on web, which is where WhatsApp media exists at all — the
+              // desktop shell is the only thing that reads that store.
+              if (isVideo) {
+                if (Platform.OS === 'web') {
+                  return (
+                    // No explicit ratio: the browser takes the true size from the MP4 header. The
+                    // poster is square-cropped by WhatsApp, so constraining to it would squash the clip.
+                    <video
+                      key={`${item.id}:vid:${i}`}
+                      src={img.url}
+                      poster={img.poster}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      aria-label={alt}
+                      style={{
+                        maxWidth: 200,
+                        maxHeight: 260,
+                        borderRadius: Radius.sm,
+                        marginBottom: 4,
+                        display: 'block',
+                      }}
+                    />
+                  );
+                }
+                // Native has no inline player wired (and no WhatsApp store to read): show the still.
+                if (!img.poster) return null;
+                return (
+                  <Image
+                    key={`${item.id}:vid:${i}`}
+                    source={{ uri: img.poster }}
+                    style={[styles.attachmentImage, { height: 160 }]}
+                    resizeMode="cover"
+                    accessible
+                    accessibilityRole="image"
+                    accessibilityLabel={alt}
+                  />
+                );
+              }
+
               // Preserve aspect ratio when the source dims are known; otherwise fall back to a fixed
               // thumbnail height. Bounded width keeps it inside the bubble on any screen.
               const ratio =
@@ -1113,7 +1670,9 @@ function MessageRow({
                 <Image
                   key={`${item.id}:img:${i}`}
                   source={{ uri: img.url }}
-                  style={[styles.attachmentImage, ratio]}
+                  // A pruned original leaves only a 48–140px thumb; render it small rather than
+                  // upscaling a postage stamp to full bubble width, which just looks broken.
+                  style={[img.lowRes ? styles.attachmentThumb : styles.attachmentImage, ratio]}
                   resizeMode="cover"
                   accessible
                   accessibilityRole="image"
@@ -1158,6 +1717,34 @@ function MessageRow({
           </View>
         ) : null}
       </View>
+      {/* Hover-to-react, the way Messages/WhatsApp reveal it: a small round emoji button beside the
+          bubble. It's the third child of the row, so the row's flex direction places it correctly on
+          both sides without any extra wrapper — after the bubble for THEIR messages, and (because the
+          row reverses for mine) on the inner side for my own. WEB ONLY: hover is the trigger, and the
+          desktop shell is the only place this thread is read. */}
+      {Platform.OS === 'web' && onReact && !reactionOnly ? (
+        <Pressable
+          onPress={(e) => {
+            // Belt-and-braces: keep the press off the row, whose own press opens the conversation in
+            // Messages/WhatsApp.
+            (e as unknown as { stopPropagation?: () => void }).stopPropagation?.();
+            onReact();
+          }}
+          onHoverIn={showReact}
+          onHoverOut={scheduleHideReact}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="React with an emoji"
+          style={({ pressed }) => [
+            styles.reactBtn,
+            // Kept MOUNTED but transparent until hover, so it stays keyboard- and screen-reader
+            // reachable while only becoming visible under the pointer.
+            hovered ? styles.reactBtnVisible : styles.reactBtnHidden,
+            pressed && styles.rowPressed,
+          ]}>
+          <Body style={styles.reactBtnGlyph}>🙂</Body>
+        </Pressable>
+      ) : null}
     </>
   );
 
@@ -1177,6 +1764,8 @@ function MessageRow({
       onPress={() => {
         void Linking.openURL(openUrl).catch(() => {});
       }}
+      onHoverIn={showReact}
+      onHoverOut={scheduleHideReact}
       accessibilityRole="link"
       accessibilityLabel={openLabel}
       style={({ pressed }) => [
@@ -1194,6 +1783,12 @@ const makeStyles = (c: Palette) =>
     section: {
       marginTop: Spacing.xl,
     },
+    // PANE layout (fillHeight): the section becomes a full-height flex column so the message list can
+    // flex/scroll and the compose bar pins to the true bottom. No top margin — it fills its pane.
+    sectionFill: {
+      flex: 1,
+      marginTop: 0,
+    },
     sectionLabel: {
       marginBottom: 10,
     },
@@ -1201,14 +1796,22 @@ const makeStyles = (c: Palette) =>
       paddingVertical: Spacing.md,
       alignItems: 'center',
     },
-    scroll: {
+    // EMBEDDED (default): a bounded list inside a larger scrolling page (person detail). Keeps the
+    // bordered/rounded "card" box (border + radius + `surface` backdrop) so the timeline reads as a
+    // contained block on that page. The backdrop is the base `surface` so the (now `surfaceAlt`) friend
+    // bubbles separate cleanly from it in both light and dark.
+    scrollEmbedded: {
       maxHeight: 340,
       borderWidth: 1,
       borderColor: c.border,
       borderRadius: Radius.md,
-      // Swapped with the friend bubble: the backdrop is the base `surface` so the (now `surfaceAlt`)
-      // friend bubbles separate cleanly from it in both light and dark.
       backgroundColor: c.surface,
+    },
+    // PANE (fillHeight): the list fills the available height so the compose sits at the bottom, and it
+    // sits FLUSH on the app background — NO card box (no border/radius/backdrop) — so the two-pane chat
+    // reads as a full-bleed conversation like Messages/WhatsApp (the pane already owns its own header).
+    scrollFill: {
+      flex: 1,
     },
     scrollContent: {
       padding: 12,
@@ -1336,6 +1939,16 @@ const makeStyles = (c: Palette) =>
       marginBottom: 4,
       backgroundColor: c.surface,
     },
+    // A low-res stand-in: WhatsApp prunes older originals off this Mac and keeps only a 48–140px
+    // `.thumb`. Narrower than a real attachment on purpose — enough to see WHAT the photo is without
+    // the smeared look of a postage stamp stretched to 200px.
+    attachmentThumb: {
+      width: 120,
+      maxWidth: '100%',
+      borderRadius: Radius.sm,
+      marginBottom: 4,
+      backgroundColor: c.surface,
+    },
     // A shared contact card, as a chip inside the bubble: initials disc + who the card is for. Laid
     // out like the card it represents rather than like text, so a card-only message plainly reads as
     // "someone was shared" instead of the blank bubble this replaced.
@@ -1418,6 +2031,28 @@ const makeStyles = (c: Palette) =>
       fontSize: 12,
       lineHeight: 15,
     },
+    // The hover-to-react button beside a bubble (web). A round, muted disc — quiet enough that a
+    // hovered row doesn't jump, big enough to be an easy target.
+    reactBtn: {
+      width: 26,
+      height: 26,
+      borderRadius: Radius.pill,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: c.surfaceAlt,
+      alignSelf: 'center',
+    },
+    // Mounted-but-invisible vs. revealed: opacity only, so revealing it never reflows the row.
+    reactBtnHidden: {
+      opacity: 0,
+    },
+    reactBtnVisible: {
+      opacity: 1,
+    },
+    reactBtnGlyph: {
+      fontSize: 13,
+      lineHeight: 16,
+    },
     timeText: {
       marginTop: 3,
       fontSize: 10.5,
@@ -1473,8 +2108,58 @@ const makeStyles = (c: Palette) =>
     },
     composeRow: {
       flexDirection: 'row',
-      alignItems: 'flex-end',
+      // Center every control (＋, field, channel hint, Send) on the input's vertical midline so the ＋
+      // reads as aligned with the field rather than sitting low against its bottom edge.
+      alignItems: 'center',
       gap: 8,
+    },
+    // The `+` menu trigger. Sized and shaped to the input's own resting height so the row reads as one
+    // control strip rather than a button bolted onto a field.
+    composePlus: {
+      width: 38,
+      height: 38,
+      borderRadius: Radius.md,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surface,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    composePlusPressed: {
+      backgroundColor: c.surfaceAlt,
+    },
+    composePlusGlyph: {
+      fontSize: 17,
+      lineHeight: 20,
+      color: c.muted,
+    },
+    // The pending photo/video, shown above the compose row until it's sent or removed.
+    attachChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.sm,
+      alignSelf: 'flex-start',
+      maxWidth: '100%',
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      marginBottom: 6,
+      borderRadius: Radius.sm,
+      backgroundColor: c.surfaceAlt,
+    },
+    attachChipText: {
+      flexShrink: 1,
+      fontSize: 12,
+    },
+    attachChipRemove: {
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    // The always-on channel hint glyph beside Send: a small brand mark (Messages/WhatsApp) sized to sit
+    // cleanly with the Send label, aligned to the button's vertical center.
+    sendHint: {
+      alignSelf: 'center',
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     composeInput: {
       flex: 1,
@@ -1506,10 +2191,6 @@ const makeStyles = (c: Palette) =>
       fontSize: 14,
       fontWeight: '700',
     },
-    sentNote: {
-      fontSize: 11.5,
-      color: c.accent,
-    },
     composeError: {
       fontSize: 11.5,
       color: c.accent,
@@ -1517,6 +2198,11 @@ const makeStyles = (c: Palette) =>
     composeHint: {
       fontSize: 11.5,
       color: c.faint,
+    },
+    composeHintLink: {
+      fontSize: 11.5,
+      color: c.accent,
+      textDecorationLine: 'underline',
     },
   });
 

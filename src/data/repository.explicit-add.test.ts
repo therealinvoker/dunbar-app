@@ -34,6 +34,7 @@ import {
   bulkAddPeople,
   clearSuppressionForExplicitAdd,
   createOrRestoreManualPerson,
+  ensureMessagesContact,
   findPersonIdByContact,
   recomputeAllScores,
   restoreRemovedPerson,
@@ -813,5 +814,95 @@ describe('bulkAddPeople (intake routing never re-files an already-sorted contact
 
     expect(added).toBe(1);
     expect(personById('contact_A')?.circle).toBe('new');
+  });
+});
+
+describe('ensureMessagesContact intake gating', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const messagesPerson = () =>
+    mockDrizzle!
+      .select()
+      .from(schema.people)
+      .all()
+      .find((p) => p.source === 'messages');
+
+  it('files a GENUINELY new handle (no history, not in Contacts) into the New circle', async () => {
+    const now = Date.now();
+    const id = await ensureMessagesContact({
+      handle: '+14155550001',
+      name: 'Nora New',
+      lastMessageAt: now - 1000,
+      firstMessageAt: now - 1000, // first message is right now ⇒ genuinely new
+      inContacts: false,
+    });
+    expect(id).toBeTruthy();
+    const p = messagesPerson();
+    expect(p?.circle).toBe('new');
+    expect(p?.enteredNewAt).toBeTruthy();
+    // Anchored on the real last-message time, not a bogus "just imported" stamp.
+    expect(p?.lastContactAt).toBe(now - 1000);
+    expect(p?.contactAnchorReal).toBe(1);
+  });
+
+  it('files a handle with prior history (Diana Bolo) into Network, NOT New', async () => {
+    const now = Date.now();
+    const id = await ensureMessagesContact({
+      handle: '+14154446806',
+      name: 'Diana Bolo',
+      lastMessageAt: now - 2 * DAY, // recently active…
+      firstMessageAt: now - 400 * DAY, // …but the relationship is over a year old
+      inContacts: false,
+    });
+    expect(id).toBeTruthy();
+    const p = messagesPerson();
+    expect(p?.circle).toBe('network');
+    expect(p?.enteredNewAt ?? null).toBeNull();
+    expect(p?.lastContactAt).toBe(now - 2 * DAY);
+  });
+
+  it('files an already-in-Contacts handle into Network even with no message history', async () => {
+    const now = Date.now();
+    await ensureMessagesContact({
+      handle: '+14155550002',
+      name: 'Carl Contact',
+      lastMessageAt: now - 1000,
+      firstMessageAt: now - 1000, // recent, so history alone would say "new"…
+      inContacts: true, // …but they're already a saved contact
+    });
+    const p = messagesPerson();
+    expect(p?.circle).toBe('network');
+    expect(p?.enteredNewAt ?? null).toBeNull();
+  });
+
+  it('treats an unknown first-message date (older bridge) as possibly-new', async () => {
+    const now = Date.now();
+    await ensureMessagesContact({
+      handle: '+14155550003',
+      name: 'Omar Older',
+      lastMessageAt: now - 1000,
+      // firstMessageAt omitted (pre-first-seen desktop build), inContacts omitted
+    });
+    const p = messagesPerson();
+    expect(p?.circle).toBe('new');
+  });
+
+  it('never creates a second card for a handle Dunbar already owns', async () => {
+    seedPerson({
+      id: 'contact_EXISTING',
+      name: 'Rae Resident',
+      phone: '+14155550009',
+      circle: 'inner',
+    });
+    const id = await ensureMessagesContact({
+      handle: '+14155550009',
+      name: 'Rae Resident',
+      lastMessageAt: Date.now(),
+      firstMessageAt: Date.now(),
+      inContacts: false,
+    });
+    // Dedupe returns the existing id and leaves their circle untouched — never yanked into New.
+    expect(id).toBe('contact_EXISTING');
+    expect(personById('contact_EXISTING')?.circle).toBe('inner');
+    expect(messagesPerson()).toBeUndefined();
   });
 });

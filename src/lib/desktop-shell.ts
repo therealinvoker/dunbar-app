@@ -43,3 +43,22 @@ export function isDesktopShell(): boolean {
 export function desktopRailInset(): number {
   return isDesktopShell() ? DESKTOP_RAIL_WIDTH : 0;
 }
+
+type BadgeBridge = { setUnread?: (count: number) => void };
+
+/**
+ * Push the unread-conversation count to the Electron shell so it can paint the Dock (⌘-Tab) badge and
+ * the "Today" sidebar badge, mirroring Messages / WhatsApp. No-op on native / standalone web (there's
+ * no shell bridge). Clamped to a non-negative integer; 0 clears both badges.
+ */
+export function setDesktopUnreadCount(count: number): void {
+  if (!isDesktopShell()) return;
+  const bridge = (window as unknown as { __dunbarBadge?: BadgeBridge }).__dunbarBadge;
+  if (!bridge || typeof bridge.setUnread !== 'function') return;
+  const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  try {
+    bridge.setUnread(n);
+  } catch {
+    // Best-effort: a badge update must never break the inbox.
+  }
+}
