@@ -3,6 +3,10 @@
 // expo-crypto. Token generation is INJECTED here (never the real one), so stub
 // the native module out so the import is a plain no-op under Jest.
 jest.mock('expo-crypto', () => ({}));
+// The channel resolver (`@/lib/text-client`) transitively imports `@/data/repository` → `@/data/db`,
+// which opens a native SQLite handle at module load. Stub the DB out (the standard app-test pattern)
+// so this pure orchestration test never touches expo-sqlite; every effect is injected as a dep anyway.
+jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
 import { createAutoInfoRequest, type AutoInfoRequestDeps } from './desktop-auto-info-request';
 
@@ -57,6 +61,12 @@ function makeDeps(overrides: Partial<AutoInfoRequestDeps> = {}): {
     sendDesktopMessage: jest.fn(async () => {
       order.push('sendDesktopMessage');
       return { ok: true };
+    }),
+    getDefaultTextChannel: jest.fn(() => undefined),
+    isWhatsappAutoSendAvailable: jest.fn(() => true),
+    sendWhatsappAuto: jest.fn(async () => {
+      order.push('sendWhatsappAuto');
+      return { ok: true as const, status: 'sent' as const };
     }),
     getUserDisplayName: jest.fn(() => 'Ryan'),
     getOrCreateAnonId: jest.fn(async () => 'anon-1'),
@@ -142,6 +152,64 @@ describe('createAutoInfoRequest', () => {
     expect(res).toEqual({ ok: false, error: 'send failed (denied)' });
     expect(deps.createInfoRequest).toHaveBeenCalledTimes(1); // row written (token is registered)…
     expect(deps.markInfoRequestSent).not.toHaveBeenCalled(); // …but never marked sent
+  });
+
+  it('sends on WhatsApp (not iMessage) when the last text with the friend was on WhatsApp', async () => {
+    const { deps, order } = makeDeps({
+      getPerson: jest.fn(async () =>
+        person({ touchpoints: [{ channel: 'whatsapp', daysAgo: 2 }] } as unknown as Partial<Person>),
+      ),
+    });
+
+    const res = await createAutoInfoRequest({ personId: PERSON_ID, fields: FIELDS }, deps);
+
+    expect(res).toEqual({ ok: true, token: 'fresh-token', sent: true, alreadyOpen: false, requestId: undefined });
+    expect(deps.sendWhatsappAuto).toHaveBeenCalledWith('+14155550100', expect.any(String));
+    expect(deps.sendDesktopMessage).not.toHaveBeenCalled(); // never crosses to iMessage
+    expect(order).toEqual(['mintInfoRequest', 'createInfoRequest', 'sendWhatsappAuto', 'markInfoRequestSent']);
+  });
+
+  it('routes to WhatsApp on a per-friend WhatsApp override even with no thread history', async () => {
+    const { deps } = makeDeps({
+      getPerson: jest.fn(async () => person({ preferredTextChannel: 'whatsapp' })),
+    });
+
+    await createAutoInfoRequest({ personId: PERSON_ID, fields: FIELDS }, deps);
+
+    expect(deps.sendWhatsappAuto).toHaveBeenCalledTimes(1);
+    expect(deps.sendDesktopMessage).not.toHaveBeenCalled();
+  });
+
+  it('HOLDS (never crosses to iMessage) when WhatsApp is the thread but this build cannot auto-send there', async () => {
+    const { deps } = makeDeps({
+      getPerson: jest.fn(async () => person({ preferredTextChannel: 'whatsapp' })),
+      isWhatsappAutoSendAvailable: jest.fn(() => false),
+    });
+
+    const res = await createAutoInfoRequest({ personId: PERSON_ID, fields: FIELDS }, deps);
+
+    expect(res).toEqual({ ok: false, error: 'whatsapp-auto-send-unavailable' });
+    expect(deps.sendWhatsappAuto).not.toHaveBeenCalled();
+    expect(deps.sendDesktopMessage).not.toHaveBeenCalled();
+    expect(deps.createInfoRequest).toHaveBeenCalledTimes(1); // row stays (registered, unsent) for a retry
+    expect(deps.markInfoRequestSent).not.toHaveBeenCalled();
+  });
+
+  it('HOLDS with a needs-accessibility reason when WhatsApp could only prefill (Accessibility ungranted)', async () => {
+    const { deps } = makeDeps({
+      getPerson: jest.fn(async () => person({ preferredTextChannel: 'whatsapp' })),
+      sendWhatsappAuto: jest.fn(async () => ({
+        ok: true as const,
+        status: 'prefilled-only' as const,
+        needsAccessibilityPermission: true,
+      })),
+    });
+
+    const res = await createAutoInfoRequest({ personId: PERSON_ID, fields: FIELDS }, deps);
+
+    expect(res).toEqual({ ok: false, error: 'whatsapp-needs-accessibility' });
+    expect(deps.sendDesktopMessage).not.toHaveBeenCalled();
+    expect(deps.markInfoRequestSent).not.toHaveBeenCalled();
   });
 
   it('treats a dormant backend as registered (mirrors the manual send path)', async () => {

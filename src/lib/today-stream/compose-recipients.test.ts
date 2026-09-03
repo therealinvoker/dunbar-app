@@ -2,6 +2,7 @@
 import type { Person } from '@/data/types';
 
 import {
+  filterComposeCircles,
   filterComposeContacts,
   looksLikePhoneQuery,
   numberIsKnown,
@@ -65,6 +66,30 @@ describe('filterComposeContacts', () => {
   it('returns nothing for an empty query and respects the limit', () => {
     expect(filterComposeContacts(PEOPLE, '')).toEqual([]);
     expect(filterComposeContacts(PEOPLE, 'a', 1)).toHaveLength(1);
+  });
+});
+
+describe('filterComposeCircles', () => {
+  const CIRCLES = [
+    { key: 'inner', label: 'Inner circle' },
+    { key: 'network', label: 'Network' },
+    { key: 'new', label: 'New friends' },
+  ];
+
+  it('returns every circle for an empty query (resting state)', () => {
+    expect(filterComposeCircles(CIRCLES, '').map((c) => c.key)).toEqual(['inner', 'network', 'new']);
+    expect(filterComposeCircles(CIRCLES, '   ').map((c) => c.key)).toEqual([
+      'inner',
+      'network',
+      'new',
+    ]);
+  });
+
+  it('narrows to circles whose label contains the query (case-insensitive)', () => {
+    expect(filterComposeCircles(CIRCLES, 'net').map((c) => c.key)).toEqual(['network']);
+    expect(filterComposeCircles(CIRCLES, 'CIRCLE').map((c) => c.key)).toEqual(['inner']);
+    expect(filterComposeCircles(CIRCLES, 'friend').map((c) => c.key)).toEqual(['new']);
+    expect(filterComposeCircles(CIRCLES, 'zzz')).toEqual([]);
   });
 });
 

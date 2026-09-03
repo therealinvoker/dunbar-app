@@ -46,6 +46,7 @@ jest.mock('@/data/repository', () => ({
   setSetting: jest.fn(),
   hideContactWithUndo: jest.fn(() => Promise.resolve(() => {})),
   mergePeopleWithUndo: jest.fn(),
+  recordUndoableAction: jest.fn(() => Promise.resolve()),
   setCircleQuiet: jest.fn(),
   undoHide: jest.fn(),
   undoMerge: jest.fn(),

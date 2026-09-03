@@ -33,6 +33,15 @@ let mockImportEvents: {
   circlesAdded?: number | null;
   peerLabel?: string | null;
 }[] = [];
+// Reversible actions (merge/delete/move) for the Settings ▸ History "recent actions" list.
+let mockRecentActions: {
+  id: string;
+  kind: 'merge' | 'delete' | 'move';
+  createdAt: number;
+  summary: string;
+  payload: string;
+  undoneAt: number | null;
+}[] = [];
 // The paired-desktop record drives the "Paired devices" status/Unpair row (§5). Null = unpaired
 // (the row is hidden); set it per-test to exercise the paired path.
 let mockPairedDesktop: {
@@ -49,6 +58,7 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
   useCadenceDays: () => ({}),
   useDuplicateCandidates: () => ({ clusters: [], loading: false }),
   useImportEvents: () => mockImportEvents,
+  useRecentActions: () => mockRecentActions,
   usePeople: () => [],
   useRemovedPeopleCount: () => 0,
   usePairedDesktop: () => mockPairedDesktop,
@@ -65,10 +75,12 @@ jest.mock('@/lib/paired-desktop', () => ({
 // Nudge toggle maps ON/OFF back to the stored `paused` flag.
 const mockSetSetting = jest.fn();
 const mockResortCircles = jest.fn(() => Promise.resolve(0));
+const mockUndoRecordedAction = jest.fn((..._args: unknown[]) => Promise.resolve(true));
 jest.mock('@/data/repository', () => ({
   ...jest.requireActual('@/data/repository'),
   setSetting: (...args: unknown[]) => mockSetSetting(...args),
   resortCirclesByQuota: () => mockResortCircles(),
+  undoRecordedAction: (...args: unknown[]) => mockUndoRecordedAction(...args),
 }));
 
 // Analytics capture is best-effort/network; mock it so the Privacy ▸ Analytics
@@ -841,6 +853,74 @@ describe('Settings ▸ Re-sort circles', () => {
 /** Find text nodes whose (string) children contain `substr`. */
 const textIncludes = (tree: TestRenderer.ReactTestRenderer, substr: string): ReactTestInstance[] =>
   tree.root.findAll((n) => typeof n.props.children === 'string' && n.props.children.includes(substr));
+
+describe('Settings ▸ History ▸ recent actions', () => {
+  beforeEach(() => {
+    mockRecentActions = [];
+    mockUndoRecordedAction.mockClear();
+  });
+
+  afterEach(() => {
+    mockRecentActions = [];
+  });
+
+  it('should list a reversible action with an Undo button', () => {
+    mockRecentActions = [
+      {
+        id: 'ae_1',
+        kind: 'merge',
+        createdAt: Date.now(),
+        summary: 'Merged Diana Bolo into Diana B',
+        payload: '{}',
+        undoneAt: null,
+      },
+    ];
+
+    const tree = render();
+
+    expect(textIncludes(tree, 'Merged Diana Bolo into Diana B').length).toBeGreaterThan(0);
+    // The Undo affordance is present and reversible.
+    expect(() => buttonByLabel(tree, 'Undo: Merged Diana Bolo into Diana B')).not.toThrow();
+  });
+
+  it('should dispatch the undo for the tapped action', () => {
+    mockRecentActions = [
+      {
+        id: 'ae_42',
+        kind: 'delete',
+        createdAt: Date.now(),
+        summary: 'Removed Sam',
+        payload: '{}',
+        undoneAt: null,
+      },
+    ];
+
+    const tree = render();
+    act(() => {
+      buttonByLabel(tree, 'Undo: Removed Sam').props.onPress();
+    });
+
+    expect(mockUndoRecordedAction).toHaveBeenCalledWith('ae_42');
+  });
+
+  it('should show an already-undone action as Undone with no button', () => {
+    mockRecentActions = [
+      {
+        id: 'ae_2',
+        kind: 'move',
+        createdAt: Date.now() - 1000,
+        summary: 'Moved Alex to Friends',
+        payload: '{}',
+        undoneAt: Date.now(),
+      },
+    ];
+
+    const tree = render();
+
+    expect(textIncludes(tree, 'Undone').length).toBeGreaterThan(0);
+    expect(() => buttonByLabel(tree, 'Undo: Moved Alex to Friends')).toThrow();
+  });
+});
 
 describe('Settings ▸ Import history', () => {
   beforeEach(() => {

@@ -9,7 +9,12 @@ import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
 import { TextClientPicker } from '@/components/TextClientPicker';
 import { type Palette, Radius, Spacing } from '@/constants/theme';
-import { createInfoRequest, markInfoRequestSent, setPreferredTextChannel } from '@/data/repository';
+import {
+  createInfoRequest,
+  getPerson,
+  markInfoRequestSent,
+  setPreferredTextChannel,
+} from '@/data/repository';
 import type { InfoField, Person } from '@/data/types';
 import { usePeople } from '@/hooks/use-dunbar-data';
 import { useEmailComposer } from '@/hooks/use-email-composer';
@@ -45,6 +50,7 @@ import { mintInfoRequest, verifyInfoRequestRegistered } from '@/lib/info-request
 import {
   type DefaultTextChannel,
   getDefaultTextChannelSync,
+  lastTextMediumFromTouchpoints,
   openText,
   resolveTextChannelWithDefault,
   type TextChannel,
@@ -222,11 +228,15 @@ export default function RequestInfo() {
   // WITHOUT minting. Bulk/circle runs never interrupt with a per-person modal —
   // they fall back to the remembered channel or default to Messages.
   const resolveTextChannel = async (person: Person): Promise<TextChannel | null> => {
-    // Per-friend override wins, then the global default (Settings ▸ Messaging
-    // app), read synchronously so a multi-member run can't go stale. A phone-less
-    // (email-only) friend resolves to Messages inside the resolver — WhatsApp
-    // keys chats on a number — so the WhatsApp sub-option / chooser is skipped.
-    const resolved = resolveTextChannelWithDefault(person, getDefaultTextChannelSync());
+    // Per-friend override wins, then the medium of the last text with them, then the global default
+    // (Settings ▸ Messaging app), read synchronously so a multi-member run can't go stale. Consulting
+    // the last medium is what routes a WhatsApp-only friend to WhatsApp instead of iMessage — the list
+    // `person` carries no touchpoints (usePeople omits them for speed), so hydrate them for the resolve.
+    // A phone-less (email-only) friend resolves to Messages inside the resolver — WhatsApp keys chats
+    // on a number — so the WhatsApp sub-option / chooser is skipped.
+    const hydrated = await getPerson(person.id).catch(() => undefined);
+    const lastMedium = lastTextMediumFromTouchpoints(hydrated?.touchpoints);
+    const resolved = resolveTextChannelWithDefault(person, getDefaultTextChannelSync(), lastMedium);
     if (resolved) return resolved;
     // Resolver returned null → the global default is 'ask'/unset. Bulk/circle
     // runs never interrupt with a per-person modal — default them to Messages;

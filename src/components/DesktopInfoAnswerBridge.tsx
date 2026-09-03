@@ -19,6 +19,8 @@ import {
 import { sendDesktopMessage } from '@/lib/desktop-text';
 import { generateFriendUpdateToken } from '@/lib/info-request';
 import { mintInfoRequest, verifyInfoRequestRegistered } from '@/lib/info-request-sync';
+import { getDefaultTextChannelSync } from '@/lib/text-client';
+import { isWhatsappAutoSendAvailable, sendWhatsappAuto } from '@/lib/whatsapp-send';
 import { getUserDisplayName } from '@/hooks/use-user-display-name';
 
 /**
@@ -146,6 +148,9 @@ export function DesktopInfoAnswerBridge() {
         mintInfoRequest,
         verifyInfoRequestRegistered,
         sendDesktopMessage,
+        getDefaultTextChannel: getDefaultTextChannelSync,
+        isWhatsappAutoSendAvailable,
+        sendWhatsappAuto,
         getUserDisplayName,
         getOrCreateAnonId,
         generateToken: generateFriendUpdateToken,

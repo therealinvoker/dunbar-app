@@ -40,12 +40,15 @@ import {
   addRelationship,
   addTags,
   addTouchpoint,
+  contactPointKey,
   deleteRelationship,
   editEmail,
+  editPhone,
   getSetting,
   hideContactWithUndo,
   linkRelationship,
   removeEmail,
+  removePhone,
   removeTag,
   setBirthday,
   setCircle,
@@ -413,6 +416,12 @@ export default function PersonDetail() {
   const [extraDraft, setExtraDraft] = useState('');
   const [addingEmail, setAddingEmail] = useState(false);
   const [addEmailDraft, setAddEmailDraft] = useState('');
+  // Extra (non-primary) PHONE numbers get the exact same optimistic edit/remove
+  // machinery as the extra emails above (snapshot + signature + inline-edit key).
+  const [pendingExtraPhones, setPendingExtraPhones] = useState<string[] | null>(null);
+  const [lastExtraPhonesSig, setLastExtraPhonesSig] = useState('');
+  const [editingExtraPhoneKey, setEditingExtraPhoneKey] = useState<string | null>(null);
+  const [extraPhoneDraft, setExtraPhoneDraft] = useState('');
   // Whether the Tags add affordance (input + Add button) is revealed. Gated
   // behind a "＋ Tags" link so adding a tag mirrors the email/family add flow:
   // collapsed by default (chips still show), expanded on tap.
@@ -550,6 +559,19 @@ export default function PersonDetail() {
   // What the extra-email rows render: the optimistic snapshot while a change is in
   // flight, otherwise the authoritative store extras.
   const displayedExtras = pendingExtras ?? storeExtras;
+
+  // Same optimistic reconciliation for the friend's EXTRA phone numbers. Keyed by
+  // the repository's normalized phone key so a reformat ("+1 530…" vs "530…") is
+  // still recognized as the same row; falls back to the trimmed literal if the
+  // number can't be parsed, so an odd value still renders and stays removable.
+  const phoneRowKey = (value: string) => contactPointKey('phone', value) ?? value.trim();
+  const storeExtraPhones = extraPhones.map((cp) => cp.value);
+  const storeExtraPhonesSig = storeExtraPhones.map(phoneRowKey).sort().join('|');
+  if (storeExtraPhonesSig !== lastExtraPhonesSig) {
+    setLastExtraPhonesSig(storeExtraPhonesSig);
+    if (pendingExtraPhones !== null) setPendingExtraPhones(null);
+  }
+  const displayedExtraPhones = pendingExtraPhones ?? storeExtraPhones;
 
   const circle = circleColors[person.circle] ?? { color: '#9C948A', tint: '#E3DDD2' };
   // What the circle button shows: the optimistic pick if a change is in flight,
@@ -762,6 +784,39 @@ export default function PersonDetail() {
     void maybePromptContactsWriteback();
     fireAutoSync('email', '');
   };
+
+  // ── multi-phone editing (the friend's EXTRA, non-primary numbers) ──
+  // Mirrors the extra-email handlers: each extra is inline-editable (edit-to-blank
+  // removes) with a "×" remove control, mutating `contact_points` through the
+  // repository and reflecting optimistically via `pendingExtraPhones`.
+  const startEditExtraPhone = (value: string) => {
+    setExtraPhoneDraft(value);
+    setEditingExtraPhoneKey(phoneRowKey(value));
+  };
+  const saveExtraPhone = (currentValue: string) => {
+    const next = extraPhoneDraft.trim();
+    setEditingExtraPhoneKey((key) => (key === phoneRowKey(currentValue) ? null : key));
+    if (phoneRowKey(next) === phoneRowKey(currentValue)) return; // unchanged
+    // Optimistically reflect the rename / edit-to-blank (removal) before the store lands.
+    if (!next) {
+      setPendingExtraPhones(
+        displayedExtraPhones.filter((p) => phoneRowKey(p) !== phoneRowKey(currentValue)),
+      );
+    } else {
+      setPendingExtraPhones(
+        displayedExtraPhones.map((p) => (phoneRowKey(p) === phoneRowKey(currentValue) ? next : p)),
+      );
+    }
+    void editPhone(person.id, currentValue, next);
+    void maybePromptContactsWriteback();
+    fireAutoSync('phone', next);
+  };
+  const removeExtraPhone = (value: string) => {
+    setPendingExtraPhones(displayedExtraPhones.filter((p) => phoneRowKey(p) !== phoneRowKey(value)));
+    void removePhone(person.id, value);
+    void maybePromptContactsWriteback();
+    fireAutoSync('phone', '');
+  };
   const startAddEmail = () => {
     setAddEmailDraft('');
     setAddingEmail(true);
@@ -891,6 +946,18 @@ export default function PersonDetail() {
     setChangingPhoto(false);
   };
 
+  // Clear the friend's photo back to initials. The session override goes to '' so
+  // the header + viewer drop to initials at once (an empty string, not undefined,
+  // so it wins over the stored `person.photoUri` in `displayedPhoto`), and the DB
+  // column is cleared so the removal survives a reload (mirrors `changePhoto`'s
+  // persistence). A Mac-Contacts photo can return on the next contacts sync — the
+  // way to remove it for good is in Contacts itself.
+  const removePhoto = () => {
+    if (changingPhoto) return;
+    setPhotoOverride('');
+    void setPersonPhoto(person.id, undefined);
+  };
+
   // Shared enlarged-photo content (image or initials + change action) — identical
   // on native and web.
   const photoViewerInner = (
@@ -917,6 +984,17 @@ export default function PersonDetail() {
           {changingPhoto ? 'Opening…' : displayedPhoto ? 'Change photo' : 'Add photo'}
         </Body>
       </Pressable>
+      {displayedPhoto ? (
+        <Pressable
+          onPress={removePhoto}
+          disabled={changingPhoto}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Remove photo"
+          style={[styles.removePhotoBtn, changingPhoto && styles.changePhotoBtnDisabled]}>
+          <Body style={styles.removePhotoText}>Remove photo</Body>
+        </Pressable>
+      ) : null}
     </>
   );
 
@@ -1048,17 +1126,53 @@ export default function PersonDetail() {
             <Body style={styles.contactPlaceholder}>Add phone</Body>
           )}
         </Pressable>
-        {/* Extra numbers (read-only in v1): a friend can own several phones — the
-            primary above launches the dialer; these surface the rest so nothing
-            is hidden. Editing multiple points is a documented follow-up. */}
-        {extraPhones.map((cp) => (
-          <View key={cp.id} style={[styles.contactRow, styles.contactDivider]}>
-            <Muted style={styles.contactLabel}>{cp.label ?? 'Phone'}</Muted>
-            <Body style={styles.contactValue} numberOfLines={1}>
-              {formatPhonePretty(cp.value)}
-            </Body>
-          </View>
-        ))}
+        {/* Extra numbers: each its own inline-editable + removable row (tap to edit,
+            edit-to-blank or "×" removes), mirroring the extra-email rows. The primary
+            above launches the dialer; these surface the rest. Optimistic via
+            `displayedExtraPhones`. */}
+        {displayedExtraPhones.map((phone) =>
+          editingExtraPhoneKey === phoneRowKey(phone) ? (
+            <View key={phoneRowKey(phone)} style={[styles.contactRow, styles.contactDivider]}>
+              <Muted style={styles.contactLabel}>Phone</Muted>
+              <TextInput
+                value={extraPhoneDraft}
+                onChangeText={setExtraPhoneDraft}
+                onBlur={() => saveExtraPhone(phone)}
+                onSubmitEditing={() => saveExtraPhone(phone)}
+                blurOnSubmit
+                autoFocus
+                keyboardType="phone-pad"
+                placeholder="Phone"
+                placeholderTextColor={c.faintest}
+                accessibilityLabel={`Edit phone ${phone}`}
+                style={styles.contactInput}
+              />
+            </View>
+          ) : (
+            <View key={phoneRowKey(phone)} style={[styles.contactRow, styles.contactDivider]}>
+              <Muted style={styles.contactLabel}>Phone</Muted>
+              <View style={styles.emailValueWrap}>
+                <Pressable
+                  onPress={() => startEditExtraPhone(phone)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit phone ${phone}`}
+                  style={styles.emailValueEdit}>
+                  <Body style={styles.contactValue} numberOfLines={1}>
+                    {formatPhonePretty(phone)}
+                  </Body>
+                </Pressable>
+                <Pressable
+                  onPress={() => removeExtraPhone(phone)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove phone ${phone}`}
+                  style={styles.emailRemove}>
+                  <Body style={styles.emailRemoveText}>×</Body>
+                </Pressable>
+              </View>
+            </View>
+          ),
+        )}
         {/* PRIMARY email row (the address `people.email` holds — the Mail action's
             target). Editing in flight shows the input; a lone email keeps the plain
             tap-to-edit row; with several emails the value stays inline-editable and
@@ -2303,6 +2417,18 @@ const makeStyles = (c: Palette) =>
     color: c.white,
     fontSize: 14,
     fontWeight: '700',
+  },
+  // Secondary, quieter action beneath "Change photo": text-only so it reads as the
+  // subordinate/destructive choice rather than a second filled button.
+  removePhotoBtn: {
+    marginTop: 10,
+    paddingVertical: 8,
+    paddingHorizontal: Spacing.lg,
+  },
+  removePhotoText: {
+    color: c.faint,
+    fontSize: 14,
+    fontWeight: '600',
   },
   photoViewerClose: {
     position: 'absolute',

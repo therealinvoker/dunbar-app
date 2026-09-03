@@ -10,6 +10,12 @@ import type { CreateInfoRequestInput } from '@/data/repository';
 import type { InfoField, InfoRequest, Person } from '@/data/types';
 import type { DesktopMessageResult } from '@/lib/desktop-text';
 import type { MintInfoRequestParams, MintResult } from '@/lib/info-request-sync';
+import {
+  type DefaultTextChannel,
+  lastTextMediumFromTouchpoints,
+  resolveTextChannelWithDefault,
+} from '@/lib/text-client';
+import type { WhatsappAutoSendResult } from '@/lib/whatsapp-send';
 
 /**
  * The APP-SIDE half of the desktop's AUTOMATIC info request (dunbar-desktop
@@ -66,6 +72,13 @@ export type AutoInfoRequestDeps = {
   mintInfoRequest: (params: MintInfoRequestParams) => Promise<MintResult>;
   verifyInfoRequestRegistered: (token: string) => Promise<boolean>;
   sendDesktopMessage: (handle: string, body: string) => Promise<DesktopMessageResult>;
+  /** The user's global default text app, so a friend with no per-friend channel + no thread history
+   * still routes deterministically (never the interactive picker — an automatic request can't ask). */
+  getDefaultTextChannel: () => DefaultTextChannel | undefined;
+  /** True when this desktop build can auto-SEND on WhatsApp (the `__dunbarWhatsappSend` bridge exists). */
+  isWhatsappAutoSendAvailable: () => boolean;
+  /** Aggressive-prefill WhatsApp send (opens the chat + presses Return via Accessibility). */
+  sendWhatsappAuto: (phone: string, body: string) => Promise<WhatsappAutoSendResult>;
   getUserDisplayName: () => string;
   getOrCreateAnonId: () => Promise<string>;
   generateToken: () => string;
@@ -162,17 +175,46 @@ export async function createAutoInfoRequest(
       });
     }
 
-    // SEND through the same macOS Messages background-send seam the manual desktop
-    // path uses; the `{firstname}` token is personalized per friend.
+    // SEND on the channel the friend's conversation actually lives on. Resolve it the SAME way the
+    // inbox quick-reply does — a per-friend override wins, then the medium of the last text with them,
+    // then the global default — so a WhatsApp-only friend (like a contact you've only ever WhatsApped)
+    // is asked on WhatsApp, not iMessage. An automatic request can never open the interactive picker,
+    // so a null resolution (global default 'ask'/unset) falls back to Messages.
     const body = personalize(
       buildInfoRequestMessage({ userName, fields: effectiveFields, link: buildFriendUpdateUrl(token) }),
       person.name,
     );
-    const res = await deps.sendDesktopMessage(handle, body);
-    if (!res || !res.ok) {
-      // Fail CLOSED: the registered (unsent) row stays so a later pass reuses its
-      // token and retries; tell the caller nothing was sent so it releases its claim.
-      return { ok: false, error: res?.code ? `send failed (${res.code})` : 'send failed' };
+    const channel =
+      resolveTextChannelWithDefault(
+        { phone: person.phone, preferredTextChannel: person.preferredTextChannel },
+        deps.getDefaultTextChannel(),
+        lastTextMediumFromTouchpoints(person.touchpoints),
+      ) ?? 'messages';
+
+    if (channel === 'whatsapp' && person.phone) {
+      // The thread is on WhatsApp. NEVER silently cross to iMessage — that is the exact wrong-channel
+      // send this fixes. If this build/OS can't complete a WhatsApp auto-send, HOLD (leave the unsent
+      // row for a later pass) rather than deliver on the wrong app.
+      if (!deps.isWhatsappAutoSendAvailable()) {
+        return { ok: false, error: 'whatsapp-auto-send-unavailable' };
+      }
+      const wa = await deps.sendWhatsappAuto(person.phone, body);
+      if (wa.status !== 'sent') {
+        // prefilled-only ⇒ macOS Accessibility isn't granted so the draft can't be sent for the user;
+        // failed/unsupported ⇒ the bridge couldn't deliver. Either way HOLD (the startup Accessibility
+        // prompt gets the grant); the registered, unsent row is reused + retried next pass.
+        const reason =
+          wa.status === 'prefilled-only' ? 'whatsapp-needs-accessibility' : `whatsapp-send-${wa.status}`;
+        return { ok: false, error: reason };
+      }
+    } else {
+      // Messages (iMessage/SMS) background-send seam — the same one the manual desktop path uses.
+      const res = await deps.sendDesktopMessage(handle, body);
+      if (!res || !res.ok) {
+        // Fail CLOSED: the registered (unsent) row stays so a later pass reuses its
+        // token and retries; tell the caller nothing was sent so it releases its claim.
+        return { ok: false, error: res?.code ? `send failed (${res.code})` : 'send failed' };
+      }
     }
 
     await deps.markInfoRequestSent(token);

@@ -48,6 +48,7 @@ jest.mock('@/data/repository', () => ({
   // `.then((undo) => …)` never throws if it fires during a longer test run.
   hideContactWithUndo: jest.fn(() => Promise.resolve(() => {})),
   mergePeopleWithUndo: jest.fn(),
+  recordUndoableAction: jest.fn(() => Promise.resolve()),
   setCircleQuiet: jest.fn(),
   undoHide: jest.fn(),
   undoMerge: jest.fn(),

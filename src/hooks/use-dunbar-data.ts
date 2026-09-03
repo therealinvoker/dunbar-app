@@ -19,11 +19,13 @@ import {
   listCalendarMeetups,
   listDrifting,
   listImportEvents,
+  listRecentActions,
   listInfoRequests,
   listInteractionsByYearData,
   listNewFriends,
   listNewPeople,
   listPeople,
+  listRecentConversations,
   listPeopleAddedLocations,
   listPlaceCoords,
   listRemovedPeople,
@@ -41,7 +43,7 @@ import { getVersion, subscribe } from '@/data/store';
 import { useSurfaceVisible } from '@/hooks/use-surface-visible';
 import type { SurfaceName } from '@/lib/surface-visibility';
 import { type PairedDesktop, readPairedDesktop } from '@/lib/paired-desktop';
-import type { ImportEventRow, PlaceCoordRow, RelationshipRow } from '@/data/schema';
+import type { ActionEventRow, ImportEventRow, PlaceCoordRow, RelationshipRow } from '@/data/schema';
 import type { ContactPoint, InfoRequest, NewFriend, Person } from '@/data/types';
 import {
   selectUpcomingBirthdayContacts,
@@ -193,9 +195,13 @@ function useDbValueWithStatus<T>(
   loader: () => Promise<T>,
   initial: T,
   deps: unknown[] = [],
-  options: Omit<DbValueOptions, 'defer'> = {},
+  options: DbValueOptions = {},
 ): DbValueStatus<T> {
-  const { label, surface } = options;
+  // Defaults to deferring (the original behaviour), but a CHEAP first-paint loader can opt OUT with
+  // `defer: false` so it runs inline in the mount effect instead of queueing behind
+  // `InteractionManager` — which matters because the interaction queue is FIFO on one JS thread, so a
+  // deferred fast query otherwise waits out the heavy `listPeople` scan (~600ms) registered before it.
+  const { label, surface, defer = true } = options;
   const version = useSyncExternalStore(subscribe, getVersion, getVersion);
   const visible = useSurfaceVisible(surface);
   const [value, setValue] = useState<T>(initial);
@@ -221,16 +227,25 @@ function useDbValueWithStatus<T>(
     if (!visible) return;
     if (answeredKey.current === wantKey) return;
     let alive = true;
-    // Defer the (potentially heavy, synchronous) loader until after interactions
-    // so the loading state paints first, then the compute runs and populates.
-    const task = InteractionManager.runAfterInteractions(() => {
+    // Run the loader (which may be heavy + synchronous), then publish value + clear loading.
+    const start = (): void => {
       trackLoad(loadLabel(loader, label), loader).then((v) => {
         if (!alive) return;
         answeredKey.current = wantKey;
         setValue(v);
         setLoading(false);
       });
-    });
+    };
+    // Eager: run inline so a cheap first-paint query isn't stuck behind the interaction queue.
+    if (!defer) {
+      start();
+      return () => {
+        alive = false;
+      };
+    }
+    // Deferred (default): wait for interactions/animations to settle so the loading state paints
+    // first, then the compute runs and populates.
+    const task = InteractionManager.runAfterInteractions(start);
     return () => {
       alive = false;
       task.cancel();
@@ -266,6 +281,30 @@ const EMPTY_PEOPLE: Person[] = [];
  */
 export function usePeopleWithStatus(): DbValueStatus<Person[]> {
   return useDbValueWithStatus(listPeople, EMPTY_PEOPLE, []);
+}
+
+/** How far back the fast inbox first-paint query looks — kept in step with the stream's own
+ * `CONVERSATION_WINDOW_MS` so it can't surface a row the stream would then window out. */
+const RECENT_CONVERSATION_WINDOW_MS = 180 * 24 * 60 * 60 * 1000;
+/** Cap on the fast first-paint query. Comfortably more than a screenful; the full list fills the rest. */
+const RECENT_CONVERSATION_LIMIT = 200;
+
+/**
+ * The recent-contact subset the Today inbox paints FIRST, so it isn't held blank behind the full
+ * {@link usePeopleWithStatus} scan (all rows + two touchpoint scans, ~600ms+ at ~8k contacts). Backed
+ * by the cheap {@link listRecentConversations} query (windowed + capped, no touchpoint scans), so it
+ * resolves fast; the full people list loads right behind it and takes over. Read ONLY by the inbox.
+ */
+export function useRecentConversationsWithStatus(): DbValueStatus<Person[]> {
+  return useDbValueWithStatus(
+    () => listRecentConversations(Date.now() - RECENT_CONVERSATION_WINDOW_MS, RECENT_CONVERSATION_LIMIT),
+    EMPTY_PEOPLE,
+    [],
+    // Eager on purpose: this is the inbox's fast first-paint query and is cheap (windowed + capped, no
+    // touchpoint scans). Deferring it would queue it behind the heavy `listPeople` scan on the JS
+    // thread — the exact ~600ms wait this subset exists to skip — so it runs inline instead.
+    { defer: false, label: 'listRecentConversations' },
+  );
 }
 
 /**
@@ -536,6 +575,17 @@ const NO_IMPORT_EVENTS: ImportEventRow[] = [];
  */
 export function useImportEvents(): ImportEventRow[] {
   return useDbValue(listImportEvents, NO_IMPORT_EVENTS, [], { surface: 'settings' });
+}
+
+const NO_ACTION_EVENTS: ActionEventRow[] = [];
+/**
+ * The reversible actions (merges / deletes / circle moves) the user has taken
+ * recently, most-recent-first, for the Settings ▸ History "recent actions" list.
+ * Reactive so a fresh action — and its later Undo — surfaces without a manual
+ * refresh. Empty on web / no-database.
+ */
+export function useRecentActions(): ActionEventRow[] {
+  return useDbValue(listRecentActions, NO_ACTION_EVENTS, [], { surface: 'settings' });
 }
 
 const NO_MEETUPS: Meetup[] = [];

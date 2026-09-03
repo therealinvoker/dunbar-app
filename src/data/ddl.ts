@@ -217,6 +217,17 @@ CREATE TABLE IF NOT EXISTS import_events (
 
 CREATE INDEX IF NOT EXISTS import_events_created_idx ON import_events (created_at);
 
+CREATE TABLE IF NOT EXISTS action_events (
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  summary TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  undone_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS action_events_created_idx ON action_events (created_at);
+
 CREATE TABLE IF NOT EXISTS paired_desktop (
   id                TEXT PRIMARY KEY NOT NULL,
   last_known_host   TEXT,

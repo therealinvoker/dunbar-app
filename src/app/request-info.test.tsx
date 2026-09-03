@@ -23,10 +23,14 @@ jest.mock('expo-router', () => ({
 const mockCreateInfoRequest = jest.fn();
 const mockMarkInfoRequestSent = jest.fn();
 const mockSetPreferredTextChannel = jest.fn();
+const mockGetPerson = jest.fn((..._args: unknown[]) => Promise.resolve(undefined));
 jest.mock('@/data/repository', () => ({
   createInfoRequest: (...args: unknown[]) => mockCreateInfoRequest(...args),
   markInfoRequestSent: (...args: unknown[]) => mockMarkInfoRequestSent(...args),
   setPreferredTextChannel: (...args: unknown[]) => mockSetPreferredTextChannel(...args),
+  // The channel resolver hydrates the friend's touchpoints (to detect a WhatsApp-only thread) via
+  // getPerson; default it to "no extra history" so existing channel expectations are unchanged.
+  getPerson: (...args: unknown[]) => mockGetPerson(...args),
 }));
 
 // The per-friend "Text via …" chooser. Captured (never rendered) so single-mode

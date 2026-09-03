@@ -59,6 +59,7 @@ import {
 import {
   deleteGroupCircle,
   getSettingSync,
+  recordUndoableAction,
   removePersonFromGroupCircle,
   renameGroupCircle,
   setCircleQuiet,
@@ -1388,6 +1389,14 @@ export default function Circles() {
       // native swipe callers keep ignoring the return, so their behavior is
       // unchanged.
       const write = setCircleQuiet(id, target);
+      // Durable, reversible History entry for the move (best-effort; it never bumps,
+      // so it rides the move's own coalesced `bumpVersionSoon` below rather than
+      // firing an extra reload per swipe that would defeat the burst settle window).
+      const toLabel = circleMapRef.current[target]?.label ?? target;
+      void recordUndoableAction(
+        { kind: 'move', payload: { personId: id, from } },
+        `Moved ${(name || 'a contact').trim()} to ${toLabel}`,
+      );
       bumpVersionSoon();
       // AUTO-SHARE: after the move actually commits, mirror it into the shared
       // pool — contribute the contact when it lands in a shared circle, withdraw

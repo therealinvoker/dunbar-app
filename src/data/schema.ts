@@ -558,6 +558,35 @@ export const importEvents = sqliteTable('import_events', {
 });
 
 /**
+ * Append-only log of REVERSIBLE user actions — one row each time the user merges,
+ * deletes, or moves a contact — so Settings ▸ History can offer a durable Undo
+ * long after the transient "· Undo" snackbar has gone. `payload` is the SAME
+ * JSON undo snapshot the in-session snackbar holds (a `MergeUndo` / `HideUndo` /
+ * a `{personId, from}` move), captured BEFORE the action mutated anything, so a
+ * later `undoRecordedAction` can fully reverse it. `undoneAt` stamps when it was
+ * reversed (NULL while still undoable), which is all the UI needs to grey the row
+ * and drop its button.
+ *
+ * Deliberately NOT part of the sync `DbSnapshot` — exactly like `import_events`:
+ * these snapshots reference this device's row ids and can be large (a merge
+ * captures every touchpoint id in the cluster), so a per-device action log stays
+ * on the device that performed it and never bloats the sync body.
+ */
+export const actionEvents = sqliteTable('action_events', {
+  id: text('id').primaryKey(),
+  /** 'merge' | 'delete' | 'move' — which reversible action this row records */
+  kind: text('kind').$type<'merge' | 'delete' | 'move'>().notNull(),
+  /** epoch ms the action was performed */
+  createdAt: integer('created_at').notNull(),
+  /** human headline for the row, e.g. "Merged Diana Bolo into Diana B" */
+  summary: text('summary').notNull(),
+  /** JSON undo snapshot, shape keyed by `kind` (MergeUndo / HideUndo / move) */
+  payload: text('payload').notNull(),
+  /** epoch ms this action was undone, or NULL while it is still reversible */
+  undoneAt: integer('undone_at'),
+});
+
+/**
  * The single paired-desktop record — the peer the phone remembers so it can
  * "call home" and pull the desktop's snapshot whenever the app becomes active,
  * WITHOUT re-scanning a QR each time. A singleton (`id = 'desktop'`): one phone
@@ -854,6 +883,8 @@ export type InfoRequestRow = typeof infoRequests.$inferSelect;
 export type InfoRequestInsert = typeof infoRequests.$inferInsert;
 export type ImportEventRow = typeof importEvents.$inferSelect;
 export type ImportEventInsert = typeof importEvents.$inferInsert;
+export type ActionEventRow = typeof actionEvents.$inferSelect;
+export type ActionEventInsert = typeof actionEvents.$inferInsert;
 export type PairedDesktopRow = typeof pairedDesktop.$inferSelect;
 export type PairedDesktopInsert = typeof pairedDesktop.$inferInsert;
 export type SharedCircleRow = typeof sharedCircles.$inferSelect;

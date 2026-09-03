@@ -32,7 +32,12 @@ import {
 } from '@/data/repository';
 import type { Person } from '@/data/types';
 import { useAssistant } from '@/hooks/use-assistant';
-import { usePeopleWithStatus, useSetting, useTodayData } from '@/hooks/use-dunbar-data';
+import {
+  usePeopleWithStatus,
+  useRecentConversationsWithStatus,
+  useSetting,
+  useTodayData,
+} from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useSelfPersonId } from '@/hooks/use-self-person';
 import { useColors, useIsDark, useThemedStyles } from '@/hooks/use-theme';
@@ -452,6 +457,31 @@ function PinIndicator() {
   );
 }
 
+/** How many placeholder rows the first-paint skeleton shows (a comfortable screenful). */
+const SKELETON_ROW_COUNT = 8;
+
+/**
+ * First-paint loading affordance: a short column of placeholder conversation rows (avatar + two text
+ * lines) shown while the inbox hydrates, so it reads as "loading" rather than a blank body that
+ * suddenly pops. Purely presentational; carries an accessibility label so readers/tests can find it.
+ */
+const InboxSkeleton = memo(function InboxSkeleton() {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <View style={styles.skeletonWrap} accessibilityLabel="Loading conversations">
+      {Array.from({ length: SKELETON_ROW_COUNT }).map((_, i) => (
+        <View key={i} style={styles.skeletonRow}>
+          <View style={styles.skeletonAvatar} />
+          <View style={styles.skeletonLines}>
+            <View style={[styles.skeletonLine, styles.skeletonLineName]} />
+            <View style={[styles.skeletonLine, styles.skeletonLineSub]} />
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+});
+
 type TodayStreamProps = {
   /**
    * The Cards/Stream segmented control, injected by the `today.tsx` tab wrapper and rendered inside
@@ -465,11 +495,15 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
   const styles = useThemedStyles(makeStyles);
   const isDark = useIsDark();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const { nudges } = useTodayData();
   // Status-aware so we can hold the body blank until the deferred first scan
   // resolves (see `streamReady`), instead of flashing the "all caught up" markers
   // over an empty list on first paint.
   const { value: rawPeople, loading: peopleLoading } = usePeopleWithStatus();
+  // Fast first-paint subset (recent contacts only) so the inbox's live conversations render without
+  // waiting on the full people scan. Replaced by `allPeople` the moment it lands (see `basePeople`).
+  const { value: rawRecentPeople } = useRecentConversationsWithStatus();
   const selfPersonId = useSelfPersonId();
   // Drop the synthetic "You" card so the user never appears in their own inbox — matching the classic
   // deck (see `today.tsx`) and the nudges, which `useTodayData` already filters via `excludeSelfPerson`.
@@ -477,6 +511,21 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
     () => (selfPersonId ? rawPeople.filter((p) => p.id !== selfPersonId) : rawPeople),
     [rawPeople, selfPersonId],
   );
+  const recentPeople = useMemo(
+    () => (selfPersonId ? rawRecentPeople.filter((p) => p.id !== selfPersonId) : rawRecentPeople),
+    [rawRecentPeople, selfPersonId],
+  );
+  // The people that feed the CONVERSATION rows. Prefer the full list once it lands; until then use the
+  // fast recent subset so the inbox paints immediately. Reminders/birthdays/reconnect stay on
+  // `allPeople` on purpose — they simply fill in when the full list arrives, exactly as before.
+  const basePeople = useMemo(
+    () => (allPeople.length > 0 ? allPeople : recentPeople),
+    [allPeople, recentPeople],
+  );
+  // First-paint gate: nothing to show yet AND the full list is still loading. Once the fast query lands
+  // (basePeople non-empty) we show conversations; if it lands empty we hold the skeleton until the full
+  // scan resolves, so the "You're all caught up" markers never flash over a not-yet-loaded inbox.
+  const hydrating = basePeople.length === 0 && peopleLoading;
   const { startAssistant, dialog: assistantDialog } = useAssistant();
 
   const birthdayEnabled = isBirthdayEnabled(useSetting(BIRTHDAY_ENABLED_SETTING));
@@ -525,9 +574,14 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
   // dedupes cross-session; this just avoids redundant in-flight work between polls).
   const ensuredHandlesRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!isRecentDirectionsAvailable() || allPeople.length === 0) return;
+    // Keyed on `basePeople`, NOT `allPeople`: this is the live-recency/unread read from chat.db, and
+    // basePeople is the fast recent subset until the full scan lands. Running it against the subset
+    // first means unread dots + true message ordering fill in for the visible rows immediately, then
+    // re-fire with the full id set the moment `allPeople` takes over — instead of every row sitting on
+    // its stale `lastContactAt` anchor with no unread state until the ~600ms scan completes.
+    if (!isRecentDirectionsAvailable() || basePeople.length === 0) return;
     let cancelled = false;
-    const ids = allPeople.map((p) => p.id);
+    const ids = basePeople.map((p) => p.id);
     const run = () => {
       void getRecentDirections(ids).then((res) => {
         if (cancelled || !res.available) return;
@@ -600,7 +654,7 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
       clearInterval(interval);
       if (hasWindow) window.removeEventListener('focus', run);
     };
-  }, [allPeople]);
+  }, [basePeople]);
 
   // Saved people + unsaved handles form ONE conversation tier — the selector orders them together by
   // recency, so an unknown number that just messaged sits above a friend from yesterday.
@@ -668,7 +722,7 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
   const decorated = useMemo(
     () =>
       [
-        ...conversationsFromPeople(allPeople, directions),
+        ...conversationsFromPeople(basePeople, directions),
         ...conversationsFromUnsaved(unsavedThreads),
         ...conversationsFromGroups(groupThreads, groupReads),
       ].map((c) => {
@@ -677,7 +731,7 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
         if (isManuallyUnread(manualUnread, c.personId, c.lastMessageAt)) unread = true;
         return { ...c, unread, pinned: isConversationPinned(pinnedConvos, c.personId) };
       }),
-    [allPeople, directions, unsavedThreads, groupThreads, groupReads, manualUnread, pinnedConvos],
+    [basePeople, directions, unsavedThreads, groupThreads, groupReads, manualUnread, pinnedConvos],
   );
 
   const activeConversations = useMemo(
@@ -742,7 +796,7 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
   // before the real conversations hydrate. Hold the body blank until the first scan
   // resolves; `loading` cleanly separates that from a genuinely-empty account (which
   // then correctly shows the caught-up marker).
-  const displayItems = peopleLoading ? EMPTY_STREAM_ITEMS : items;
+  const displayItems = hydrating ? EMPTY_STREAM_ITEMS : items;
 
   // Per-row unread state (the blue dot) is read directly off each conversation's `unread`
   // (chat.db `is_read = 0`) in the row renderer. The Dock (⌘-Tab) + "Today" sidebar unread BADGE is
@@ -766,6 +820,16 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
 
   // The "New message" compose window, launched from the header's compose button.
   const [composeOpen, setComposeOpen] = useState(false);
+
+  // Picking a person in the compose window opens their FULL chat (history + compose bar) rather than a
+  // cramped in-modal composer: two-pane selects the right pane, single-pane navigates to their thread.
+  const openPersonFromCompose = useCallback(
+    (personId: string) => {
+      if (twoPane) setSelectedPersonId(personId);
+      else router.push(`/person/${personId}`);
+    },
+    [twoPane, router],
+  );
 
   // Right-click chat menu (desktop web): the conversation whose context menu is open, or null. The
   // Popover anchors at the last pointer-down — i.e. the row the user right-clicked.
@@ -929,9 +993,11 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
         </View>
       }
       ListEmptyComponent={
-        // The `all` view always has markers (never empty); the flat filters can be, so tell the user
-        // why the list is blank — but not during the deferred first load (`displayItems` is empty then).
-        peopleLoading || filter === 'all' ? null : (
+        // While the inbox is hydrating, show skeleton rows instead of a blank body. Otherwise: the
+        // `all` view always has markers (never empty), so only the flat filters need an empty message.
+        hydrating ? (
+          <InboxSkeleton />
+        ) : filter === 'all' ? null : (
           <View style={styles.cardSlot}>
             <Card style={[styles.messageCard, !isDark && styles.cardLight]}>
               <Muted style={styles.messageHint}>{emptyFilterLabel(filter)}</Muted>
@@ -1018,7 +1084,12 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
           </View>
         </View>
         {assistantDialog}
-        {composeOpen ? <ComposeOverlay onClose={() => setComposeOpen(false)} /> : null}
+        {composeOpen ? (
+          <ComposeOverlay
+            onClose={() => setComposeOpen(false)}
+            onOpenPerson={openPersonFromCompose}
+          />
+        ) : null}
         {rowMenu}
       </View>
     );
@@ -1028,7 +1099,12 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
       {list}
       {assistantDialog}
-      {composeOpen ? <ComposeOverlay onClose={() => setComposeOpen(false)} /> : null}
+      {composeOpen ? (
+        <ComposeOverlay
+          onClose={() => setComposeOpen(false)}
+          onOpenPerson={openPersonFromCompose}
+        />
+      ) : null}
       {rowMenu}
     </View>
   );
@@ -2146,6 +2222,37 @@ const makeStyles = (c: Palette) =>
     },
     cardSlot: {
       paddingVertical: Spacing.md,
+    },
+    skeletonWrap: {
+      paddingTop: Spacing.sm,
+    },
+    skeletonRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      paddingVertical: 14,
+    },
+    skeletonAvatar: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      backgroundColor: c.surfaceAlt,
+    },
+    skeletonLines: {
+      flex: 1,
+      gap: 8,
+    },
+    skeletonLine: {
+      height: 11,
+      borderRadius: Radius.sm,
+      backgroundColor: c.surfaceAlt,
+    },
+    skeletonLineName: {
+      width: '45%',
+    },
+    skeletonLineSub: {
+      width: '72%',
+      opacity: 0.6,
     },
     messageCard: {
       alignItems: 'center',

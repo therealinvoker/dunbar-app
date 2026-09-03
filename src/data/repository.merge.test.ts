@@ -29,9 +29,11 @@ import {
   addTags,
   getContactPoints,
   getTags,
+  listRecentActions,
   mergePeopleBatch,
   mergePeopleWithUndo,
   undoMerge,
+  undoRecordedAction,
 } from './repository';
 import { getVersion } from '@/data/store';
 
@@ -462,5 +464,41 @@ describe('mergePeopleBatch — merges many clusters in one batched pass', () => 
     expect(result).toEqual({ mergedGroups: 0, mergedRecords: 0, failedGroups: 0 });
     expect(getVersion() - before).toBe(0);
     expect(personCount()).toBe(1);
+  });
+});
+
+describe('History action log — a merge is durably reversible', () => {
+  it('should log a merge as a reversible action naming both contacts', async () => {
+    seedPerson('p1', { name: 'Diana Bolo', email: 'a@x.com' });
+    seedPerson('p2', { name: 'Diana B', email: 'a@x.com' });
+
+    await mergePeopleWithUndo(['p1', 'p2']);
+
+    const actions = await listRecentActions();
+    expect(actions).toHaveLength(1);
+    expect(actions[0]!.kind).toBe('merge');
+    expect(actions[0]!.undoneAt).toBeNull();
+    // Absorbed contact into survivor — both are named so the row is legible later.
+    expect(actions[0]!.summary).toMatch(/^Merged Diana B(olo)? into Diana B/);
+  });
+
+  it('should fully reverse the merge from History and stamp the row undone', async () => {
+    seedPerson('p1', { name: 'Diana Bolo', email: 'a@x.com' });
+    seedPerson('p2', { name: 'Diana B', email: 'a@x.com' });
+
+    await mergePeopleWithUndo(['p1', 'p2']);
+    // The merge absorbed one record into the other.
+    expect(personCount()).toBe(1);
+
+    const [action] = await listRecentActions();
+    const ok = await undoRecordedAction(action!.id);
+
+    expect(ok).toBe(true);
+    // Both original people are back.
+    expect(personCount()).toBe(2);
+    // The row now reads as undone and can't be undone again.
+    const after = await listRecentActions();
+    expect(after[0]!.undoneAt).not.toBeNull();
+    expect(await undoRecordedAction(action!.id)).toBe(false);
   });
 });

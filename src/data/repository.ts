@@ -96,6 +96,7 @@ import { selectAgedOutNewPeople } from '@/lib/new-circle-ageout';
 import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
 import type { MeetupTouchpoint } from '@/lib/where-timeline';
 import type {
+  ActionEventRow,
   ContactPointRow,
   GroupCircleMemberRow,
   GroupCircleRow,
@@ -1196,6 +1197,37 @@ export async function listPeople(): Promise<Person[]> {
 }
 
 /**
+ * FAST first-paint path for the Today inbox: only the people with a contact anchor
+ * at/after `sinceMs`, newest first, capped at `limit`. This lets the inbox render
+ * its live conversation rows WITHOUT waiting on the full {@link listPeople} scan —
+ * that one reads every non-hidden row AND runs two grouped `touchpoints` scans AND
+ * `rowToPerson` on all of them (~600ms+ at ~8k contacts), which is why the inbox
+ * used to sit blank on cold start. The heavy list still loads right behind this and
+ * takes over (birthdays / reconnect / complete ordering); this only fills the gap.
+ *
+ * Deliberately skips the calendar-meeting + skip-touchpoint grouped scans and passes
+ * their `rowToPerson` defaults: none of the fields the conversation rows read
+ * (name / initials / photo / circle / anchor / channel / phone) depend on them, and
+ * these rows are replaced by `listPeople`'s within a beat anyway. Empty on web/no-db.
+ */
+export async function listRecentConversations(
+  sinceMs: number,
+  limit = 200,
+): Promise<Person[]> {
+  if (!db) return [];
+  const now = Date.now();
+  const cadenceDays = getCadenceDaysSync();
+  const rows = db
+    .select()
+    .from(schema.people)
+    .where(and(eq(schema.people.hidden, 0), gte(schema.people.lastContactAt, sinceMs)))
+    .orderBy(desc(schema.people.lastContactAt))
+    .limit(limit)
+    .all();
+  return rows.map((r) => rowToPerson(r, now, cadenceDays));
+}
+
+/**
  * The intake ("New and Updated") triage list — brand-new device contacts the
  * user hasn't filed into a ring yet, UNIONed with already-sorted contacts who
  * completed an Assistant info request within the last 7 days (those stay in
@@ -2097,6 +2129,89 @@ export async function removeEmail(personId: string, value: string): Promise<void
     .where(and(eq(schema.contactPoints.personId, personId), eq(schema.contactPoints.kind, 'email')))
     .all();
   const row = emailRows.find((r) => contactPointKey('email', r.value) === key);
+  if (!row) return;
+  database.delete(schema.contactPoints).where(eq(schema.contactPoints.id, row.id)).run();
+  bumpVersion();
+}
+
+/**
+ * Edit one of a person's EXTRA (non-primary) phone numbers in place — the
+ * `contact_points` phone row whose normalized key matches `currentValue`. A
+ * blank/unparseable next value REMOVES the row (an inline edit-to-empty deletes,
+ * mirroring {@link editEmail}). If the next number collides with one the friend
+ * already owns (their canonical `people.phone` or another point) the edited row is
+ * dropped instead of duplicating it. Promoting an extra to the primary isn't this
+ * function's job. No-op on a null DB, an unknown person/value, or an unchanged number.
+ */
+export async function editPhone(
+  personId: string,
+  currentValue: string,
+  nextValue: string,
+): Promise<void> {
+  if (!db) return;
+  const database = db;
+  const currentKey = contactPointKey('phone', currentValue);
+  if (!currentKey) return;
+
+  const phoneRows = database
+    .select()
+    .from(schema.contactPoints)
+    .where(and(eq(schema.contactPoints.personId, personId), eq(schema.contactPoints.kind, 'phone')))
+    .all();
+  const row = phoneRows.find((r) => contactPointKey('phone', r.value) === currentKey);
+  if (!row) return;
+
+  const next = toE164(nextValue.trim());
+  const nextKey = next ? contactPointKey('phone', next) : null;
+  // Blank / unparseable → treat as a removal of the extra.
+  if (!nextKey) {
+    database.delete(schema.contactPoints).where(eq(schema.contactPoints.id, row.id)).run();
+    bumpVersion();
+    return;
+  }
+  if (nextKey === currentKey) return; // unchanged
+
+  const person = database
+    .select({ phone: schema.people.phone })
+    .from(schema.people)
+    .where(eq(schema.people.id, personId))
+    .get();
+  const primaryKey = person?.phone ? contactPointKey('phone', person.phone) : null;
+  const collides =
+    primaryKey === nextKey ||
+    phoneRows.some((r) => r.id !== row.id && contactPointKey('phone', r.value) === nextKey);
+  // Collision with a number the friend already owns → drop this row (merge).
+  if (collides) {
+    database.delete(schema.contactPoints).where(eq(schema.contactPoints.id, row.id)).run();
+    bumpVersion();
+    return;
+  }
+
+  const normalizedKey = nextKey.slice(nextKey.indexOf(':') + 1);
+  database
+    .update(schema.contactPoints)
+    .set({ value: next, normalizedKey })
+    .where(eq(schema.contactPoints.id, row.id))
+    .run();
+  bumpVersion();
+}
+
+/**
+ * Remove one of a person's EXTRA (non-primary) phone numbers — deletes the
+ * matching `contact_points` phone row. The canonical primary (`people.phone`) is
+ * left untouched. No-op on a null DB or when the person owns no matching extra.
+ */
+export async function removePhone(personId: string, value: string): Promise<void> {
+  if (!db) return;
+  const database = db;
+  const key = contactPointKey('phone', value);
+  if (!key) return;
+  const phoneRows = database
+    .select()
+    .from(schema.contactPoints)
+    .where(and(eq(schema.contactPoints.personId, personId), eq(schema.contactPoints.kind, 'phone')))
+    .all();
+  const row = phoneRows.find((r) => contactPointKey('phone', r.value) === key);
   if (!row) return;
   database.delete(schema.contactPoints).where(eq(schema.contactPoints.id, row.id)).run();
   bumpVersion();
@@ -4743,7 +4858,11 @@ export async function hideContactWithUndo(id: string): Promise<HideUndo | undefi
   }
   bumpVersion();
 
-  return { personId: id, addedSuppressionKeys, wasHidden };
+  const undo: HideUndo = { personId: id, addedSuppressionKeys, wasHidden };
+  // Log a durable, reversible History entry (best-effort; never blocks the delete).
+  void recordUndoableAction({ kind: 'delete', payload: undo }, `Removed ${(row.name || 'a contact').trim()}`);
+
+  return undo;
 }
 
 /**
@@ -8024,19 +8143,36 @@ export async function mergePeopleWithUndo(
   });
   if (!result) return undefined;
 
-  return {
+  const undo: MergeUndo = {
     survivorId: result.survivorId,
-    undo: {
-      survivorId: result.survivorId,
-      peopleRows,
-      touchpoints,
-      contactPoints,
-      personTags,
-      // Exactly the suppression keys THIS merge inserted (from the tx), so undo
-      // removes only those and never a pre-existing key.
-      addedSuppressionKeys: result.insertedKeys,
-    },
+    peopleRows,
+    touchpoints,
+    contactPoints,
+    personTags,
+    // Exactly the suppression keys THIS merge inserted (from the tx), so undo
+    // removes only those and never a pre-existing key.
+    addedSuppressionKeys: result.insertedKeys,
   };
+
+  // Log a durable, reversible History entry (best-effort; never blocks the merge).
+  void recordUndoableAction({ kind: 'merge', payload: undo }, mergeActionSummary(peopleRows, result.survivorId));
+
+  return { survivorId: result.survivorId, undo };
+}
+
+/**
+ * "Merged Diana Bolo into Diana B" — the History headline for a merge. Names the
+ * absorbed contact when a single one was folded in, else counts them, always
+ * ending in the survivor so the row reads as "what became of them".
+ */
+function mergeActionSummary(peopleRows: PersonRow[], survivorId: string): string {
+  const survivor = peopleRows.find((r) => r.id === survivorId);
+  const survivorName = (survivor?.name || 'a contact').trim();
+  const absorbed = peopleRows.filter((r) => r.id !== survivorId);
+  if (absorbed.length === 1) {
+    return `Merged ${(absorbed[0]!.name || 'a contact').trim()} into ${survivorName}`;
+  }
+  return `Merged ${absorbed.length} contacts into ${survivorName}`;
 }
 
 /**
@@ -9835,6 +9971,150 @@ export async function listImportEvents(): Promise<ImportEventRow[]> {
     .orderBy(desc(schema.importEvents.createdAt))
     .limit(IMPORT_EVENTS_LIMIT)
     .all();
+}
+
+/** How many reversible actions Settings ▸ History keeps undoable (newest wins). */
+export const ACTION_EVENTS_LIMIT = 20;
+/** How long an action stays in the History log before it is pruned (30 days). */
+export const ACTION_EVENTS_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** The move-undo snapshot: the circle a person sat in BEFORE a user moved them. */
+export type MoveUndo = { personId: string; from: CircleKey };
+
+/** The kind + matching undo payload for one row of the History action log. */
+export type RecordableAction =
+  | { kind: 'merge'; payload: MergeUndo }
+  | { kind: 'delete'; payload: HideUndo }
+  | { kind: 'move'; payload: MoveUndo };
+
+/**
+ * Append a reversible action to the History log, then prune it back to the
+ * newest {@link ACTION_EVENTS_LIMIT} rows and drop anything older than
+ * {@link ACTION_EVENTS_MAX_AGE_MS}. `payload` is the undo snapshot captured
+ * BEFORE the action ran, so `undoRecordedAction` can fully reverse it later.
+ *
+ * BEST-EFFORT by design: it wraps every DB touch in a try/catch and swallows,
+ * so a device whose `action_events` table predates this feature (or a test
+ * harness that didn't create it) can still merge/delete/move — the action just
+ * won't appear in History.
+ *
+ * DELIBERATELY DOES NOT bump the reactive store. Every caller is a merge / delete
+ * / move that ALREADY bumps (or coalesces a bump) as part of its own write, so an
+ * extra bump here would buy nothing but a second full duplicate rescan per action —
+ * the exact per-merge cost the batch paths were built to avoid (and asserted by the
+ * "three merges → three bumps" perf test). History reflects the new row on the next
+ * read, which is when Settings is next viewed; `undoRecordedAction` does bump, so an
+ * undo greys its row immediately.
+ */
+export async function recordUndoableAction(
+  action: RecordableAction,
+  summary: string,
+  { now = Date.now() }: { now?: number } = {},
+): Promise<void> {
+  if (!db) return;
+  const text = summary.trim();
+  if (!text) return;
+  try {
+    db.insert(schema.actionEvents)
+      .values({
+        id: `ae_${now}_${Math.random().toString(36).slice(2, 8)}`,
+        kind: action.kind,
+        createdAt: now,
+        summary: text,
+        payload: JSON.stringify(action.payload),
+        undoneAt: null,
+      })
+      .run();
+    // Age off first, then cap: delete rows past the retention window, then keep
+    // only the newest N by created_at. Both are idempotent no-ops when nothing
+    // qualifies, so this stays cheap on every write.
+    db.delete(schema.actionEvents)
+      .where(lt(schema.actionEvents.createdAt, now - ACTION_EVENTS_MAX_AGE_MS))
+      .run();
+    const keep = db
+      .select({ id: schema.actionEvents.id })
+      .from(schema.actionEvents)
+      .orderBy(desc(schema.actionEvents.createdAt))
+      .limit(ACTION_EVENTS_LIMIT)
+      .all()
+      .map((r) => r.id);
+    if (keep.length > 0) {
+      db.delete(schema.actionEvents).where(notInArray(schema.actionEvents.id, keep)).run();
+    }
+  } catch {
+    // Missing table / serialization hiccup — History is a convenience layer, never
+    // let it break the underlying merge/delete/move.
+  }
+}
+
+/** History actions, most-recent-first, capped at {@link ACTION_EVENTS_LIMIT}. */
+export async function listRecentActions(): Promise<ActionEventRow[]> {
+  if (!db) return [];
+  try {
+    return db
+      .select()
+      .from(schema.actionEvents)
+      .orderBy(desc(schema.actionEvents.createdAt))
+      .limit(ACTION_EVENTS_LIMIT)
+      .all();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Reverse one recorded action by id: dispatch its payload to the matching
+ * repository undo (`undoMerge` / `undoHide` / `setCircle` back to the prior
+ * circle), then stamp `undone_at` so the row greys out and loses its button.
+ * Returns true when an undoable row was found and reversed.
+ *
+ * Idempotent-safe: an already-undone row is skipped (the underlying undos are
+ * themselves snapshot-restores, so a double tap could not corrupt data, but the
+ * `undone_at` guard makes the History button a clean one-shot anyway).
+ */
+export async function undoRecordedAction(id: string): Promise<boolean> {
+  if (!db) return false;
+  let row: ActionEventRow | undefined;
+  try {
+    row = db.select().from(schema.actionEvents).where(eq(schema.actionEvents.id, id)).get();
+  } catch {
+    return false;
+  }
+  if (!row || row.undoneAt != null) return false;
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(row.payload);
+  } catch {
+    return false;
+  }
+
+  try {
+    if (row.kind === 'merge') {
+      await undoMerge(payload as MergeUndo);
+    } else if (row.kind === 'delete') {
+      await undoHide(payload as HideUndo);
+    } else if (row.kind === 'move') {
+      const mv = payload as MoveUndo;
+      if (mv && mv.personId && mv.from) await setCircle(mv.personId, mv.from);
+    } else {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  try {
+    db.update(schema.actionEvents)
+      .set({ undoneAt: Date.now() })
+      .where(eq(schema.actionEvents.id, id))
+      .run();
+  } catch {
+    // The action WAS reversed; failing only to stamp it is harmless (the row keeps
+    // its button, and a second tap is a safe snapshot re-restore).
+  }
+  bumpVersion();
+  return true;
 }
 
 /** Settings key holding the running count of invites the user has sent. */

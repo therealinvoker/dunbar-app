@@ -97,13 +97,18 @@ jest.mock('@/components/ConversationSection', () => {
 
 let mockNudges: Person[] = [];
 let mockPeople: Person[] = [];
+let mockPeopleLoading = false;
+let mockRecentPeople: Person[] = [];
 let mockSettings: Record<string, string | undefined> = {};
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useTodayData: () => ({ nudges: mockNudges }),
   usePeople: () => mockPeople,
   // Loaded by default in tests (no deferred-scan flash to model): the caught-up
   // markers should render immediately for an empty account.
-  usePeopleWithStatus: () => ({ value: mockPeople, loading: false }),
+  usePeopleWithStatus: () => ({ value: mockPeople, loading: mockPeopleLoading }),
+  // Fast first-paint subset. Empty by default so conversations come from `usePeopleWithStatus` exactly
+  // as before; a test sets `mockRecentPeople` + `mockPeopleLoading` to exercise the recent-first path.
+  useRecentConversationsWithStatus: () => ({ value: mockRecentPeople, loading: false }),
   useSetting: (key: string) => mockSettings[key],
 }));
 
@@ -360,6 +365,8 @@ describe('TodayStream', () => {
     mockPush.mockClear();
     mockNudges = [];
     mockPeople = [];
+    mockPeopleLoading = false;
+    mockRecentPeople = [];
     mockSettings = {};
     mockThreadAvailable = false;
     mockThreadResult = { available: false, items: [] };
@@ -409,6 +416,35 @@ describe('TodayStream', () => {
     const markers = collectMarkers(tree);
 
     expect(markers.some((m) => m.type === 'caughtUp')).toBe(true);
+  });
+
+  describe('first-paint hydration', () => {
+    const skeleton = (tree: TestRenderer.ReactTestRenderer) =>
+      tree.root.findAll(
+        (n) => typeof n.type === 'string' && n.props.accessibilityLabel === 'Loading conversations',
+      );
+
+    it('shows the loading skeleton (not the caught-up marker) while the full scan is pending and nothing has loaded', () => {
+      mockPeople = [];
+      mockRecentPeople = [];
+      mockPeopleLoading = true;
+
+      const tree = render();
+
+      expect(skeleton(tree).length).toBeGreaterThan(0);
+      expect(collectMarkers(tree).some((m) => m.type === 'caughtUp')).toBe(false);
+    });
+
+    it('paints conversations from the fast recent query before the full scan resolves — no skeleton', () => {
+      mockPeople = [];
+      mockRecentPeople = [makePerson('rex', 'Rex Recent')];
+      mockPeopleLoading = true;
+
+      const tree = render();
+
+      expect(rowFor(tree, 'rex')).toBeDefined();
+      expect(skeleton(tree).length).toBe(0);
+    });
   });
 
   it('should pin a birthday reminder to the top, above conversations and the caught-up marker', () => {

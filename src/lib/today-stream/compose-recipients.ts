@@ -53,6 +53,23 @@ export function filterComposeContacts(
 }
 
 /**
+ * PURE: the circles matching a compose "To:" `query` by label, for the "Message a
+ * circle" section under the field. An empty query returns every circle (so the
+ * field's resting state offers them all); a non-empty query keeps circles whose
+ * label contains it (case-insensitive). Generic over the circle-view shape so this
+ * stays free of theme/registry types — the caller supplies the resolved views and
+ * gates on member count.
+ */
+export function filterComposeCircles<T extends { key: string; label: string }>(
+  circles: readonly T[],
+  query: string,
+): T[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return circles.slice();
+  return circles.filter((circle) => circle.label.toLowerCase().includes(q));
+}
+
+/**
  * PURE: given a phone-shaped `query`, is there already a person whose phone contains
  * those digits? Used to decide whether to offer the raw "Message <number>" row —
  * a number the app already knows is covered by the contact suggestions instead.

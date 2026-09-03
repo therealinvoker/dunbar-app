@@ -8,15 +8,16 @@ import { Grabber } from '@/components/Grabber';
 import { Screen } from '@/components/Screen';
 import { SidePanel } from '@/components/SidePanel';
 import { Body, Display, DisplayEm, Eyebrow, Muted, Title } from '@/components/Text';
+import { Toggle } from '@/components/Toggle';
 import {
   type CircleKey,
   type Palette,
   Radius,
   Spacing,
 } from '@/constants/theme';
-import { setCircle } from '@/data/repository';
+import { setCircle, setSetting } from '@/data/repository';
 import type { Person } from '@/data/types';
-import { useNewPeople } from '@/hooks/use-dunbar-data';
+import { useNewPeople, useSetting } from '@/hooks/use-dunbar-data';
 import { useDisplayName } from '@/hooks/use-name-order';
 import { useCircleMap, useCircles, useThemedStyles } from '@/hooks/use-theme';
 import { INTAKE_CIRCLE_KEY } from '@/lib/circles';
@@ -24,6 +25,14 @@ import { formatPhonePretty } from '@/lib/format';
 
 const MAX_VISIBLE = 50;
 const UNDO_MS = 5000;
+
+/**
+ * Synced setting mirroring the desktop's automatic "Assistant Request" preference
+ * (lib/autoInfoRequest.js AUTO_REQUEST_ENABLED_KEY). Strictly opt-in: only the
+ * literal 'true' is on — an unset row (the default) is OFF, so nothing is ever
+ * sent until the user flips this switch here or in Settings ▸ Assistant.
+ */
+const AUTO_REQUEST_ENABLED_KEY = 'assistant_auto_request_enabled';
 
 export default function NewPeople() {
   const styles = useThemedStyles(makeStyles);
@@ -75,6 +84,8 @@ export default function NewPeople() {
           New people we found, ranked by how close you seem. Drop each into a circle —
           or leave them here for later.
         </Muted>
+
+        <AutoRequestCard />
 
         {people.length === 0 ? (
           <Card style={styles.emptyCard}>
@@ -131,6 +142,43 @@ export default function NewPeople() {
 
   return content;
 }
+
+/**
+ * Opt-in card for the automatic "Assistant Request" feature. Off by default: when
+ * turned on, Dunbar quietly texts each NEW friend you add from here on to ask for
+ * the details worth keeping, and files their reply for you. Writes the same synced
+ * setting the desktop Assistant panel reads, so a model still has to be available
+ * there for anything to actually send.
+ */
+const AutoRequestCard = memo(function AutoRequestCard() {
+  const styles = useThemedStyles(makeStyles);
+  const on = useSetting(AUTO_REQUEST_ENABLED_KEY) === 'true';
+  const setOn = (next: boolean) =>
+    void setSetting(AUTO_REQUEST_ENABLED_KEY, next ? 'true' : 'false');
+  return (
+    <Card style={styles.autoCard}>
+      <View style={styles.autoRow}>
+        <View style={styles.autoText}>
+          <Title style={styles.autoTitle}>Let the Assistant break the ice</Title>
+          <Muted style={styles.autoDesc}>
+            When you add a new friend, Dunbar can quietly text them to ask for the
+            details worth keeping — birthday, where they&apos;re based, what
+            they&apos;re into — and file the answers for you.
+          </Muted>
+          <Muted style={styles.autoFinePrint}>
+            Only new people you add from now on, a couple a day at most — never your
+            existing contacts.
+          </Muted>
+        </View>
+        <Toggle
+          value={on}
+          onValueChange={setOn}
+          accessibilityLabel="Automatic Assistant requests"
+        />
+      </View>
+    </Card>
+  );
+});
 
 type CardProps = {
   person: Person;
@@ -201,6 +249,32 @@ const makeStyles = (c: Palette) =>
     subhead: {
       marginTop: 10,
       marginBottom: Spacing.lg,
+    },
+    autoCard: {
+      marginBottom: Spacing.lg,
+      paddingVertical: 14,
+      paddingHorizontal: 14,
+    },
+    autoRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 14,
+    },
+    autoText: {
+      flex: 1,
+      gap: 6,
+    },
+    autoTitle: {
+      fontSize: 14,
+    },
+    autoDesc: {
+      fontSize: 12.5,
+      lineHeight: 18,
+    },
+    autoFinePrint: {
+      fontSize: 11.5,
+      lineHeight: 16,
+      color: c.faintest,
     },
     emptyCard: {
       marginTop: Spacing.sm,

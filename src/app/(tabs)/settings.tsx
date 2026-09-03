@@ -27,17 +27,25 @@ import {
   Spacing,
 } from '@/constants/theme';
 import { resetDatabaseSync } from '@/data/init';
-import { listPeople, resortCirclesByQuota, setCadenceDaysForCircle, setSetting } from '@/data/repository';
+import {
+  listPeople,
+  resortCirclesByQuota,
+  setCadenceDaysForCircle,
+  setSetting,
+  undoRecordedAction,
+} from '@/data/repository';
 import {
   useCadenceDays,
   useDuplicateCandidates,
   useImportEvents,
   usePairedDesktop,
+  useRecentActions,
   useRemovedPeopleCount,
   useSetting,
 } from '@/hooks/use-dunbar-data';
 import { LOCATION_ROW_SUPPORTED, useLocationSetting } from '@/hooks/use-location-setting';
 import { formatRelative } from '@/lib/format';
+import { actionKindLabel, actionSubtitle, isActionUndoable } from '@/lib/action-history';
 import {
   buildImportHistoryRows,
   historyExpanderLabel,
@@ -447,6 +455,72 @@ function AnalyticsCard() {
 }
 
 /**
+ * The reversible things the user did recently — merges, deletes and circle moves —
+ * newest first, each with an Undo while it is still reversible. This is what makes
+ * an accidental merge recoverable long after the transient "· Undo" snackbar has
+ * gone: every such action durably logs its undo snapshot to `action_events`, and
+ * tapping Undo here dispatches it back through the exact same `undoMerge` /
+ * `undoHide` / re-`setCircle` the snackbar used. Once undone, the row greys out and
+ * keeps a record ("Undone <when>") rather than vanishing.
+ *
+ * Rendered only when there IS an action to show, so a fresh install's History reads
+ * as just the import log below rather than an empty "recent actions" shell.
+ */
+function RecentActionsCard() {
+  const styles = useThemedStyles(makeStyles);
+  const isDark = useIsDark();
+  const c = useColors();
+  const actions = useRecentActions();
+  const [undoing, setUndoing] = useState<string | null>(null);
+
+  const onUndo = useCallback((id: string, summary: string) => {
+    setUndoing(id);
+    void undoRecordedAction(id)
+      .then((ok) => {
+        if (ok) showSuccessToast(`Undid: ${summary}`);
+      })
+      .finally(() => setUndoing(null));
+  }, []);
+
+  if (actions.length === 0) return null;
+
+  return (
+    <Card padded={false} style={[styles.group, !isDark && styles.cardLight]}>
+      {actions.map((event, i) => {
+        const undoable = isActionUndoable(event);
+        return (
+          <View key={event.id} style={[styles.row, i > 0 && styles.divider]}>
+            <View style={styles.rowText}>
+              <Title style={[styles.rowTitle, styles.rowTitleQuiet, !undoable && { color: c.muted }]}>
+                {event.summary}
+              </Title>
+              <Muted style={styles.rowSub}>
+                {actionKindLabel(event.kind)} · {actionSubtitle(event)}
+              </Muted>
+            </View>
+            {undoable ? (
+              <Pressable
+                onPress={() => onUndo(event.id, event.summary)}
+                disabled={undoing === event.id}
+                accessibilityRole="button"
+                accessibilityLabel={`Undo: ${event.summary}`}
+                hitSlop={8}
+                style={styles.undoAction}>
+                <Title style={[styles.undoActionText, { color: c.accent }]}>
+                  {undoing === event.id ? 'Undoing…' : 'Undo'}
+                </Title>
+              </Pressable>
+            ) : (
+              <Muted style={styles.rowValue}>Undone</Muted>
+            )}
+          </View>
+        );
+      })}
+    </Card>
+  );
+}
+
+/**
  * A read-only log of the user's past imports (Contacts, Calendar, Spreadsheet,
  * WhatsApp, Instagram/Facebook, Messages) AND completed device syncs, most-recent
  * first, plus a one-line reassurance that re-importing is safe — Dunbar merges
@@ -504,7 +578,9 @@ function ImportHistoryCard() {
             return (
               <View key={event.id} style={[styles.row, i > 0 && styles.divider]}>
                 <View style={styles.rowText}>
-                  <Title style={styles.rowTitle}>{importEventTitle(event)}</Title>
+                  <Title style={[styles.rowTitle, styles.rowTitleQuiet]}>
+                    {importEventTitle(event)}
+                  </Title>
                   {summary ? <Muted style={styles.rowSub}>{summary}</Muted> : null}
                 </View>
                 <Muted style={styles.rowValue}>{when}</Muted>
@@ -1087,7 +1163,8 @@ export default function Settings() {
           </>
         ) : null}
 
-        <Eyebrow style={styles.sectionLabel}>Import history</Eyebrow>
+        <Eyebrow style={styles.sectionLabel}>History</Eyebrow>
+        <RecentActionsCard />
         <ImportHistoryCard />
 
         {/* Always-visible build / OTA diagnostics: the running update's ID / channel /
@@ -1252,12 +1329,27 @@ const makeStyles = (c: Palette) =>
   rowTitle: {
     fontSize: 15,
   },
+  // History rows (import log + recent actions) read as a quiet ledger, not a list
+  // of headings — so their titles drop the shared 700 weight while every other
+  // Settings row keeps it.
+  rowTitleQuiet: {
+    fontWeight: '400',
+  },
   rowSub: {
     fontSize: 12.5,
   },
   rowValue: {
     color: c.muted,
     fontSize: 13,
+  },
+  undoAction: {
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    marginLeft: 8,
+  },
+  undoActionText: {
+    fontSize: 14,
+    fontWeight: '600',
   },
   themeHeader: {
     paddingHorizontal: 15,

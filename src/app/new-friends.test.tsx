@@ -2,18 +2,21 @@
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
-import { setCircle } from '@/data/repository';
+import { setCircle, setSetting } from '@/data/repository';
 import type { Person } from '@/data/types';
 
 import NewPeople from './new-friends';
 
 let mockPeople: Person[] = [];
+let mockAutoRequestSetting: string | undefined;
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useNewPeople: () => mockPeople,
+  useSetting: () => mockAutoRequestSetting,
 }));
 
 jest.mock('@/data/repository', () => ({
   setCircle: jest.fn(() => Promise.resolve()),
+  setSetting: jest.fn(() => Promise.resolve()),
 }));
 
 // Theme + repository reach the SQLite-backed db, which has no native binding
@@ -25,6 +28,15 @@ jest.mock('expo-router', () => ({
 }));
 
 const mockedSetCircle = setCircle as jest.MockedFunction<typeof setCircle>;
+const mockedSetSetting = setSetting as jest.MockedFunction<typeof setSetting>;
+
+const switchByLabel = (
+  tree: TestRenderer.ReactTestRenderer,
+  label: string,
+): ReactTestInstance | undefined =>
+  tree.root.findAll(
+    (n) => n.props.accessibilityRole === 'switch' && n.props.accessibilityLabel === label,
+  )[0];
 
 const makePerson = (id: string, name: string): Person =>
   ({
@@ -78,7 +90,9 @@ const byLabel = (
 describe('NewPeople triage', () => {
   afterEach(() => {
     mockPeople = [];
+    mockAutoRequestSetting = undefined;
     mockedSetCircle.mockClear();
+    mockedSetSetting.mockClear();
   });
 
   it('should offer a real ring (not the New circle) as an assign target and file the person on tap', () => {
@@ -126,5 +140,21 @@ describe('NewPeople triage', () => {
     const json = JSON.stringify(tree.toJSON());
 
     expect(json).toContain('No one left to');
+  });
+
+  it('auto-request switch is OFF by default and turns the feature on when tapped', () => {
+    mockAutoRequestSetting = undefined; // never set ⇒ opt-in OFF
+
+    const tree = render();
+    const toggle = switchByLabel(tree, 'Automatic Assistant requests');
+
+    expect(toggle).toBeDefined();
+    expect(toggle!.props.accessibilityState.checked).toBe(false);
+
+    act(() => {
+      toggle!.props.onPress();
+    });
+
+    expect(mockedSetSetting).toHaveBeenCalledWith('assistant_auto_request_enabled', 'true');
   });
 });
