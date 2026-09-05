@@ -52,6 +52,7 @@ import { triggerGoogleCalendarSync } from '@/lib/calendar-google-sync';
 import { resumeCalendarImport } from '@/lib/calendar-sync';
 import { initDiagnostics, primeRedactionVocabulary } from '@/lib/diagnostics';
 import { syncNewContacts } from '@/lib/contact-snapshot';
+import { installLongTaskObserver } from '@/lib/perf';
 import {
   drainPendingImessageCircleOps,
   writeImessageCircles,
@@ -77,6 +78,11 @@ import {
 } from '@/lib/scoring';
 
 SplashScreen.preventAutoHideAsync();
+
+// TEMPORARY (boot-thread-saturation diagnostic): install the >50ms long-task logger at module load —
+// the earliest app code — so a cold boot captures every JS freeze during startup. No-op unless
+// DUNBAR_DEBUG. Remove with the rest of the [perf] instrumentation.
+installLongTaskObserver();
 
 /**
  * Debounce window (ms) for the foreground maintenance cascade below. Because
@@ -107,6 +113,23 @@ let lastForegroundSyncAt = 0;
  * it entirely and a first-of-day launch pays it well after the initial navigation.
  */
 const BIRTHDAY_PRIME_STARTUP_DELAY_MS = 15_000;
+
+/**
+ * Startup delay before the RELAY network pulls (`pullInfoRequestAnswers` +
+ * `pullSharedCircles`) fire on a foreground. These two jobs fan out into a burst
+ * of proxied HTTP GETs (friend-update answers, one per pending token; shared-circle
+ * members/ops, one pair per joined circle). On DESKTOP those GETs are proxied
+ * through the Electron main process, and at cold start the burst lands in main's
+ * single IPC queue exactly as the user first clicks Inbox — so the Inbox's
+ * cache-first `messages-recent-directions` invoke queues behind ~30 of them and
+ * first paint is delayed seconds (measured). Pulling these two off the awaited
+ * cold-start cascade and behind this delay lets the Inbox paint first; both pulls
+ * are best-effort, self-throttled and in-flight-guarded (and the 60s interval
+ * pollers below are the fallback), so a few seconds' deferral changes nothing
+ * functionally. Kept comfortably past first paint but well under the 60s poll
+ * interval so a freshly answered link still lands promptly.
+ */
+const RELAY_POLL_STARTUP_DELAY_MS = 4_000;
 
 export default function RootLayout() {
   const [loaded] = useFonts({
@@ -224,6 +247,9 @@ export default function RootLayout() {
     // Pending handle for the deferred birthday prime, cleared on unmount so a late
     // fire can't run against a torn-down tree.
     let birthdayPrimeTimer: ReturnType<typeof setTimeout> | undefined;
+    // Deferred relay network pulls (see RELAY_POLL_STARTUP_DELAY_MS) — tracked so the
+    // effect cleanup cancels a pending run and overlapping foregrounds never stack.
+    let relayPollTimer: ReturnType<typeof setTimeout> | undefined;
     const foregroundSync = () => {
       // Skip a redundant re-run if the whole battery ran within the debounce
       // window (see FOREGROUND_SYNC_DEBOUNCE_MS). Stamp BEFORE deferring so a
@@ -313,21 +339,16 @@ export default function RootLayout() {
           await traceUserDataVersion('syncDailyNudgeFromSettings', () =>
             timeMaintenance('syncDailyNudgeFromSettings', () => syncDailyNudgeFromSettings()),
           );
-          // Poll the friend-update backend for any answered info requests, apply
-          // them, and purge the server copy. Best-effort + self-throttled, and a
-          // silent no-op until the backend secret is configured (feature ships
-          // dormant); swallow errors like the contacts sync above.
-          await traceUserDataVersion('pullInfoRequestAnswers', () =>
-            timeMaintenance('pullInfoRequestAnswers', () => pullInfoRequestAnswers()),
-          );
-          // Pull + apply new ops for every joined SHARED (pooled) circle. Mirrors
-          // the friend-update poll above: best-effort, self-throttled per circle,
-          // and a silent no-op until the relay is configured (feature ships
-          // dormant behind `isSharedCircleRelayConfigured`). Swallows its own
-          // errors like the contacts/info-request syncs.
-          await traceUserDataVersion('pullSharedCircles', () =>
-            timeMaintenance('pullSharedCircles', () => pullSharedCircles()),
-          );
+          // NOTE: `pullInfoRequestAnswers` + `pullSharedCircles` used to run HERE,
+          // inside the awaited cascade. They fan out into a burst of proxied HTTP
+          // GETs that, on desktop, congest the Electron main IPC queue right as the
+          // user first clicks Inbox — so the Inbox's cache-first invoke queued behind
+          // them and first paint stalled seconds. They are now DEFERRED past first
+          // paint (see relayPollTimer / RELAY_POLL_STARTUP_DELAY_MS below), which is
+          // safe: both are best-effort, self-throttled + in-flight-guarded, and the
+          // 60s interval pollers are the fallback. Their store writes now land after
+          // the cascade's terminal recompute and trigger their own refresh — which is
+          // correct, since applying freshly pulled remote data should re-render.
           // Refresh the iMessage extension's App Group snapshots (contacts +
           // circles) and drain any "Add to circle" choices the sender queued from
           // inside Messages, applying them match-or-create. Best-effort + native-
@@ -405,6 +426,43 @@ export default function RootLayout() {
             timeMaintenance('primeBirthdayNotifications', () => primeBirthdayNotifications()),
           );
         }, BIRTHDAY_PRIME_STARTUP_DELAY_MS);
+
+        // Relay network pulls (DEFERRED off cold start): moved out of the awaited
+        // cascade above so their proxied-GET burst doesn't congest the desktop main
+        // IPC queue during the Inbox's first paint (see RELAY_POLL_STARTUP_DELAY_MS).
+        // Idle-deferred on fire like the interval pollers, and a pending run is
+        // cleared first so overlapping foregrounds never stack duplicates.
+        //
+        // COALESCED (relay-storm fix): these two pulls fan out into ~30 network-paced
+        // people/circle writes. Before they were deferred out of the cascade above they
+        // rode ITS `runCoalescedAsync`; pulling them onto this bare timer dropped that, so
+        // each response bumped the store on its own — and because the responses land
+        // >140ms apart, `emitSoon`'s trailing debounce can't bridge them, firing a train of
+        // ~30 full people recomputes + list re-renders that janked the app for ~15s after
+        // every cold boot (measured as a run of 500–2000ms long tasks). Holding both pulls
+        // in one `runCoalescedAsync` (exactly as the cascade does) flushes EXACTLY ONE bump
+        // when the burst settles. This window is a background-sync tail (4s+ after boot, past
+        // first paint) where briefly held reactivity is fine — and the app is SMOOTHER for it:
+        // no mid-storm stutter, and freshly pulled data lands in a single repaint. Kept
+        // concurrent via `Promise.all` so the batch is no longer than the slower pull; the
+        // trailing `whenChangeEventsSettle()` absorbs the tick-late native change events into
+        // this scope so they can't fire extra recomputes after release.
+        if (relayPollTimer) clearTimeout(relayPollTimer);
+        relayPollTimer = setTimeout(() => {
+          InteractionManager.runAfterInteractions(() => {
+            void runCoalescedAsync(async () => {
+              await Promise.all([
+                traceUserDataVersion('pullInfoRequestAnswers', () =>
+                  timeMaintenance('pullInfoRequestAnswers', () => pullInfoRequestAnswers()),
+                ),
+                traceUserDataVersion('pullSharedCircles', () =>
+                  timeMaintenance('pullSharedCircles', () => pullSharedCircles()),
+                ),
+              ]);
+              await whenChangeEventsSettle();
+            });
+          });
+        }, RELAY_POLL_STARTUP_DELAY_MS);
       });
     };
     foregroundSync();
@@ -467,6 +525,7 @@ export default function RootLayout() {
       stopInfoRequestPolling();
       stopSharedCirclePolling();
       if (birthdayPrimeTimer) clearTimeout(birthdayPrimeTimer);
+      if (relayPollTimer) clearTimeout(relayPollTimer);
     };
   }, [ready]);
 

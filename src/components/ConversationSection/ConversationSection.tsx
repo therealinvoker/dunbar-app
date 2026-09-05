@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Image,
   type LayoutChangeEvent,
@@ -14,6 +14,7 @@ import {
   type TextInputKeyPressEventData,
   type TextStyle,
   View,
+  type ViewStyle,
 } from 'react-native';
 
 import { AutomationPermissionModal } from '@/components/AutomationPermissionModal';
@@ -42,6 +43,7 @@ import {
 import { calendarDaysBetween, initialsFromName } from '@/lib/format';
 import { buildImessageUrl } from '@/lib/imessage';
 import { buildInviteUrl, inviteMessage } from '@/lib/invite';
+import { perfLog, perfNow } from '@/lib/perf';
 import {
   addSentReaction,
   applySentReactions,
@@ -79,6 +81,14 @@ const SOURCE_COLOR = { messages: '#0A84FF', whatsapp: '#25D366' } as const;
 const webInputNoOutline =
   Platform.OS === 'web'
     ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as TextStyle)
+    : undefined;
+
+// Same focus-ring suppression as the text field, but typed as a View style so it composes into the
+// ＋ button's Pressable style array. Without it, closing the ＋ menu returns focus to the button and
+// the browser leaves its focus outline drawn — the stray accent border the user sees after dismissing.
+const webNoOutline =
+  Platform.OS === 'web'
+    ? ({ outlineStyle: 'none', outlineWidth: 0 } as unknown as ViewStyle)
     : undefined;
 
 /** DOM id set on the conversation ScrollView (web) so the themed-scrollbar CSS can target it. */
@@ -608,8 +618,22 @@ export function ConversationSection({
   whatsappGroupJid,
   readOnly = false,
 }: ConversationSectionProps) {
+  // [tp3] TEMPORARY (thread-render attribution): time this pane's synchronous render body and its full
+  // render→commit so a conversation SWITCH ("clicking between messages is slow") can be split into
+  // JS-render cost vs React committing the unvirtualized ScrollView of ~N heavy MessageRows. Remove with
+  // the rest of the [perf] instrumentation.
+  const __csStart = perfNow();
   const styles = useThemedStyles(makeStyles);
   const c = useColors();
+
+  // [tp3] full render→commit time for this pane (captures React mounting/committing the unvirtualized
+  // ScrollView of MessageRows — the suspected switch cost). `__csRowsRef` carries the rendered row count
+  // out to the effect (set during render below). Remove with the rest of the [perf] instrumentation.
+  const __csRowsRef = useRef(0);
+  useLayoutEffect(() => {
+    const d = perfNow() - __csStart;
+    if (d > 15) perfLog('conversation committed [tp3]', __csStart, { rows: __csRowsRef.current });
+  });
 
   const scrollRef = useRef<ScrollView>(null);
   const rowOffsets = useRef<Record<string, number>>({});
@@ -649,6 +673,23 @@ export function ConversationSection({
   // A photo/video picked from the `+` menu, riding along with the next Messages send.
   const [attachment, setAttachment] = useState<AttachmentAsset | null>(null);
   const { pickMedia } = useMediaAttachment(setAttachment);
+
+  // Reset the compose bar when the CONVERSATION identity changes, so a half-typed draft, a staged
+  // attachment, a stale error, or an in-session channel pick never carries into the next thread. Done as
+  // a RENDER-TIME reset (React's "adjust state when a prop changes" pattern) rather than by keying the
+  // component: keying remounts the <TextInput>, and remounting the field inside the Electron <webview>
+  // swallowed the first click on "Message…" while focus transferred to the webview. Resetting in place
+  // keeps the field's DOM node mounted so a click always lands — and clears BEFORE paint, so the old
+  // draft never flashes in the new thread (an effect-based reset would show it for one frame).
+  const composeIdentity = `${personId}|${handle ?? ''}|${groupChatId ?? ''}|${whatsappGroupJid ?? ''}`;
+  const [prevComposeIdentity, setPrevComposeIdentity] = useState(composeIdentity);
+  if (composeIdentity !== prevComposeIdentity) {
+    setPrevComposeIdentity(composeIdentity);
+    setDraft('');
+    setAttachment(null);
+    setComposeError(null);
+    setChannelOverride(null);
+  }
 
   // The message whose hover ✿ button was clicked — non-null while the emoji picker is open for it.
   const [reactTarget, setReactTarget] = useState<ThreadItem | null>(null);
@@ -739,6 +780,10 @@ export function ConversationSection({
     didScrollRef.current = false;
     rowOffsets.current = {};
     setLoading(true);
+    // [perf] per-conversation thread fetch (DUNBAR_DEBUG only). This is the cost paid on every
+    // conversation SWITCH — a cold chat.db + WhatsApp read for the selected thread. A large value here
+    // (vs the recency scan) points the lag at opening a conversation rather than at the inbox list.
+    const tFetch = perfNow();
     fetchThread({
       personId,
       handle,
@@ -749,6 +794,12 @@ export function ConversationSection({
       aroundMacSeconds: focusMacSeconds,
     })
       .then((res) => {
+        perfLog('conversation thread fetch', tFetch, {
+          personId,
+          items: Array.isArray(res.items) ? res.items.length : 0,
+          available: String(!!res.available),
+          cancelled: String(cancelled),
+        });
         if (cancelled) return;
         setState({
           loaded: true,
@@ -1135,6 +1186,15 @@ export function ConversationSection({
   // would be an impure call during render.
   const rows = buildConversationRows(state.items, undefined, sentReactions);
   const segments = buildConversationSegments(rows);
+  // eslint-disable-next-line react-hooks/refs -- [tp3] temporary diagnostic ref carrying the row count to the commit-timing effect; removed with the perf instrumentation
+  __csRowsRef.current = rows.length;
+  // [tp3] render-body cost (synchronous JS: hooks + row/segment building) for this pane.
+  if (perfNow() - __csStart > 15) {
+    perfLog('conversation render body [tp3]', __csStart, {
+      rows: rows.length,
+      items: state.items.length,
+    });
+  }
 
   // Render one flat row (day separator or message bubble). Shared by loose segments and the expanded
   // body of a group accordion so a grouped message renders identically to an ungrouped one.
@@ -1281,7 +1341,7 @@ export function ConversationSection({
               hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel="Add a starter, invite, or photo"
-              style={({ pressed }) => [styles.composePlus, pressed && styles.composePlusPressed]}>
+              style={({ pressed }) => [styles.composePlus, pressed && styles.composePlusPressed, webNoOutline]}>
               <Body style={styles.composePlusGlyph}>＋</Body>
             </Pressable>
             <TextInput
@@ -1496,16 +1556,7 @@ function BubbleText({
   );
 }
 
-function MessageRow({
-  item,
-  handle,
-  reactions,
-  reactionOnly,
-  focused,
-  styles,
-  onReact,
-  onLayout,
-}: {
+type MessageRowProps = {
   item: ThreadItem;
   handle?: string;
   /** Tapback emojis folded onto this message (see `foldReactions`); empty when none. */
@@ -1520,7 +1571,49 @@ function MessageRow({
    */
   onReact?: () => void;
   onLayout: (e: LayoutChangeEvent) => void;
-}) {
+};
+
+/**
+ * Skip re-rendering a message row when only UNRELATED parent state changed — most importantly the
+ * compose `draft`, which `setDraft`s on EVERY keystroke and re-renders all of ConversationSection.
+ * Without this, each character re-rendered every bubble in the (non-virtualized) thread, so typing in a
+ * long conversation felt laggy. The parent still recreates lightweight row elements per keystroke, but
+ * this comparator lets React bail before MessageRow's heavy body (attachment/card filtering, label
+ * building, hover wiring) runs again. `item` is referenceially stable across renders (it's the original
+ * `state.items` entry, passed through `buildConversationRows` by reference), so identity compares hold;
+ * `reactions` is rebuilt each render so it's compared by content. The inline `onReact`/`onLayout`
+ * closures change identity every render and are deliberately ignored — their behavior is derived from
+ * `item` — except we DO track whether `onReact` is present so enabling/disabling the react affordance
+ * (a `canCompose` flip) still repaints.
+ */
+function messageRowPropsEqual(prev: MessageRowProps, next: MessageRowProps): boolean {
+  if (
+    prev.item !== next.item ||
+    prev.handle !== next.handle ||
+    prev.reactionOnly !== next.reactionOnly ||
+    prev.focused !== next.focused ||
+    prev.styles !== next.styles ||
+    !!prev.onReact !== !!next.onReact ||
+    prev.reactions.length !== next.reactions.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < prev.reactions.length; i++) {
+    if (prev.reactions[i] !== next.reactions[i]) return false;
+  }
+  return true;
+}
+
+const MessageRow = memo(function MessageRow({
+  item,
+  handle,
+  reactions,
+  reactionOnly,
+  focused,
+  styles,
+  onReact,
+  onLayout,
+}: MessageRowProps) {
   const [hovered, setHovered] = useState(false);
   // The hover ✿ button lives at the row's outer edge, past a flex gap. Moving the pointer from the
   // bubble toward the button crosses that gap, and a naive onHoverOut would hide the button before the
@@ -1776,7 +1869,7 @@ function MessageRow({
       {rowInner}
     </Pressable>
   );
-}
+}, messageRowPropsEqual);
 
 const makeStyles = (c: Palette) =>
   StyleSheet.create({

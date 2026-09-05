@@ -341,6 +341,12 @@ type MessagesBridge = {
   getThread?: (params: MessagesThreadParams) => Promise<MessagesThreadResult>;
   /** Optional: only newer desktop builds expose it, so callers must guard before use. */
   recentDirections?: (params: { personIds: string[] }) => Promise<RecentDirectionsResult>;
+  /**
+   * Optional: newer desktop builds PUSH the latest recentDirections scan (the same snapshot the dock
+   * badge is computed from) whenever main refreshes it. Lets the inbox update live without its own poll.
+   * Returns an unsubscribe. Absent on native and older desktop builds — callers must guard.
+   */
+  onRecentDirections?: (callback: (payload: RecentDirectionsResult) => void) => () => void;
   /** Optional: only newer desktop builds expose it (bring a group's native app to the foreground). */
   openGroup?: (params: { channel: DirectionChannel }) => Promise<OpenGroupResult>;
   /** Optional: only newer desktop builds expose it (reset our Apple Events grant → re-arm the OS prompt). */
@@ -440,6 +446,42 @@ export async function getThread(params: MessagesThreadParams): Promise<MessagesT
 export function isRecentDirectionsAvailable(): boolean {
   const bridge = getMessagesBridge();
   return !!bridge && typeof bridge.recentDirections === 'function';
+}
+
+/**
+ * True when the desktop PUSHES recent-directions updates, so the inbox can subscribe instead of polling.
+ * Absent on native and on older desktop builds (which only expose the pull `recentDirections`).
+ */
+export function isRecentDirectionsPushAvailable(): boolean {
+  const bridge = getMessagesBridge();
+  return !!bridge && typeof bridge.onRecentDirections === 'function';
+}
+
+/**
+ * Subscribe to main-pushed recentDirections snapshots (the SAME envelope {@link getRecentDirections}
+ * returns). Returns an unsubscribe — a no-op when the host doesn't support the push (native / older
+ * desktop), so callers can wire it unconditionally and keep a poll fallback gated on
+ * {@link isRecentDirectionsPushAvailable}. Arrays are normalized defensively before the callback runs.
+ */
+export function subscribeRecentDirections(
+  callback: (result: RecentDirectionsResult) => void,
+): () => void {
+  const bridge = getMessagesBridge();
+  if (!bridge || typeof bridge.onRecentDirections !== 'function') return () => {};
+  try {
+    return bridge.onRecentDirections((payload) => {
+      const r = (payload && typeof payload === 'object' ? payload : {}) as Partial<RecentDirectionsResult>;
+      callback({
+        ...r,
+        available: r.available !== false,
+        directions: Array.isArray(r.directions) ? r.directions : [],
+        unmatched: Array.isArray(r.unmatched) ? r.unmatched : [],
+        groups: Array.isArray(r.groups) ? r.groups : [],
+      } as RecentDirectionsResult);
+    });
+  } catch {
+    return () => {};
+  }
 }
 
 /** True when the host can surface a group thread in its native app (newer desktop web build only). */

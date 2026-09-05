@@ -43,6 +43,9 @@ import {
 import { relayFetch } from '@/lib/shared-circles/relay-fetch';
 import { noteAssistantAnswerApplied } from '@/lib/store-review';
 import { getUserDisplayName } from '@/hooks/use-user-display-name';
+// [relayperf] TEMPORARY relay-storm attribution — remove with the rest of the perf instrumentation.
+import { isDebugLoggingEnabled } from '@/lib/debug-flag';
+import { perfLog, perfNow } from '@/lib/perf';
 
 /** Settings key holding the epoch-ms of the last successful pull (throttle cursor). */
 export const INFO_REQUESTS_LAST_PULL_KEY = 'info_requests_last_pull';
@@ -267,6 +270,14 @@ export async function pullInfoRequestAnswers(): Promise<void> {
     // Tokens we actually reached this cycle — stamped as checked at the end so the
     // round-robin advances even if a mid-batch transport failure cuts us short.
     const checked: string[] = [];
+    // [relayperf] attribution: batch size + cumulative synchronous apply cost, to line up against the
+    // `[perf] longtask …ms @…` marks during the relay window. Remove with the perf instrumentation.
+    const __relayDbg = isDebugLoggingEnabled();
+    const __batchStart = __relayDbg ? perfNow() : 0;
+    let __applyMsTotal = 0;
+    let __appliedCount = 0;
+    let __applyMaxMs = 0;
+    if (__relayDbg) perfLog('relay pullInfoRequestAnswers batch start', __batchStart, { batch: batch.length });
     for (const req of batch) {
       try {
         const res = await relayFetch(
@@ -306,8 +317,17 @@ export async function pullInfoRequestAnswers(): Promise<void> {
         const data: unknown = await res.json();
         const payload = data as { status?: string; answers?: InfoAnswers };
         if (payload?.status === 'received') {
+          // [relayperf] time the synchronous DB apply per answer — this is the chunk suspected of
+          // producing the post-paint longtask train. Remove with the perf instrumentation.
+          const __applyStart = __relayDbg ? perfNow() : 0;
           const fieldsApplied = await applyInfoRequestAnswer(req.id, payload.answers ?? {});
           await purgeInfoRequest(req.token);
+          if (__relayDbg) {
+            const __d = perfNow() - __applyStart;
+            __applyMsTotal += __d;
+            __appliedCount += 1;
+            if (__d > __applyMaxMs) __applyMaxMs = __d;
+          }
           // Dunbar just did the thing it promises — a friend answered and their contact was updated
           // without the user touching anything. Only when a FIELD actually changed: an answer whose
           // every field was manually protected closes the request but changes nothing to be pleased
@@ -326,6 +346,16 @@ export async function pullInfoRequestAnswers(): Promise<void> {
         // retries the full batch; when the network is fine this never trips.
         break;
       }
+    }
+    // [relayperf] summary: total wall time for the batch + how much of it was synchronous DB apply.
+    // If applyMs ≈ wall time, the apply is the longtask; if wall ≫ applyMs, the cost is network/IPC.
+    if (__relayDbg) {
+      perfLog('relay pullInfoRequestAnswers batch done', __batchStart, {
+        batch: batch.length,
+        applied: __appliedCount,
+        applyMsTotal: Math.round(__applyMsTotal),
+        applyMaxMs: Math.round(__applyMaxMs),
+      });
     }
     // Advance the round-robin cursor for every token we reached this cycle.
     await markInfoRequestsChecked(checked, now);

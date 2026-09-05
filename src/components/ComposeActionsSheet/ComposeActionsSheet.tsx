@@ -144,8 +144,10 @@ const makeStyles = (c: Palette) =>
       minWidth: 200,
     },
     menu: {
-      paddingHorizontal: Spacing.xs,
-      paddingVertical: Spacing.xs,
+      // No inner padding of our own: on web the Popover card already insets by Spacing.md, and on the
+      // native sheet the Grabber + sheet padding handle it — the extra xs here just made the card taller.
+      paddingHorizontal: 0,
+      paddingVertical: 0,
     },
     row: {
       flexDirection: 'row',
@@ -154,7 +156,7 @@ const makeStyles = (c: Palette) =>
       paddingVertical: Spacing.xs,
       paddingHorizontal: Spacing.sm,
       borderRadius: Radius.sm,
-      minHeight: 40,
+      minHeight: 34,
     },
     rowPressed: {
       backgroundColor: c.surfaceAlt,
@@ -177,7 +179,8 @@ const makeStyles = (c: Palette) =>
       flex: 1,
     },
     rowLabel: {
-      fontWeight: '600',
+      // Regular weight — the bold read heavier than the rest of the compose chrome.
+      fontWeight: '400',
     },
     rowNote: {
       fontSize: 11,

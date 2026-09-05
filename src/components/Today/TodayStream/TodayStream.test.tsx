@@ -163,6 +163,10 @@ jest.mock('@/lib/messages-bridge', () => ({
   isMessagesThreadAvailable: () => mockThreadAvailable,
   getThread: () => Promise.resolve(mockThreadResult),
   isRecentDirectionsAvailable: () => mockDirectionsAvailable,
+  // No push in tests: the inbox falls back to its cache-served self-poll (the historical path these
+  // tests exercise). `subscribeRecentDirections` is therefore never wired, but must exist as a no-op.
+  isRecentDirectionsPushAvailable: () => false,
+  subscribeRecentDirections: () => () => {},
   isOpenGroupAvailable: () => true,
   openGroupThread: (...args: unknown[]) => mockOpenGroupThread(...(args as [])),
   getRecentDirections: (ids: string[]) =>

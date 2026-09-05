@@ -28,6 +28,9 @@ import { listSharedCircles } from '@/data/shared-circles';
 import { isSharedCircleRelayConfigured } from '@/lib/config';
 import { flushPendingOps } from '@/lib/shared-circles/outbox';
 import { pullAndApply } from '@/lib/shared-circles/sync';
+// [relayperf] TEMPORARY relay-storm attribution — remove with the rest of the perf instrumentation.
+import { isDebugLoggingEnabled } from '@/lib/debug-flag';
+import { perfLog, perfNow } from '@/lib/perf';
 
 /**
  * How often {@link startSharedCirclePolling} re-invokes the (self-throttled)
@@ -76,11 +79,29 @@ export async function pullSharedCircles(): Promise<number> {
   try {
     const circles = await listSharedCircles();
     let applied = 0;
+    // [relayperf] attribution: per-circle synchronous flush+apply cost vs the longtask marks. Remove
+    // with the perf instrumentation.
+    const __relayDbg = isDebugLoggingEnabled();
+    const __start = __relayDbg ? perfNow() : 0;
+    let __syncMsMax = 0;
+    if (__relayDbg) perfLog('relay pullSharedCircles start', __start, { circles: circles.length });
     for (const circle of circles) {
       // Both are self-guarding + never throw; a slow/failed circle can't stall
       // the rest of the pass.
+      const __cStart = __relayDbg ? perfNow() : 0;
       await flushPendingOps(circle.id);
       applied += await pullAndApply(circle.id);
+      if (__relayDbg) {
+        const __d = perfNow() - __cStart;
+        if (__d > __syncMsMax) __syncMsMax = __d;
+      }
+    }
+    if (__relayDbg) {
+      perfLog('relay pullSharedCircles done', __start, {
+        circles: circles.length,
+        applied,
+        perCircleMaxMs: Math.round(__syncMsMax),
+      });
     }
     return applied;
   } catch {

@@ -32,6 +32,10 @@ import { mapWithConcurrency } from '@/lib/async-pool';
 // mutation into the shared HUD buffer, regardless of which UI path triggered it.
 // No-op when `UNDO_DEBUG` is off. Remove with the rest of the diagnostic.
 import { UNDO_DEBUG, noteRepoWrite, notePerf } from '@/lib/undo-debug';
+// TEMPORARY (computePeople cold-start attribution): DUNBAR_DEBUG-gated breakdown of the full people
+// scan (DB reads vs the rowToPerson map). Remove once the chunking fix is validated.
+import { perfLog, perfNow } from '@/lib/perf';
+import { isDebugLoggingEnabled } from '@/lib/debug-flag';
 import {
   type BirthdayBackfillTarget,
   selectBirthdayBackfillUpdates,
@@ -476,6 +480,8 @@ function mockPeople(): Person[] {
 
 function queryPeople(now: number = Date.now()): Person[] {
   if (!db) return mockPeople();
+  const dbg = isDebugLoggingEnabled();
+  const tStart = dbg ? perfNow() : 0;
   const cadenceDays = getCadenceDaysSync();
   // Permanently-removed people are excluded from every list this feeds
   // (Today, Circles, cross-circle search, Insights).
@@ -509,9 +515,19 @@ function queryPeople(now: number = Date.now()): Person[] {
   const latestSkipById = new Map(
     skipRows.filter((r) => r.last !== null).map((r) => [r.personId, Number(r.last)]),
   );
-  return rows.map((r) =>
+  const tScans = dbg ? perfNow() : 0;
+  const out = rows.map((r) =>
     rowToPerson(r, now, cadenceDays, meetingIds.has(r.id), latestSkipById.get(r.id) ?? null),
   );
+  if (dbg) {
+    const tMap = perfNow();
+    perfLog('queryPeople breakdown', tStart, {
+      rows: rows.length,
+      dbScansMs: Math.round(tScans - tStart),
+      mapMs: Math.round(tMap - tScans),
+    });
+  }
+  return out;
 }
 
 /**

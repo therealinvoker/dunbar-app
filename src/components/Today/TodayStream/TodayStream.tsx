@@ -1,8 +1,9 @@
 import { useRouter } from 'expo-router';
 import { Pin } from 'lucide-react-native';
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
+  InteractionManager,
   type NativeSyntheticEvent,
   Platform,
   Pressable,
@@ -58,9 +59,13 @@ import {
   type GroupThread,
   isMessagesThreadAvailable,
   isRecentDirectionsAvailable,
+  isRecentDirectionsPushAvailable,
   openGroupThread,
+  subscribeRecentDirections,
   type DirectionChannel,
+  type RecentDirectionsResult,
 } from '@/lib/messages-bridge';
+import { perfLog, perfNow } from '@/lib/perf';
 import { deriveNote, selectReconnectFeed } from '@/lib/rhythm';
 import {
   getDefaultTextChannelSync,
@@ -117,6 +122,19 @@ const CONVERSATION_WINDOW_MS = 180 * 24 * 60 * 60 * 1000;
  * whole windowed history is shown.
  */
 const CONVERSATION_PAGE_SIZE = 100;
+
+/**
+ * Rows the FIRST paint's commit renders on a cold Today mount. Committing a full {@link
+ * CONVERSATION_PAGE_SIZE} of conversation rows costs ~30ms/row (~3s at 100) EACH TIME TodayStream
+ * re-renders, and it re-renders several times during boot (recent subset → full people list → directions
+ * apply), so the un-budgeted inbox paid multiple stacked multi-second commits (measured: 3183 / 6111 /
+ * 6984ms render+commit at budget 100 vs. none at budget 12). So the `all` view opens with a screenful,
+ * paints, then grows to the full page after first paint (see the expand effect). Only the default `all`
+ * view honours this budget; the flat filters and `handleEndReached` still page in {@link
+ * CONVERSATION_PAGE_SIZE}. NOTE: the deeper fix is memoizing the rows so re-renders stop re-committing
+ * them — this budget just keeps the count low through the churny boot window.
+ */
+const FIRST_PAINT_PAGE_SIZE = 12;
 
 /**
  * How often (ms) the Stream re-reads live chat.db recency while it's open, so a
@@ -491,7 +509,27 @@ type TodayStreamProps = {
   viewToggle?: ReactNode;
 };
 
+// [tp6] TEMPORARY render-timing slot (remove with the rest of the perf instrumentation). Module-level +
+// written through a void function so the React Compiler treats it as a side effect it can't hoist —
+// unlike an in-component `const start = perfNow()`, which it cached into a constant and broke the metric.
+let todayRenderStartMs = 0;
+function markTodayRenderStart(): void {
+  todayRenderStartMs = perfNow();
+}
+
 export default function TodayStream({ viewToggle }: TodayStreamProps) {
+  // TEMPORARY (Today-mount attribution). Records THIS render's start into a module-level slot via a
+  // side-effecting call. This replaces a plain `const __renderStart = perfNow()`, which the React
+  // Compiler cached as a constant (so the old `render+commit` marks degenerated into "elapsed since the
+  // FIRST render" — e.g. a bogus 207074ms). A void call the compiler can't hoist keeps it per-render.
+  markTodayRenderStart();
+  // [tp6] full render→commit time for the WHOLE Today tree (fires after React commits children, so a big
+  // value here vs the <40ms render-body marks pins a freeze to the COMMIT phase; a small value means the
+  // concurrent longtask is other work). Fires every commit; gated >40ms.
+  useLayoutEffect(() => {
+    const d = perfNow() - todayRenderStartMs;
+    if (d > 40) perfLog('today render+commit [tp6]', todayRenderStartMs);
+  });
   const styles = useThemedStyles(makeStyles);
   const isDark = useIsDark();
   const insets = useSafeAreaInsets();
@@ -526,6 +564,27 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
   // (basePeople non-empty) we show conversations; if it lands empty we hold the skeleton until the full
   // scan resolves, so the "You're all caught up" markers never flash over a not-yet-loaded inbox.
   const hydrating = basePeople.length === 0 && peopleLoading;
+
+  // [perf] first-paint instrumentation (DUNBAR_DEBUG only). Records how long after mount the two lists
+  // that gate the inbox resolve, so a laggy open can be pinned to people-load vs the chat.db recency
+  // scan (logged in the directions effect below) vs render. See lib/perf.ts.
+  const mountAtRef = useRef(perfNow());
+  const loggedBaseRef = useRef(false);
+  const loggedAllRef = useRef(false);
+  const firstLiveDataRef = useRef(false);
+  useEffect(() => {
+    if (!loggedBaseRef.current && basePeople.length > 0) {
+      loggedBaseRef.current = true;
+      perfLog('inbox basePeople ready', mountAtRef.current, { people: basePeople.length });
+    }
+  }, [basePeople.length]);
+  useEffect(() => {
+    if (!loggedAllRef.current && !peopleLoading) {
+      loggedAllRef.current = true;
+      perfLog('inbox allPeople resolved', mountAtRef.current, { people: allPeople.length });
+    }
+  }, [peopleLoading, allPeople.length]);
+
   const { startAssistant, dialog: assistantDialog } = useAssistant();
 
   const birthdayEnabled = isBirthdayEnabled(useSetting(BIRTHDAY_ENABLED_SETTING));
@@ -573,6 +632,12 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
   // create for the same unsaved thread before the new person lands in `allPeople` (the repository
   // dedupes cross-session; this just avoids redundant in-flight work between polls).
   const ensuredHandlesRef = useRef<Set<string>>(new Set());
+  // P3 — signature of the LAST applied snapshot (only the fields the rows render/order on). The
+  // background refresh fires on every focus/tick/push; without this guard each fire would replace the
+  // directions Map (and the unsaved/group arrays) with fresh identities, re-rendering the whole stream
+  // — and the open conversation pane — for data that didn't actually change. When the signature matches,
+  // we skip all three setStates. Kept in a ref so it survives re-renders without being a dependency.
+  const recentSigRef = useRef<string>('');
   useEffect(() => {
     // Keyed on `basePeople`, NOT `allPeople`: this is the live-recency/unread read from chat.db, and
     // basePeople is the fast recent subset until the full scan lands. Running it against the subset
@@ -582,76 +647,151 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
     if (!isRecentDirectionsAvailable() || basePeople.length === 0) return;
     let cancelled = false;
     const ids = basePeople.map((p) => p.id);
+
+    // Apply one recentDirections snapshot — from the cache-first pull (`run`) OR the main-driven push
+    // (P2). Both carry the SAME envelope (the desktop scan is computed with ALL contacts and ignores the
+    // subset `ids`), so this handler is source-agnostic.
+    const apply = (res: RecentDirectionsResult) => {
+      if (cancelled || !res.available) return;
+      const tApply = perfNow();
+      const directionsList = Array.isArray(res.directions) ? res.directions : [];
+      const cutoff = Date.now() - CONVERSATION_WINDOW_MS;
+
+      const next = new Map<
+        string,
+        { lastMessageAt: number; fromMe: boolean; unread: boolean; channel?: DirectionChannel }
+      >();
+      for (const d of directionsList) {
+        next.set(d.personId, {
+          lastMessageAt: d.lastMessageAt,
+          fromMe: d.isFromMe,
+          unread: d.unread === true,
+          channel: d.channel,
+        });
+      }
+
+      // Mirror the Messages and WhatsApp inboxes for threads with NO saved contact. Two different
+      // jobs here, and the difference is the whole point:
+      //   • DISPLAY (all of them) — every unsaved thread in the recency window becomes a row, so an
+      //     unknown number you can see in Messages is visible and countable in Today too.
+      //   • AUTO-FILE (named only) — only a handle macOS Contacts (or a WhatsApp profile) could NAME
+      //     is created as a contact in the intake ("New") circle. A nameless number stays unsaved: it
+      //     must not clutter New with businesses and robocalls, so it lives as a row with an "Add
+      //     contact" action until
+      //     the user decides. `ensureMessagesContact` also dedupes against existing/suppressed
+      //     people, so a create never double-files; once created, the person matches into
+      //     `directions` on the next pass and drops out of this tier.
+      //   NOTE: the auto-file side-effect runs BEFORE the no-op guard below, so a repeat snapshot still
+      //   files any handle we haven't tried yet — the guard only suppresses redundant RE-RENDERS.
+      const fresh: UnsavedThread[] = [];
+      for (const t of res.unmatched ?? []) {
+        if (t.lastMessageAt < cutoff) continue;
+        fresh.push({
+          handle: t.handle,
+          name: t.name ?? null,
+          lastMessageAt: t.lastMessageAt,
+          fromMe: t.isFromMe,
+          unread: t.unread === true,
+          channel: t.channel,
+        });
+        if (!t.name) continue;
+        if (ensuredHandlesRef.current.has(t.handle)) continue;
+        ensuredHandlesRef.current.add(t.handle);
+        void ensureMessagesContact({
+          handle: t.handle,
+          name: t.name,
+          lastMessageAt: t.lastMessageAt,
+          firstMessageAt: t.firstMessageAt,
+          inContacts: t.inContacts === true,
+        });
+      }
+
+      // Unread group threads: read-only rows the inbox surfaces so a group with something unread
+      // shows up here, ordered by recency alongside 1:1s (window-trimmed like everyone else).
+      const freshGroups = (res.groups ?? []).filter((g) => g.lastMessageAt >= cutoff);
+
+      // P3 — bail before any setState when nothing the inbox renders changed. The signature covers only
+      // the fields the rows read (recency / direction / unread / titles), so a background refresh that
+      // returns identical data costs nothing and leaves the open conversation pane's identities stable.
+      const sig = JSON.stringify({
+        d: directionsList.map((d) => [
+          d.personId,
+          d.lastMessageAt,
+          d.isFromMe ? 1 : 0,
+          d.unread === true ? 1 : 0,
+          d.channel ?? '',
+        ]),
+        u: fresh.map((t) => [t.handle, t.lastMessageAt, t.fromMe ? 1 : 0, t.unread ? 1 : 0, t.name ?? '']),
+        g: freshGroups.map((g) => [
+          `${g.channel}:${g.id}`,
+          g.lastMessageAt,
+          g.isFromMe ? 1 : 0,
+          g.unread ? 1 : 0,
+          g.name ?? '',
+          g.snippet ?? '',
+          g.participantCount ?? 0,
+        ]),
+      });
+      if (sig === recentSigRef.current) {
+        perfLog('inbox directions apply', tApply, { changed: 0 });
+        return;
+      }
+      recentSigRef.current = sig;
+
+      setDirections(next);
+      setUnsavedThreads(fresh.length > 0 ? fresh : EMPTY_UNSAVED);
+      setGroupThreads(freshGroups.length > 0 ? freshGroups : EMPTY_GROUPS);
+
+      perfLog('inbox directions apply', tApply, {
+        changed: 1,
+        dirs: directionsList.length,
+        unsaved: fresh.length,
+        groups: freshGroups.length,
+      });
+      // The headline number: time from tab mount to the FIRST live recency/unread paint. With the
+      // desktop cache-first IPC this should be a warm-hit ~single-digit ms; a large value means the
+      // scan ran cold (see the main-process [perf] recentDirections logs) or people-load gated it.
+      if (!firstLiveDataRef.current) {
+        firstLiveDataRef.current = true;
+        // [tp5] marker (temporary, remove with perf instrumentation) — headline first-paint number.
+        perfLog('inbox first live paint [tp5]', mountAtRef.current, { dirs: directionsList.length });
+      }
+    };
+
     const run = () => {
+      const t0 = perfNow();
       void getRecentDirections(ids).then((res) => {
-        if (cancelled || !res.available) return;
-        const next = new Map<
-          string,
-          { lastMessageAt: number; fromMe: boolean; unread: boolean; channel?: DirectionChannel }
-        >();
-        for (const d of res.directions) {
-          next.set(d.personId, {
-            lastMessageAt: d.lastMessageAt,
-            fromMe: d.isFromMe,
-            unread: d.unread === true,
-            channel: d.channel,
-          });
-        }
-        setDirections(next);
-
-        // Mirror the Messages and WhatsApp inboxes for threads with NO saved contact. Two different
-        // jobs here, and the difference is the whole point:
-        //   • DISPLAY (all of them) — every unsaved thread in the recency window becomes a row, so an
-        //     unknown number you can see in Messages is visible and countable in Today too.
-        //   • AUTO-FILE (named only) — only a handle macOS Contacts (or a WhatsApp profile) could NAME
-        //     is created as a contact in the intake ("New") circle. A nameless number stays unsaved: it
-        //     must not clutter New with businesses and robocalls, so it lives as a row with an "Add
-        //     contact" action until
-        //     the user decides. `ensureMessagesContact` also dedupes against existing/suppressed
-        //     people, so a create never double-files; once created, the person matches into
-        //     `directions` on the next pass and drops out of this tier.
-        const cutoff = Date.now() - CONVERSATION_WINDOW_MS;
-        const fresh: UnsavedThread[] = [];
-        for (const t of res.unmatched ?? []) {
-          if (t.lastMessageAt < cutoff) continue;
-          fresh.push({
-            handle: t.handle,
-            name: t.name ?? null,
-            lastMessageAt: t.lastMessageAt,
-            fromMe: t.isFromMe,
-            unread: t.unread === true,
-            channel: t.channel,
-          });
-          if (!t.name) continue;
-          if (ensuredHandlesRef.current.has(t.handle)) continue;
-          ensuredHandlesRef.current.add(t.handle);
-          void ensureMessagesContact({
-            handle: t.handle,
-            name: t.name,
-            lastMessageAt: t.lastMessageAt,
-            firstMessageAt: t.firstMessageAt,
-            inContacts: t.inContacts === true,
-          });
-        }
-        setUnsavedThreads(fresh.length > 0 ? fresh : EMPTY_UNSAVED);
-
-        // Unread group threads: read-only rows the inbox surfaces so a group with something unread
-        // shows up here, ordered by recency alongside 1:1s (window-trimmed like everyone else).
-        const freshGroups = (res.groups ?? []).filter((g) => g.lastMessageAt >= cutoff);
-        setGroupThreads(freshGroups.length > 0 ? freshGroups : EMPTY_GROUPS);
+        // Round-trip of the recentDirections IPC (renderer→main→renderer). On desktop a cache hit is
+        // near-instant; a cold miss carries the full chat.db + WhatsApp scan, so a big number here
+        // localizes the lag to the scan rather than render.
+        perfLog('inbox recentDirections IPC', t0, { available: String(res.available), ids: ids.length });
+        apply(res);
       });
     };
-    // Refresh immediately, on a light interval while the inbox stays open, and the
-    // moment the window regains focus (returning from Messages), so today's chats
-    // surface without needing to navigate away and back.
+
+    // Pull once immediately. With the desktop cache-first IPC this is a WARM hit the moment the tab
+    // mounts (the dock-badge refresher has already scanned in the background), so the inbox paints with
+    // real recency/unread instead of kicking its own cold chat.db scan — the "we only load when you hit
+    // Inbox" lag. On a rare cache miss it computes once and caches for everyone.
     run();
-    const interval = setInterval(run, RECENT_DIRECTIONS_POLL_MS);
+
     const hasWindow =
       typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+
+    // P2 — prefer main's PUSH over a self-poll: main already re-scans for the dock badge on boot / focus
+    // / resume / 30s, so subscribing means ONE scan feeds both the badge and the inbox (no duplicate
+    // chat.db work, far fewer re-renders). We keep a lightweight `focus` reconcile (a cheap cache read)
+    // so returning from Messages is instant even if a push was missed. Older desktop builds without the
+    // push fall back to the historical self-poll (now cache-served, so each tick is cheap).
+    const pushAvailable = isRecentDirectionsPushAvailable();
+    const unsubscribe = pushAvailable ? subscribeRecentDirections(apply) : () => {};
+    const interval = pushAvailable ? null : setInterval(run, RECENT_DIRECTIONS_POLL_MS);
     if (hasWindow) window.addEventListener('focus', run);
+
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      unsubscribe();
+      if (interval) clearInterval(interval);
       if (hasWindow) window.removeEventListener('focus', run);
     };
   }, [basePeople]);
@@ -748,13 +888,30 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
 
   // Which filter/sort view is active (All / Unread / Pinned / Archived).
   const [filter, setFilter] = useState<InboxFilter>('all');
-  // Lazy-load budget for the `all` view: how many conversation rows to surface before the user has to
-  // scroll to the end for more. Switching tabs resets it, so returning to `all` starts fresh at one page.
-  const [visibleCount, setVisibleCount] = useState(CONVERSATION_PAGE_SIZE);
+  // Lazy-load budget for the `all` view. Starts at {@link FIRST_PAINT_PAGE_SIZE} (a screenful) so the
+  // cold mount's commit stays cheap through the boot re-render churn, then the effect below grows it to a
+  // full page after first paint. Switching filters jumps straight to the full page — a user-initiated
+  // navigation, not the cold-start path.
+  const [visibleCount, setVisibleCount] = useState(FIRST_PAINT_PAGE_SIZE);
   const selectFilter = useCallback((f: InboxFilter) => {
     setFilter(f);
     setVisibleCount(CONVERSATION_PAGE_SIZE);
   }, []);
+
+  // Two-phase row budget: grow the `all` view to a full page ONLY AFTER the first real (non-empty) data
+  // commit has painted, keeping the multi-second 100-row reconcile OFF the cold-boot critical path.
+  // Gated on `hydrating` flipping false — NOT a bare mount timer, which fires during the empty hydrating
+  // window (no gestures to wait on) and grows the budget BEFORE the first populated commit, defeating the
+  // point. This effect runs AFTER the commit that cleared `hydrating`, so that commit renders at
+  // FIRST_PAINT_PAGE_SIZE; the interaction-deferred bump then backfills the rest. Monotonic: only ever
+  // raises the budget, so a user who already paged past a full page via `handleEndReached` is untouched.
+  useEffect(() => {
+    if (hydrating) return;
+    const handle = InteractionManager.runAfterInteractions(() => {
+      setVisibleCount((v) => (v < CONVERSATION_PAGE_SIZE ? CONVERSATION_PAGE_SIZE : v));
+    });
+    return () => handle.cancel();
+  }, [hydrating]);
   const unreadCount = useMemo(() => activeConversations.filter((c) => c.unread).length, [activeConversations]);
   const pinnedCount = useMemo(() => activeConversations.filter((c) => c.pinned).length, [activeConversations]);
   const archivedCount = archivedConversations.length;
@@ -943,6 +1100,19 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
       data={displayItems}
       keyExtractor={(item) => item.key}
       renderItem={renderItem}
+      // Bounded, flex viewport so the list actually WINDOWS. Without an explicit flex + `minHeight:0`, the
+      // FlatList grows to its content height (all `visibleCount` rows) instead of the pane's height, so
+      // RN-Web's VirtualizedList had no viewport to clip against and mounted EVERY row — that's why a full
+      // render committed ~100 heavy ConversationRows at ~26ms each (~2.6s), on mount AND whenever recency/
+      // unread landed. With a bounded height it renders only the visible window (~a screenful), so every
+      // commit is cheap regardless of how many conversations exist.
+      style={styles.listFlex}
+      // Windowing budget (web-safe: no removeClippedSubviews, which blanks rows on Chromium). Render a
+      // screenful up front, then a few rows per batch as the user scrolls.
+      initialNumToRender={FIRST_PAINT_PAGE_SIZE}
+      maxToRenderPerBatch={8}
+      updateCellsBatchingPeriod={50}
+      windowSize={5}
       onEndReached={handleEndReached}
       onEndReachedThreshold={0.6}
       contentContainerStyle={[
@@ -1059,6 +1229,7 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
       !selectedPerson && !selectedUnsaved && selectedPersonId
         ? conversations.find((c) => c.group === true && c.personId === selectedPersonId)
         : undefined;
+    if (perfNow() - todayRenderStartMs > 40) perfLog('today render body (two-pane)', todayRenderStartMs);
     return (
       <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
         <View style={styles.split}>
@@ -1069,6 +1240,12 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
           {/* RIGHT: the selected person's full chat, or a placeholder when nothing's picked. */}
           <View style={styles.rightPane}>
             {selectedPerson ? (
+              // NOTE: deliberately NOT keyed per conversation. Keying remounts ConversationSection (and
+              // its compose <TextInput>) on every switch, and remounting the field inside the Electron
+              // <webview> disrupts focus — the next click on "Message…" gets swallowed transferring
+              // focus to the webview instead of landing on the field. The draft is instead cleared IN
+              // PLACE by an effect in ConversationSection keyed on the conversation identity, so the
+              // field's DOM node stays stable across switches.
               <RightPaneChat
                 person={selectedPerson}
                 lastTextMedium={directions.get(selectedPerson.id)?.channel}
@@ -1095,6 +1272,7 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
     );
   }
 
+  if (perfNow() - todayRenderStartMs > 40) perfLog('today render body (single-pane)', todayRenderStartMs);
   return (
     <View style={[styles.root, { paddingTop: insets.top + Spacing.lg }]}>
       {list}
@@ -1465,6 +1643,49 @@ const RowContextMenuTrigger = memo(function RowContextMenuTrigger({
   return <View ref={hostRef}>{children}</View>;
 });
 
+/** Shared prop shape for the two conversation-list rows ({@link ConversationRow} / {@link GroupRow}). */
+type StreamRowProps = {
+  conversation: StreamConversation;
+  styles: ReturnType<typeof makeStyles>;
+  twoPane: boolean;
+  selected: boolean;
+  onSelect: (id: string) => void;
+  onMarkRead: (id: string, lastMessageAt: number) => void;
+};
+
+/**
+ * memo comparator for the conversation-list rows. WITHOUT it the rows re-reconcile on every TodayStream
+ * re-render: the derived `items`/`conversations` are rebuilt each pass, so `item.conversation` is a FRESH
+ * object every time even when its content is unchanged, which defeats memo's reference check. On a cold
+ * boot TodayStream re-renders several times in the first few seconds (basePeople → full `allPeople` 199→
+ * 8307 → directions apply), and each pass re-committed all ~100 rows at ~25ms/row — the 2078ms
+ * `render+commit` measured when `allPeople` resolved, plus the same tax on every conversation SELECT.
+ * Comparing the conversation by VALUE (its fields are flat primitives) lets an unchanged row skip the
+ * re-render entirely, so `allPeople` landing is free and a select only re-renders the two rows whose
+ * `selected` actually flipped. The other props are already referentially stable (`styles` per theme,
+ * `onSelect`/`onMarkRead` memoized), so a plain identity check on them is correct.
+ */
+function streamRowPropsEqual(prev: StreamRowProps, next: StreamRowProps): boolean {
+  if (
+    prev.selected !== next.selected ||
+    prev.twoPane !== next.twoPane ||
+    prev.onSelect !== next.onSelect ||
+    prev.onMarkRead !== next.onMarkRead ||
+    prev.styles !== next.styles
+  ) {
+    return false;
+  }
+  const a = prev.conversation;
+  const b = next.conversation;
+  if (a === b) return true;
+  const keys = Object.keys(a) as (keyof StreamConversation)[];
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const k of keys) {
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
+
 /**
  * One unread GROUP row. A group has no single addressable contact — WhatsApp exposes no group URL and
  * Messages no scriptable open-by-guid — so Dunbar can't host the thread or a reply inline. Tapping it
@@ -1552,7 +1773,7 @@ const GroupRow = memo(function GroupRow({
       </View>
     </View>
   );
-});
+}, streamRowPropsEqual);
 
 /**
  * One recent-conversation row: avatar, name, last-message snippet, and a compact
@@ -1876,7 +2097,7 @@ const ConversationRow = memo(function ConversationRow({
       ) : null}
     </View>
   );
-});
+}, streamRowPropsEqual);
 
 /**
  * The "all caught up" divider + ✦ Assistant section, shown as today's marker
@@ -1918,6 +2139,13 @@ const makeStyles = (c: Palette) =>
     },
     listContent: {
       paddingHorizontal: Spacing.xl,
+    },
+    // Bounds the FlatList to its pane's height so VirtualizedList has a viewport to window against.
+    // `minHeight: 0` lets the flex child shrink below its content height (required for the inner scroll
+    // to engage under web flexbox) instead of expanding to fit every row.
+    listFlex: {
+      flex: 1,
+      minHeight: 0,
     },
     // Desktop two-pane (master/detail) shell: the list on the left, the chat on the right.
     split: {

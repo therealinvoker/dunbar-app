@@ -55,6 +55,11 @@ import { buildMeetups, type Meetup, type MeetupTouchpoint } from '@/lib/where-ti
 // TEMPORARY (per-bump cascade diagnostic): name what each reactive loader costs. No-op when the flag
 // is off; remove with the rest of the diagnostic.
 import { UNDO_DEBUG, notePerf } from '@/lib/undo-debug';
+// [perf] attribution: time each deferred loader's SYNCHRONOUS (thread-blocking) cost to the desktop run
+// log, gated on DUNBAR_DEBUG (see lib/perf.ts). This is what localizes the Inbox-open lag across the
+// FIFO loader queue — `npm run start:log:perf` then prints `[perf] load <label> <ms>` per heavy loader.
+import { perfLog, perfNow } from '@/lib/perf';
+import { isDebugLoggingEnabled } from '@/lib/debug-flag';
 
 /**
  * Only breadcrumb a loader that actually cost something — below this it is noise.
@@ -71,9 +76,21 @@ const SLOW_HOOK_MS = 8;
  * load` and the board's next `PERF bucketing`. No-op (not even a clock read) when the flag is off.
  */
 function trackLoad<T>(label: string, run: () => Promise<T>): Promise<T> {
-  if (!UNDO_DEBUG) return run();
+  const debug = isDebugLoggingEnabled();
+  if (!UNDO_DEBUG && !debug) return run();
   const t0 = Date.now();
-  return run().then((value) => {
+  // Time the SYNCHRONOUS portion of the loader — the part that blocks the JS thread. Our loaders return
+  // `Promise.resolve(<sync scan>())`, so the sync scan (e.g. `computePeople`'s 8.3k-row rebuild) runs
+  // during this `run()` call; measuring around it gives the thread-block cost. Printed to the desktop
+  // run log via perfLog (DUNBAR_DEBUG) so the Inbox-open FIFO queue reads off as `[perf] load <label>`.
+  const tSync = perfNow();
+  const out = run();
+  if (debug) {
+    const syncMs = perfNow() - tSync;
+    if (syncMs >= SLOW_HOOK_MS) perfLog(`load ${label}`, tSync);
+  }
+  if (!UNDO_DEBUG) return out;
+  return out.then((value) => {
     const ms = Date.now() - t0;
     if (ms >= SLOW_HOOK_MS) notePerf(`hook ${label} ${ms}ms`);
     return value;
