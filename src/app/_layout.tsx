@@ -15,6 +15,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { DesktopCalendarConnectBridge } from '@/components/DesktopCalendarConnectBridge';
 import { DesktopInfoAnswerBridge } from '@/components/DesktopInfoAnswerBridge';
 import { DesktopInfoSuggestionsBridge } from '@/components/DesktopInfoSuggestionsBridge';
+import { DesktopAnalyticsBridge } from '@/components/DesktopAnalyticsBridge';
 import { DesktopNavBridge } from '@/components/DesktopNavBridge';
 import { DesktopSyncBridge } from '@/components/DesktopSyncBridge';
 import { DesktopWriteBridge } from '@/components/DesktopWriteBridge';
@@ -680,6 +681,10 @@ export default function RootLayout() {
         <DesktopNavBridge />
         <DesktopSyncBridge />
         <DesktopWriteBridge />
+        {/* Desktop-only: exposes window.__dunbarCaptureEvent so the Electron shell can forward its
+            pairing-funnel milestones into the app's consent-gated PostHog pipeline (they inherit
+            is_desktop). No-op on native. */}
+        <DesktopAnalyticsBridge />
         <DesktopInfoAnswerBridge />
         {/* Desktop-only: exposes window.__dunbarConnectGoogleCalendar so the shell's batch-import panel
             "Connect Google Calendar" button can run the EXISTING importGoogleCalendar path in the app
