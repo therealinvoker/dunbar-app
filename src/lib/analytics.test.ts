@@ -52,6 +52,7 @@ jest.mock('expo-updates', () => ({
 
 import {
   __resetAnalyticsIdentityForTests,
+  __resetScreenDwellForTests,
   captureEvent,
   circleTier,
   normalizeRoute,
@@ -84,6 +85,7 @@ beforeEach(() => {
   mockClient = { capture: mockCapture, identify: mockIdentify };
   __setAnalyticsEnabledForTests(true);
   __resetAnalyticsIdentityForTests();
+  __resetScreenDwellForTests();
 });
 
 describe('normalizeRoute', () => {

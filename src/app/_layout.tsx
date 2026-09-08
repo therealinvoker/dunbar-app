@@ -45,7 +45,14 @@ import { usePairedCallHome } from '@/hooks/use-paired-call-home';
 import { useShareIntentRouting } from '@/hooks/use-share-intent-routing';
 import { useColors, useIsDark } from '@/hooks/use-theme';
 import { runAddressBackfill } from '@/lib/address-backfill';
-import { identifyAnalyticsUser, trackAppOpened, trackScreen } from '@/lib/analytics';
+import {
+  flushScreenDwell,
+  identifyAnalyticsUser,
+  pauseScreenDwell,
+  resumeScreenDwell,
+  trackAppOpened,
+  trackScreen,
+} from '@/lib/analytics';
 import { loadAnalyticsConsent } from '@/lib/analytics/consent';
 import { runBirthdayBackfill } from '@/lib/birthday-backfill';
 import { primeBirthdayNotifications } from '@/lib/birthday-notifications';
@@ -217,6 +224,65 @@ export default function RootLayout() {
     if (!ready || !pathname) return;
     trackScreen(pathname);
   }, [ready, pathname]);
+
+  // Screen-DWELL policy: `trackScreen` already TIMES each tab (emitting `screen_time` on the next
+  // navigation — see `@/lib/analytics`). This effect decides WHEN that clock should stop, so the
+  // per-tab time split reflects attention rather than a window left open:
+  //   • backgrounded / minimized — `AppState` (web maps this to `visibilitychange`), all platforms;
+  //   • 60s with no interaction — web/desktop idle watcher (native relies on `AppState` instead);
+  //   • the desktop shell fronting the Assistant CHROME view over the (occluded) app webview — the
+  //     shell pauses us via `window.__dunbarSetDwellActive(false)` and times the Assistant itself, so
+  //     the tab underneath doesn't keep counting (the counterpart to `DesktopAnalyticsBridge`).
+  // A best-effort `pagehide` flush emits the final segment when the desktop window goes away.
+  useEffect(() => {
+    if (!ready) return;
+
+    const appStateSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') resumeScreenDwell();
+      else pauseScreenDwell();
+    });
+
+    if (Platform.OS !== 'web' || typeof window === 'undefined') {
+      return () => appStateSub.remove();
+    }
+
+    // Idle watcher (web/desktop): pause after IDLE_MS of no interaction; the next interaction resumes.
+    const IDLE_MS = 60_000;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let idle = false;
+    const onActivity = () => {
+      if (idle) {
+        idle = false;
+        resumeScreenDwell();
+      }
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        idle = true;
+        pauseScreenDwell();
+      }, IDLE_MS);
+    };
+    const activityEvents = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'scroll'] as const;
+    for (const evt of activityEvents) window.addEventListener(evt, onActivity, { passive: true });
+    onActivity(); // arm the idle timer immediately
+
+    // Shell → app pause signal (desktop only): the Assistant chrome view covers the app webview.
+    const w = window as unknown as { __dunbarSetDwellActive?: (active: boolean) => void };
+    w.__dunbarSetDwellActive = (active) => {
+      if (active) resumeScreenDwell();
+      else pauseScreenDwell();
+    };
+
+    const onPageHide = () => flushScreenDwell();
+    window.addEventListener('pagehide', onPageHide);
+
+    return () => {
+      appStateSub.remove();
+      for (const evt of activityEvents) window.removeEventListener(evt, onActivity);
+      if (idleTimer) clearTimeout(idleTimer);
+      window.removeEventListener('pagehide', onPageHide);
+      delete w.__dunbarSetDwellActive;
+    };
+  }, [ready]);
 
   // Resume an interrupted calendar import on launch (e.g. the app was closed
   // mid-scan). No-ops unless access was granted and history is still pending.

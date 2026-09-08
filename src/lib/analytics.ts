@@ -5,6 +5,7 @@ import { getSetting, setSetting } from '@/data/repository';
 import { isAnalyticsEnabled } from '@/lib/analytics/consent';
 import { getPostHog } from '@/lib/analytics/posthog-sdk';
 import { BUILTIN_CIRCLE_ORDER, INTAKE_CIRCLE_KEY } from '@/lib/circles';
+import { createScreenDwellTracker } from '@/lib/screen-dwell';
 import { readBuildInfo } from '@/lib/update-info';
 
 /**
@@ -250,6 +251,41 @@ export function screenName(route: string): string {
 export function trackScreen(pathname: string): void {
   const screen = normalizeRoute(pathname);
   void captureEvent('screen_view', { screen, $screen_name: screenName(screen) });
+  // Advance the dwell tracker: this flushes the PREVIOUS screen's `screen_time` and starts timing the
+  // one just navigated to. `screen_view` (above) says WHICH tabs get reached; `screen_time` (here) is
+  // what turns that into a "time split between the tabs" measurement.
+  screenDwell.enter(screen, Date.now());
+}
+
+/**
+ * Screen DWELL — the running total of time-on-tab, emitted as `screen_time { screen, seconds }` when a
+ * screen is left. `trackScreen` drives the enter/flush; the root layout drives pause/resume with the
+ * policy for WHEN the user isn't looking (backgrounded, 60s idle, or the desktop Assistant chrome
+ * covering the app view). Each emitted `screen_time` inherits the same globals as any event
+ * (`is_desktop`, `platform`, OTA identity) and carries `$screen_name` so it lines up with `screen_view`.
+ */
+const screenDwell = createScreenDwellTracker((screen, seconds) => {
+  void captureEvent('screen_time', { screen, $screen_name: screenName(screen), seconds });
+});
+
+/** Pause dwell counting — the user isn't looking (backgrounded, idle, or app view occluded). */
+export function pauseScreenDwell(): void {
+  screenDwell.pause(Date.now());
+}
+
+/** Resume dwell counting on the current screen after a {@link pauseScreenDwell}. */
+export function resumeScreenDwell(): void {
+  screenDwell.resume(Date.now());
+}
+
+/** Emit the current screen's accrued time now (e.g. the desktop window is going away). */
+export function flushScreenDwell(): void {
+  screenDwell.flush(Date.now());
+}
+
+/** TEST-ONLY: clear any in-flight dwell so one test's navigation can't leak into the next. */
+export function __resetScreenDwellForTests(): void {
+  screenDwell.reset();
 }
 
 /**
