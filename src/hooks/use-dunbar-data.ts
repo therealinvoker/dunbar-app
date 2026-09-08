@@ -40,6 +40,7 @@ import {
 } from '@/data/repository';
 import { getConnectionOverlap } from '@/data/connection-insights';
 import { getVersion, subscribe } from '@/data/store';
+import { reportError } from '@/lib/diagnostics';
 import { useSurfaceVisible } from '@/hooks/use-surface-visible';
 import type { SurfaceName } from '@/lib/surface-visibility';
 import { type PairedDesktop, readPairedDesktop } from '@/lib/paired-desktop';
@@ -100,6 +101,78 @@ function trackLoad<T>(label: string, run: () => Promise<T>): Promise<T> {
 /** The breadcrumb name for a loader: an explicit label, else the function's own name. */
 function loadLabel(loader: () => unknown, label?: string): string {
   return label ?? (loader.name || 'anon');
+}
+
+// ── useDbValue loop-breaker (production crash guard) ─────────────────────────────────────────────
+// A consumer that WRITES to the database in response to a value it READ from a hook here creates a
+// write → `bumpVersion` → reload → apply → write feedback loop. Because a single bump fans out to
+// EVERY mounted `useDbValue`, React's global nested-update counter climbs many times per bump and
+// throws "Maximum update depth exceeded" from the `setValue` below after only a handful of bumps —
+// long before the store's coarser rate detector (30 bumps/s) can notice. In a production bundle this
+// surfaced as a hard crash (Sentry: `use-dunbar-data.ts` `trackLoad.then$argument_0`).
+//
+// This is a GLOBAL guard — mirroring React's global counter — that counts value APPLIES and resets on
+// a MACROTASK. That distinction is the whole trick: a genuine reactive burst yields to the event loop
+// between renders, so the reset timer fires and the count stays in the low single digits; a runaway
+// loop is microtask-bound and STARVES macrotasks, so the count can only ever climb here. Above the
+// limit we STOP applying — starving the loop so the offending consumer's value-dep freezes and it
+// stops writing — and report ONCE (throttled) naming the loader, turning a silent crash into an
+// actionable issue. It self-heals: the next macrotask clears the count and the next genuine change
+// reloads normally. Strictly non-behavioral under normal load.
+const RUNAWAY_APPLY_LIMIT = 40; // under React's hard limit (50), far above any legitimate synchronous burst
+const RUNAWAY_REPORT_THROTTLE_MS = 10_000;
+let runawayApplyCount = 0;
+let runawayResetScheduled = false;
+let runawayLastReportAt = 0;
+
+/** Swappable so tests can assert the contract without importing the diagnostics SDK. */
+let reportDbValueRunaway: (label: string, applies: number) => void = (label, applies) => {
+  reportError(
+    new Error(
+      `useDbValue runaway: loader "${label}" applied ${applies}x in one synchronous burst — a ` +
+        `write → bumpVersion → reload → write feedback loop was pegging the renderer`,
+    ),
+    { origin: 'db-value-runaway' },
+  );
+};
+
+/**
+ * Record one value apply and decide whether it may proceed. Returns `false` when the loop-breaker has
+ * tripped for this synchronous burst — the caller must then SKIP `setValue` (and skip advancing
+ * `answeredKey`, so a genuine later change still reloads).
+ */
+function noteApplyAllowed(label: string): boolean {
+  runawayApplyCount += 1;
+  if (!runawayResetScheduled) {
+    runawayResetScheduled = true;
+    // Macrotask reset: fires only when the event loop gets to breathe. A microtask feedback loop
+    // never yields to it, which is exactly why the count can climb to the limit during a runaway.
+    setTimeout(() => {
+      runawayApplyCount = 0;
+      runawayResetScheduled = false;
+    }, 0);
+  }
+  if (runawayApplyCount > RUNAWAY_APPLY_LIMIT) {
+    const now = Date.now();
+    if (now - runawayLastReportAt >= RUNAWAY_REPORT_THROTTLE_MS) {
+      runawayLastReportAt = now;
+      reportDbValueRunaway(label, runawayApplyCount);
+    }
+    return false;
+  }
+  return true;
+}
+
+/** Test seam: replace the runaway reporter (default files a handled Sentry error). */
+export function __setDbValueRunawayReporter(fn: (label: string, applies: number) => void): void {
+  reportDbValueRunaway = fn;
+}
+
+/** Test seam: clear the loop-breaker's counters between cases. */
+export function __resetDbValueRunawayBreaker(): void {
+  runawayApplyCount = 0;
+  runawayResetScheduled = false;
+  runawayLastReportAt = 0;
 }
 
 /** Per-loader options for {@link useDbValue} / {@link useDbValueWithStatus}. */
@@ -167,9 +240,13 @@ function useDbValue<T>(
     if (!visible) return;
     if (answeredKey.current === wantKey) return;
     let alive = true;
+    const lbl = loadLabel(loader, label);
     const start = (): void => {
-      trackLoad(loadLabel(loader, label), loader).then((v) => {
+      trackLoad(lbl, loader).then((v) => {
         if (!alive) return;
+        // Loop-breaker: skip (and don't advance `answeredKey`) when a write→bump→reload feedback loop
+        // is detected, so it can't peg React's nested-update limit into a crash. See `noteApplyAllowed`.
+        if (!noteApplyAllowed(lbl)) return;
         answeredKey.current = wantKey;
         setValue(v);
       });
@@ -244,10 +321,13 @@ function useDbValueWithStatus<T>(
     if (!visible) return;
     if (answeredKey.current === wantKey) return;
     let alive = true;
+    const lbl = loadLabel(loader, label);
     // Run the loader (which may be heavy + synchronous), then publish value + clear loading.
     const start = (): void => {
-      trackLoad(loadLabel(loader, label), loader).then((v) => {
+      trackLoad(lbl, loader).then((v) => {
         if (!alive) return;
+        // Loop-breaker: skip when a write→bump→reload feedback loop is detected (see `noteApplyAllowed`).
+        if (!noteApplyAllowed(lbl)) return;
         answeredKey.current = wantKey;
         setValue(v);
         setLoading(false);
