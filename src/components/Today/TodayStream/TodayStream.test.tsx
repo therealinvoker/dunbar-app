@@ -139,6 +139,7 @@ let mockDirections: (ids: string[]) => {
 let mockUnmatched: {
   handle: string;
   name: string | null;
+  suggestedName?: string | null;
   lastMessageAt: number;
   isFromMe: boolean;
   unread: boolean;
@@ -1297,6 +1298,71 @@ describe('TodayStream', () => {
       // The pane still reads the real thread — addressed by handle, since there's no person id.
       const pane = tree.root.findAll((n) => n.props.testID === 'conversation-section')[0];
       expect(pane.props.handle).toBe(UNKNOWN);
+    });
+
+    it('files a suggested unsaved thread under the self-introduced name (Accept)', async () => {
+      // The counterpart signed "-Dan Levitan": pressing the row files them under that name, not the
+      // bare number — the "Add contact" IS the accept, prefilled with the suggestion.
+      mockPeople = [];
+      mockUnmatched = [
+        {
+          handle: UNKNOWN,
+          name: null,
+          suggestedName: 'Dan Levitan',
+          lastMessageAt: Date.now(),
+          isFromMe: false,
+          unread: true,
+        },
+      ];
+
+      const tree = await renderWithBridge();
+      await act(async () => {
+        rowFor(tree, `unsaved:${UNKNOWN}`).props.onPress();
+      });
+
+      expect(mockCreateManualPerson).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'Dan Levitan', phone: UNKNOWN }),
+      );
+    });
+
+    it('dismisses a self-introduced-name suggestion, persisting it and reverting to the number', async () => {
+      mockIsDesktopShell = true;
+      mockWindowWidth = 1400;
+      mockUnmatched = [
+        {
+          handle: UNKNOWN,
+          name: null,
+          suggestedName: 'Dan Levitan',
+          lastMessageAt: Date.now(),
+          isFromMe: false,
+          unread: true,
+        },
+      ];
+
+      const tree = await renderWithBridge();
+      act(() => {
+        rowFor(tree, `unsaved:${UNKNOWN}`).props.onPress();
+      });
+
+      // The suggestion titles the thread and offers a dismiss affordance.
+      expect(treeText(tree)).toContain('Dan Levitan');
+      const dismiss = tree.root.findAll(
+        (n) => n.props.testID === `right-pane-dismiss-suggestion-${UNKNOWN}`,
+      )[0];
+      expect(dismiss).toBeDefined();
+
+      await act(async () => {
+        dismiss.props.onPress();
+      });
+
+      // Persisted so it won't re-suggest, and the row reverts to the bare formatted number.
+      expect(setSetting).toHaveBeenCalledWith(
+        'today_selfintro_dismissed_v1',
+        expect.stringContaining(UNKNOWN),
+      );
+      const text = treeText(tree);
+      expect(text).not.toContain('Dan Levitan');
+      expect(text).toContain('+1 (617) 653-0757');
     });
   });
 

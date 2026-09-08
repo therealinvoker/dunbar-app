@@ -256,6 +256,13 @@ export type UnmatchedThread = {
    */
   name?: string | null;
   /**
+   * A name the counterpart introduced THEMSELVES with in the thread (e.g. a "-Dan Levitan" sign-off),
+   * detected by the desktop reader for threads nothing else could `name`. Advisory ONLY: the inbox
+   * SUGGESTS adding them under it (title + "Add contact" prefill) but never auto-files — the user
+   * confirms or dismisses. Absent on older desktop builds, or null when no self-introduction was found.
+   */
+  suggestedName?: string | null;
+  /**
    * True ⇒ this handle is already in macOS Contacts (an existing SOURCE could name it), so it is NOT a
    * genuinely new person even if Dunbar has no card for it yet. Derived from the Contacts resolver
    * ALONE — a WhatsApp profile name does not set it. Drives intake: an already-known handle is filed

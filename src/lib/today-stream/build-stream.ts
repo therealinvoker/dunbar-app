@@ -78,6 +78,14 @@ export type StreamConversation = {
   /** The raw handle (phone or email) an `unsaved` thread belongs to — what "Add contact" files it under. */
   handle?: string;
   /**
+   * For an `unsaved` thread nothing could name, a name the counterpart introduced THEMSELVES in the
+   * thread (e.g. a trailing "-Dan Levitan" sign-off), detected by the desktop reader. When present the
+   * inbox SUGGESTS adding them under it: the row titles with this name and the pane's "Add contact"
+   * files under it. A SUGGESTION only — never auto-filed; the user Accepts (Add contact) or Dismisses.
+   * Cleared locally once dismissed. Null/absent ⇒ no suggestion (a bare number).
+   */
+  suggestedName?: string | null;
+  /**
    * True ⇒ this row is a GROUP thread (Messages or WhatsApp), not a 1:1. Like `unsaved`, it has no
    * `Person` behind it, so `personId` is a synthetic key (see {@link groupConversationId}) and the row
    * renders read-only: a group avatar, the group name, an unread dot, and its source — no reply/profile,

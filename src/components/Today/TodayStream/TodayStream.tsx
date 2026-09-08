@@ -211,13 +211,23 @@ type UnsavedThread = {
   unread: boolean;
   /** Which app the newest message came from, so a reply goes back the way it arrived. */
   channel?: DirectionChannel;
+  /**
+   * A name the counterpart introduced themselves as, detected in the thread (desktop reader). Advisory:
+   * present only when `name` is null, and used to SUGGEST adding them — never to auto-file. Cleared
+   * locally once the user dismisses the suggestion (see `SELF_INTRO_DISMISSED_KEY`).
+   */
+  suggestedName?: string | null;
 };
 
 const EMPTY_UNSAVED: UnsavedThread[] = [];
 
-/** Row title for an unsaved handle: an email as-is, a phone prettified (`+1 (617) 653-0757`). */
+/**
+ * Row title for an unsaved handle: a self-introduced name if one was detected, else an email as-is or a
+ * phone prettified (`+1 (617) 653-0757`). A macOS/WhatsApp `name` always wins over a mere suggestion.
+ */
 function unsavedTitle(thread: UnsavedThread): string {
   if (thread.name) return thread.name;
+  if (thread.suggestedName) return thread.suggestedName;
   return thread.handle.includes('@') ? thread.handle : formatPhonePretty(thread.handle);
 }
 
@@ -228,28 +238,41 @@ function unsavedTitle(thread: UnsavedThread): string {
  * `handle` is what the row's thread fetch and "Add contact" action both address.
  */
 function conversationsFromUnsaved(threads: UnsavedThread[]): StreamConversation[] {
-  return threads.map((t) => ({
-    personId: unsavedConversationId(t.handle),
-    name: unsavedTitle(t),
-    // A Contacts-named handle can still show real initials; a bare number has none (the avatar then
-    // renders as an empty tile, like the generic silhouette Messages shows).
-    initials: t.name ? initialsFromName(t.name) : '',
-    lastMessageAt: t.lastMessageAt,
-    fromMe: t.fromMe,
-    unread: t.unread,
-    unsaved: true,
-    handle: t.handle,
-    // Phone handles feed the quick-reply/WhatsApp resolution exactly as a friend's `phone` does.
-    phone: t.handle.includes('@') ? undefined : t.handle,
-    lastTextMedium: t.channel,
-    fallbackSubtitle: 'Not in your contacts',
-  }));
+  return threads.map((t) => {
+    // A suggestion only counts when nothing authoritative already named the handle.
+    const suggested = !t.name && t.suggestedName ? t.suggestedName : null;
+    return {
+      personId: unsavedConversationId(t.handle),
+      name: unsavedTitle(t),
+      // A Contacts-named handle (or a self-introduced suggestion) can show real initials; a bare number
+      // has none (the avatar then renders as an empty tile, like the silhouette Messages shows).
+      initials: t.name ? initialsFromName(t.name) : suggested ? initialsFromName(suggested) : '',
+      lastMessageAt: t.lastMessageAt,
+      fromMe: t.fromMe,
+      unread: t.unread,
+      unsaved: true,
+      handle: t.handle,
+      suggestedName: suggested,
+      // Phone handles feed the quick-reply/WhatsApp resolution exactly as a friend's `phone` does.
+      phone: t.handle.includes('@') ? undefined : t.handle,
+      lastTextMedium: t.channel,
+      // Signal WHY a bare number now shows a name, so the suggestion reads as a suggestion.
+      fallbackSubtitle: suggested ? 'Introduced themselves' : 'Not in your contacts',
+    };
+  });
 }
 
 const EMPTY_GROUPS: GroupThread[] = [];
 
 /** Settings key for the local group-read map (groupId → last-seen message timestamp). */
 const GROUP_READS_KEY = 'today_group_reads_v1';
+
+/**
+ * Settings key for DISMISSED self-introduced-name suggestions (unsaved handle → ms dismissed). Purely
+ * local: the desktop reader keeps detecting the intro, so without this a dismissed suggestion would
+ * reappear on every refresh. A dismissed handle reverts to a bare unsaved number.
+ */
+const SELF_INTRO_DISMISSED_KEY = 'today_selfintro_dismissed_v1';
 
 /**
  * Settings key for the local ARCHIVE map (conversationId → the `lastMessageAt` we saw when the user
@@ -693,6 +716,10 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
           fromMe: t.isFromMe,
           unread: t.unread === true,
           channel: t.channel,
+          // A self-introduced name (desktop reader). Surfaced as a SUGGESTION only — it deliberately
+          // does NOT satisfy the auto-file gate below (that stays macOS/WhatsApp-name only), so a
+          // detected stranger is never silently filed; the user confirms via "Add contact".
+          suggestedName: t.suggestedName ?? null,
         });
         if (!t.name) continue;
         if (ensuredHandlesRef.current.has(t.handle)) continue;
@@ -812,6 +839,31 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
   const [manualUnread, updateManualUnread] = usePersistedNumberMap(MANUAL_UNREAD_KEY);
   const [pinnedConvos, updatePinned] = usePersistedNumberMap(PINNED_CONVOS_KEY);
   const [archivedConvos, updateArchived] = usePersistedNumberMap(ARCHIVED_CONVOS_KEY);
+  // Handles whose self-introduced-name SUGGESTION the user dismissed (handle → ms). A dismissed handle
+  // reverts to a bare number and won't re-suggest, even though the reader keeps detecting the intro.
+  const [dismissedSuggestions, updateDismissedSuggestions] = usePersistedNumberMap(
+    SELF_INTRO_DISMISSED_KEY,
+  );
+
+  const dismissSuggestion = useCallback(
+    (handle: string) => {
+      if (!handle) return;
+      updateDismissedSuggestions((prev) => (handle in prev ? prev : { ...prev, [handle]: Date.now() }));
+    },
+    [updateDismissedSuggestions],
+  );
+
+  // Apply dismissals before the rows are built: a dismissed handle keeps its thread but drops the
+  // suggested name, so it renders as the plain unsaved number it was before the suggestion.
+  const displayUnsaved = useMemo(
+    () =>
+      unsavedThreads.some((t) => t.suggestedName && dismissedSuggestions[t.handle])
+        ? unsavedThreads.map((t) =>
+            t.suggestedName && dismissedSuggestions[t.handle] ? { ...t, suggestedName: null } : t,
+          )
+        : unsavedThreads,
+    [unsavedThreads, dismissedSuggestions],
+  );
 
   // Opening a row reads it: record the read AND clear any manual-unread the user set on it.
   const markGroupRead = useCallback(
@@ -863,7 +915,7 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
     () =>
       [
         ...conversationsFromPeople(basePeople, directions),
-        ...conversationsFromUnsaved(unsavedThreads),
+        ...conversationsFromUnsaved(displayUnsaved),
         ...conversationsFromGroups(groupThreads, groupReads),
       ].map((c) => {
         let unread = c.unread;
@@ -871,7 +923,7 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
         if (isManuallyUnread(manualUnread, c.personId, c.lastMessageAt)) unread = true;
         return { ...c, unread, pinned: isConversationPinned(pinnedConvos, c.personId) };
       }),
-    [basePeople, directions, unsavedThreads, groupThreads, groupReads, manualUnread, pinnedConvos],
+    [basePeople, directions, displayUnsaved, groupThreads, groupReads, manualUnread, pinnedConvos],
   );
 
   const activeConversations = useMemo(
@@ -1252,7 +1304,11 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
                 styles={styles}
               />
             ) : selectedUnsaved ? (
-              <UnsavedPaneChat conversation={selectedUnsaved} styles={styles} />
+              <UnsavedPaneChat
+                conversation={selectedUnsaved}
+                styles={styles}
+                onDismissSuggestion={dismissSuggestion}
+              />
             ) : selectedGroup ? (
               <GroupPaneChat conversation={selectedGroup} styles={styles} />
             ) : (
@@ -1361,15 +1417,21 @@ const RightPaneChat = memo(function RightPaneChat({
 const UnsavedPaneChat = memo(function UnsavedPaneChat({
   conversation,
   styles,
+  onDismissSuggestion,
 }: {
   conversation: StreamConversation;
   styles: ReturnType<typeof makeStyles>;
+  /** Dismiss a self-introduced-name suggestion (reverts the row to a bare number). */
+  onDismissSuggestion?: (handle: string) => void;
 }) {
   const router = useRouter();
   const [adding, setAdding] = useState(false);
   const handle = conversation.handle ?? '';
   // Never run the display-name reorderer over a bare number — it would shuffle the digit groups.
   const title = conversation.name;
+  // A self-introduced name the counterpart supplied in-thread: "Add contact" here IS the Accept — it
+  // files under `conversation.name` (the suggested name), and a dismiss reverts to the bare number.
+  const suggested = conversation.suggestedName ?? null;
 
   const addContact = async () => {
     if (adding || !handle) return;
@@ -1388,7 +1450,9 @@ const UnsavedPaneChat = memo(function UnsavedPaneChat({
         testID={`right-pane-add-contact-${handle}`}
         onPress={addContact}
         accessibilityRole="button"
-        accessibilityLabel={`Add ${title} as a contact`}
+        accessibilityLabel={
+          suggested ? `Add ${title} as a contact (suggested)` : `Add ${title} as a contact`
+        }
         accessibilityState={{ disabled: adding }}
         style={({ pressed }) => [styles.rightHeader, pressed && styles.rowPressed]}>
         <Avatar id={conversation.personId} initials={conversation.initials} size={40} />
@@ -1397,10 +1461,22 @@ const UnsavedPaneChat = memo(function UnsavedPaneChat({
             {title}
           </Title>
           <Muted style={styles.rightHeaderHint} numberOfLines={1}>
-            {adding ? 'Adding…' : 'Add contact'}
+            {adding ? 'Adding…' : suggested ? 'Suggested friend · Add contact' : 'Add contact'}
           </Muted>
         </View>
       </Pressable>
+      {suggested && onDismissSuggestion ? (
+        <Pressable
+          testID={`right-pane-dismiss-suggestion-${handle}`}
+          onPress={() => onDismissSuggestion(handle)}
+          accessibilityRole="button"
+          accessibilityLabel={`Dismiss the suggestion to add ${suggested}`}
+          style={({ pressed }) => [styles.suggestionDismiss, pressed && styles.rowPressed]}>
+          <Muted style={styles.suggestionDismissText} numberOfLines={1}>
+            Not {suggested}? Dismiss suggestion
+          </Muted>
+        </Pressable>
+      ) : null}
       <View style={styles.rightChatFill}>
         <ConversationSection
           personId={conversation.personId}
@@ -2185,6 +2261,14 @@ const makeStyles = (c: Palette) =>
     rightHeaderHint: {
       fontSize: 12,
       color: c.accent,
+    },
+    // The "Not <name>? Dismiss suggestion" affordance under an unsaved thread's suggested-friend header.
+    suggestionDismiss: {
+      paddingHorizontal: Spacing.xl,
+      paddingBottom: Spacing.sm,
+    },
+    suggestionDismissText: {
+      fontSize: 12,
     },
     // Full-height chat container for the right pane: flexes to fill the pane below the header so the
     // embedded `ConversationSection` (fillHeight) can scroll its messages and pin its compose bar.
