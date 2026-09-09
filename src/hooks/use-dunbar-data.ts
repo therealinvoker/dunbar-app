@@ -39,7 +39,7 @@ import {
   type TodayData,
 } from '@/data/repository';
 import { getConnectionOverlap } from '@/data/connection-insights';
-import { getVersion, subscribe } from '@/data/store';
+import { getVersion, subscribe, takeRunawayWriterStack } from '@/data/store';
 import { reportError } from '@/lib/diagnostics';
 import { useSurfaceVisible } from '@/hooks/use-surface-visible';
 import type { SurfaceName } from '@/lib/surface-visibility';
@@ -125,15 +125,37 @@ let runawayApplyCount = 0;
 let runawayResetScheduled = false;
 let runawayLastReportAt = 0;
 
+/**
+ * Build the runaway error, re-homed onto the WRITER's stack when the store captured one.
+ *
+ * The loader `label` is NOT the culprit — a single bump re-applies EVERY mounted loader, so it's just
+ * whichever one crossed the limit, not the code that wrote. The store captures the writer's stack at
+ * the bump site ({@link takeRunawayWriterStack}); folding it in here makes Sentry symbolicate and GROUP
+ * the report by the actual writer (the repository call + the effect that triggered it) rather than this
+ * reporting shim. Falls back to the natural stack when none was captured (a loop too slow to trip the
+ * store's tight-gap capture). Pure + exported so the re-homing is unit-tested without the Sentry SDK.
+ */
+export function __buildDbValueRunawayError(
+  label: string,
+  applies: number,
+  writerStack: string | null,
+): Error {
+  const err = new Error(
+    `useDbValue runaway: loader "${label}" applied ${applies}x in one synchronous burst — a ` +
+      `write → bumpVersion → reload → write feedback loop was pegging the renderer`,
+  );
+  if (writerStack) {
+    const frames = writerStack.split('\n').slice(1).join('\n');
+    if (frames) err.stack = `Error: ${err.message}\n${frames}`;
+  }
+  return err;
+}
+
 /** Swappable so tests can assert the contract without importing the diagnostics SDK. */
 let reportDbValueRunaway: (label: string, applies: number) => void = (label, applies) => {
-  reportError(
-    new Error(
-      `useDbValue runaway: loader "${label}" applied ${applies}x in one synchronous burst — a ` +
-        `write → bumpVersion → reload → write feedback loop was pegging the renderer`,
-    ),
-    { origin: 'db-value-runaway' },
-  );
+  reportError(__buildDbValueRunawayError(label, applies, takeRunawayWriterStack()), {
+    origin: 'db-value-runaway',
+  });
 };
 
 /**

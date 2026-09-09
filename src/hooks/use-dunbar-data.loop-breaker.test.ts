@@ -40,17 +40,23 @@ jest.mock('@/data/repository', () => {
 
 jest.mock('@/data/db', () => ({ db: null, expoDb: null, hasDatabase: false }));
 
-const mockStore = { version: 0, listeners: new Set<() => void>() };
+const mockStore = { version: 0, listeners: new Set<() => void>(), writerStack: null as string | null };
 jest.mock('@/data/store', () => ({
   getVersion: () => mockStore.version,
   subscribe: (listener: () => void) => {
     mockStore.listeners.add(listener);
     return () => mockStore.listeners.delete(listener);
   },
+  takeRunawayWriterStack: () => {
+    const s = mockStore.writerStack;
+    mockStore.writerStack = null;
+    return s;
+  },
 }));
 
 import {
   usePeople,
+  __buildDbValueRunawayError,
   __setDbValueRunawayReporter,
   __resetDbValueRunawayBreaker,
 } from './use-dunbar-data';
@@ -164,5 +170,32 @@ describe('the useDbValue loop-breaker', () => {
 
     await bumpBurst(60);
     expect(reporter).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('__buildDbValueRunawayError (writer-stack re-homing)', () => {
+  it('re-homes the report onto the writer stack captured at the bump site', () => {
+    const writerStack = [
+      'Error: version bump feedback loop (writer stack)',
+      '    at setCircleQuiet (src/data/repository.ts:4200:5)',
+      '    at SomeScreen.useEffect (src/app/(tabs)/circles.tsx:88:7)',
+    ].join('\n');
+
+    const err = __buildDbValueRunawayError('t0', 41, writerStack);
+
+    // Title stays the descriptive runaway message; frames are the WRITER's, so Sentry groups by the
+    // code that actually wrote — not this reporting shim or the arbitrary loader that crossed the limit.
+    expect(err.message).toContain('applied 41x');
+    expect(err.stack).toContain('src/data/repository.ts');
+    expect(err.stack).toContain('circles.tsx');
+    // The captured stack's own "Error: …" header line is dropped so it doesn't double up under ours.
+    expect(err.stack).not.toContain('version bump feedback loop');
+  });
+
+  it('leaves the natural stack when no writer stack was captured', () => {
+    const err = __buildDbValueRunawayError('t0', 41, null);
+    expect(err.message).toContain('applied 41x');
+    // Its own stack points at this module — acceptable fallback when the loop was too slow to capture.
+    expect(typeof err.stack).toBe('string');
   });
 });

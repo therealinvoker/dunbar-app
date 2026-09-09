@@ -451,6 +451,19 @@ let bumpWindowStartAt = 0;
 let bumpWindowCount = 0;
 let lastRunawayWarnAt = 0;
 
+// ── writer-stack capture for the feedback-loop report ────────────────────────────────────────────
+// The `use-dunbar-data.ts` loop-breaker halts the write→bump→reload loop at ~40 value-APPLIES, which —
+// because one bump fans out to every mounted loader — is often only a handful of BUMPS, below the
+// 30/sec threshold above. So that detector's stack usually never fires, and the loop-breaker's own
+// Sentry report is stamped with the reporting shim's stack (useless: it can't see the writer). The one
+// stack that names the culprit is the one at the BUMP site — the writer that triggered it. We capture
+// it HERE, whenever bumps arrive in tight succession (a microtask loop, not a coalesced burst or spaced
+// user actions), and hand it to the loop-breaker via {@link takeRunawayWriterStack}. Capture is gated
+// on a sub-frame inter-bump gap so normal use never pays for a stack read.
+const LOOP_BUMP_GAP_MS = 16; // ~one frame: successive bumps closer than this are a loop, not UI churn
+let lastBumpAt = 0;
+let loopBumpStack: string | null = null;
+
 /** Swappable so tests can assert the contract without spying on the console. */
 let reportRunawayBumps: (bumpsInWindow: number, stack: string) => void = (bumpsInWindow, stack) => {
   // eslint-disable-next-line no-console -- deliberate: the only channel a production desktop build has
@@ -462,9 +475,20 @@ let reportRunawayBumps: (bumpsInWindow: number, stack: string) => void = (bumpsI
 
 function noteBumpForRunawayDetection(): void {
   const now = Date.now();
+  // Tight-succession capture: a bump arriving within a frame of the previous one is a feedback loop,
+  // not UI churn (coalesced bursts fire once; user actions are far apart). Record the WRITER's stack —
+  // the live call chain here is `fire ← emit ← bumpVersion ← <repository writer> ← <consumer effect>` —
+  // overwriting so the LATEST writer in the burst wins. Consumed + cleared by `takeRunawayWriterStack`.
+  if (lastBumpAt !== 0 && now - lastBumpAt <= LOOP_BUMP_GAP_MS) {
+    loopBumpStack = new Error('version bump feedback loop (writer stack)').stack ?? loopBumpStack;
+  }
+  lastBumpAt = now;
   if (now - bumpWindowStartAt >= 1000) {
     bumpWindowStartAt = now;
     bumpWindowCount = 0;
+    // Bound staleness: a captured stack older than the current 1s window can't belong to a loop the
+    // loop-breaker is reporting now, so drop it rather than mis-attribute a later, unrelated report.
+    loopBumpStack = null;
   }
   bumpWindowCount += 1;
   if (
@@ -481,11 +505,25 @@ export function __setRunawayBumpReporter(fn: (bumpsInWindow: number, stack: stri
   reportRunawayBumps = fn;
 }
 
+/**
+ * The call stack captured at the most recent tight-succession version bump (see
+ * {@link noteBumpForRunawayDetection}), or null when none is pending. Returns AND clears it, so the
+ * `use-dunbar-data.ts` loop-breaker can re-home its Sentry report onto the WRITER that triggered the
+ * feedback loop instead of its own reporting shim. Null in normal use — only a microtask loop fills it.
+ */
+export function takeRunawayWriterStack(): string | null {
+  const stack = loopBumpStack;
+  loopBumpStack = null;
+  return stack;
+}
+
 /** Test seam: clear the runaway-bump detector's rolling-window state. */
 export function __resetRunawayBumpDetector(): void {
   bumpWindowStartAt = 0;
   bumpWindowCount = 0;
   lastRunawayWarnAt = 0;
+  lastBumpAt = 0;
+  loopBumpStack = null;
 }
 
 function fire(): void {

@@ -29,6 +29,7 @@ import {
   runWhileApplyingSyncSnapshot,
   runWhileWritingDeviceLocalSetting,
   subscribe,
+  takeRunawayWriterStack,
 } from './store';
 
 // `jest.mock` is hoisted above the import by babel-jest, so the real store still loads through these
@@ -398,6 +399,32 @@ describe('store — runaway version-bump detector', () => {
     jest.advanceTimersByTime(5001); // clear the warn throttle
     for (let i = 0; i < 60; i += 1) bumpVersion(); // storm reported again
     expect(report).toHaveBeenCalledTimes(2);
+  });
+
+  it('should capture the writer stack when bumps arrive in tight succession, and clear it on take', () => {
+    // Two synchronous bumps (fake timers pin Date.now, so the inter-bump gap is 0 ≤ one frame) look
+    // exactly like a write→bump→reload loop and stash the writer's stack for the loop-breaker to report.
+    bumpVersion();
+    bumpVersion();
+
+    const stack = takeRunawayWriterStack();
+    expect(typeof stack).toBe('string');
+    expect((stack as string).length).toBeGreaterThan(0);
+    // Consuming clears it, so a later, unrelated report can't be mis-attributed to this burst.
+    expect(takeRunawayWriterStack()).toBeNull();
+  });
+
+  it('should NOT capture a writer stack for a single isolated bump', () => {
+    bumpVersion();
+    expect(takeRunawayWriterStack()).toBeNull();
+  });
+
+  it('should drop a captured writer stack once its ~1s window has rolled over (staleness guard)', () => {
+    bumpVersion();
+    bumpVersion(); // tight succession → captured
+    jest.advanceTimersByTime(1001); // window rolls over
+    bumpVersion(); // first bump of the new window clears the stale stack
+    expect(takeRunawayWriterStack()).toBeNull();
   });
 });
 
