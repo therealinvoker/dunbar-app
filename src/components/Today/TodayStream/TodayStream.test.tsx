@@ -1366,8 +1366,9 @@ describe('TodayStream', () => {
     });
   });
 
-  // Unread GROUP threads: the inbox mirrors the unread group activity Messages + WhatsApp show, as
-  // read-only rows (no reply/profile, since a group has no single addressable contact).
+  // GROUP threads: the inbox mirrors the group activity Messages + WhatsApp show, as read-only rows
+  // (no reply/profile, since a group has no single addressable contact). Read AND unread recent groups
+  // surface (like 1:1s); each carries its own `unread` flag so only unread ones show the dot.
   describe('group threads', () => {
     let mounted: TestRenderer.ReactTestRenderer | null = null;
     afterEach(() => {
@@ -1414,6 +1415,36 @@ describe('TodayStream', () => {
       expect(text).toContain('Casa Simpática');
       expect(text).toContain('WhatsApp');
       expect(text).toContain('see you at 8');
+    });
+
+    it('should surface an already-READ group as a row but WITHOUT the unread dot', async () => {
+      // Read groups behave like read 1:1s: they still appear in the inbox (recency-ordered), they just
+      // don't carry the blue dot and don't feed the unread count.
+      const groupId = 'group:whatsapp:g!readgroup@g.us';
+      mockGroups = [
+        {
+          id: 'g!readgroup@g.us',
+          channel: 'whatsapp',
+          name: 'Read Group',
+          named: true,
+          participantCount: 0,
+          lastMessageAt: Date.now(),
+          isFromMe: false,
+          unread: false,
+          snippet: 'already caught up',
+        },
+      ];
+
+      const tree = await renderWithGroups();
+      // The row is present…
+      expect(
+        tree.root.findAll((n) => n.props.testID === `group-row-${groupId}`).length,
+      ).toBeGreaterThan(0);
+      // …but there's no unread dot for it.
+      expect(
+        tree.root.findAll((n) => n.props.testID === `group-unread-${groupId}`),
+      ).toHaveLength(0);
+      expect(treeText(tree)).toContain('Read Group');
     });
 
     it('should open the group in its native app when tapped (no in-app reply/profile path)', async () => {

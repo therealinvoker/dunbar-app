@@ -388,10 +388,12 @@ function usePersistedNumberMap(
 }
 
 /**
- * Map unread GROUP threads into conversation rows, so the Today inbox mirrors the unread group activity
- * both Messages and WhatsApp show — the piece the 1:1 `unmatched`/`directions` tiers left out. A group
- * has no `Person` behind it, so it carries a synthetic `personId` and the `group` flag; the renderer
- * gives it a read-only {@link GroupRow} (no reply/profile, since there's no single addressable contact).
+ * Map recent GROUP threads into conversation rows, so the Today inbox mirrors the group activity both
+ * Messages and WhatsApp show — the piece the 1:1 `unmatched`/`directions` tiers left out. Groups behave
+ * like 1:1 rows: read AND unread recent groups surface (recency-ordered, window-trimmed), each carrying
+ * its own `unread` flag so the "Unread" filter and the dot stay accurate. A group has no `Person` behind
+ * it, so it carries a synthetic `personId` and the `group` flag; the renderer gives it a read-only
+ * {@link GroupRow} (no reply/profile, since there's no single addressable contact).
  */
 function conversationsFromGroups(
   groups: GroupThread[],
@@ -648,8 +650,9 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
   // Unsaved threads (unknown numbers) from the same bridge read — rendered as their own conversation
   // rows so the inbox shows everything Messages does, not just people who already have a card.
   const [unsavedThreads, setUnsavedThreads] = useState<UnsavedThread[]>(EMPTY_UNSAVED);
-  // Unread GROUP threads (Messages + WhatsApp) from the same bridge read — surfaced as their own
-  // read-only rows so the inbox mirrors the unread group activity both apps show.
+  // Recent GROUP threads (Messages + WhatsApp) from the same bridge read — surfaced as their own
+  // read-only rows so the inbox mirrors the group activity both apps show. Read AND unread recent
+  // groups appear (like 1:1 rows); each carries its own `unread` flag for the dot and the Unread tab.
   const [groupThreads, setGroupThreads] = useState<GroupThread[]>(EMPTY_GROUPS);
   // Handles we've already attempted to auto-file this session, so a 15s poll doesn't re-fire the
   // create for the same unsaved thread before the new person lands in `allPeople` (the repository
@@ -733,8 +736,9 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
         });
       }
 
-      // Unread group threads: read-only rows the inbox surfaces so a group with something unread
-      // shows up here, ordered by recency alongside 1:1s (window-trimmed like everyone else).
+      // Recent group threads: read-only rows the inbox surfaces (read AND unread) so groups show up
+      // here ordered by recency alongside 1:1s, window-trimmed like everyone else. Each row keeps its
+      // own `unread` flag, so the dot and the Unread tab stay accurate.
       const freshGroups = (res.groups ?? []).filter((g) => g.lastMessageAt >= cutoff);
 
       // P3 — bail before any setState when nothing the inbox renders changed. The signature covers only
