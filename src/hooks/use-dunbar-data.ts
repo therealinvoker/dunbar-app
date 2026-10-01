@@ -26,6 +26,7 @@ import {
   listNewPeople,
   listPeople,
   listRecentConversations,
+  listRecentlyUpdatedPeople,
   listPeopleAddedLocations,
   listPlaceCoords,
   listRemovedPeople,
@@ -573,6 +574,17 @@ export function useNewFriends(): NewFriend[] {
 /** Intake ("New") circle, ranked by closeness — the New people triage list. */
 export function useNewPeople(): Person[] {
   return useDbValue(listNewPeople, []);
+}
+
+const NO_RECENTLY_UPDATED: Person[] = [];
+/**
+ * Friends updated within the last 7 days (kept in their home ring) — the source
+ * for the Today/Inbox "Recently updated" reminder tier. Most-recently-updated
+ * first. Reuses the shared stable-empty constant so an empty result never churns
+ * the inbox memo.
+ */
+export function useRecentlyUpdatedPeople(): Person[] {
+  return useDbValue(listRecentlyUpdatedPeople, NO_RECENTLY_UPDATED);
 }
 
 const NO_REMOVED_PEOPLE: RemovedPerson[] = [];

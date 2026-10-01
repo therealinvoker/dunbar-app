@@ -99,6 +99,7 @@ let mockNudges: Person[] = [];
 let mockPeople: Person[] = [];
 let mockPeopleLoading = false;
 let mockRecentPeople: Person[] = [];
+let mockRecentlyUpdated: Person[] = [];
 let mockSettings: Record<string, string | undefined> = {};
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useTodayData: () => ({ nudges: mockNudges }),
@@ -109,6 +110,8 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
   // Fast first-paint subset. Empty by default so conversations come from `usePeopleWithStatus` exactly
   // as before; a test sets `mockRecentPeople` + `mockPeopleLoading` to exercise the recent-first path.
   useRecentConversationsWithStatus: () => ({ value: mockRecentPeople, loading: false }),
+  // "Recently updated" reminder tier; empty by default so existing cases are unaffected.
+  useRecentlyUpdatedPeople: () => mockRecentlyUpdated,
   useSetting: (key: string) => mockSettings[key],
 }));
 
@@ -372,6 +375,7 @@ describe('TodayStream', () => {
     mockPeople = [];
     mockPeopleLoading = false;
     mockRecentPeople = [];
+    mockRecentlyUpdated = [];
     mockSettings = {};
     mockThreadAvailable = false;
     mockThreadResult = { available: false, items: [] };
@@ -759,6 +763,18 @@ describe('TodayStream', () => {
     const tree = render();
 
     expect(treeText(tree)).toContain('🎂 Birthday today');
+  });
+
+  it('should show a recently-updated friend as a pinned reminder row with the "Updated their info" subtitle', () => {
+    const updated = makePerson('upd', 'Updated Friend');
+    mockPeople = [updated];
+    mockRecentlyUpdated = [updated];
+
+    const tree = render();
+
+    // Rendered as a reminder row (like a birthday) with its own subtitle wording.
+    expect(treeText(tree)).toContain('✦ Updated their info');
+    expect(tree.root.findByProps({ testID: 'reminder-row-upd' })).toBeTruthy();
   });
 
   it('should show the rhythm/channel subtitle on a nudge reminder row', () => {

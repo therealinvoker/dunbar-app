@@ -36,6 +36,7 @@ import { useAssistant } from '@/hooks/use-assistant';
 import {
   usePeopleWithStatus,
   useRecentConversationsWithStatus,
+  useRecentlyUpdatedPeople,
   useSetting,
   useTodayData,
 } from '@/hooks/use-dunbar-data';
@@ -86,10 +87,11 @@ import { isWhatsappAutoSendAvailable, sendWhatsappAuto } from '@/lib/whatsapp-se
 
 /**
  * Vertical "unified inbox" for Today (Phase 1, READ-ONLY). Sources the stream
- * inputs — today's nudges, in-scope birthdays, the reconnect feed, and recent
- * conversations — hands them to the pure {@link buildTodayStream} selector for
- * ALL ordering/dedupe, and renders the resulting `StreamItem[]` as a scrolling
- * `FlatList`. Today's reminders (birthdays + nudges) are pinned to the TOP and,
+ * inputs — today's nudges, in-scope birthdays, recently-updated friends, the
+ * reconnect feed, and recent conversations — hands them to the pure
+ * {@link buildTodayStream} selector for ALL ordering/dedupe, and renders the
+ * resulting `StreamItem[]` as a scrolling
+ * `FlatList`. Today's reminders (birthdays + nudges + recently-updated) are pinned to the TOP and,
  * like the reconnect rows, render at the SAME compact footprint as a conversation
  * row so the whole stream reads as one uniform inbox. Tapping any row opens the
  * existing person detail (single-pane) or selects it into the right pane (desktop
@@ -108,6 +110,9 @@ import { isWhatsappAutoSendAvailable, sendWhatsappAuto } from '@/lib/whatsapp-se
 
 /** Max birthday cards to lead with (mirrors the classic deck's cap). */
 const BIRTHDAY_CAP = 6;
+
+/** Max "Recently updated" reminder rows to lead with (mirrors the birthday cap). */
+const RECENTLY_UPDATED_CAP = 6;
 /**
  * Only surface conversations touched within this window as "recent". Widened from 45d → 180d so the
  * inbox shows more history. KEEP IN SYNC with `UNREAD_BADGE_WINDOW_MS` in dunbar-desktop/main.js — the
@@ -636,6 +641,18 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
     [birthdayTodayIds, liveById],
   );
 
+  // "Recently updated" friends (info updated within the 7-day window, kept in their home ring) — the
+  // reminder tier that leads the inbox alongside birthdays/nudges. Sourced + ranked by the repository;
+  // mapped through `liveById` so a row shows the freshest person data, and capped like birthdays.
+  const recentlyUpdatedRaw = useRecentlyUpdatedPeople();
+  const recentlyUpdatedPeople = useMemo(
+    () =>
+      recentlyUpdatedRaw
+        .map((p) => liveById.get(p.id) ?? p)
+        .slice(0, RECENTLY_UPDATED_CAP),
+    [recentlyUpdatedRaw, liveById],
+  );
+
   const reconnect = useMemo(
     () => (allPeople.length > 0 ? selectReconnectFeed(allPeople) : []),
     [allPeople],
@@ -979,7 +996,7 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
   const items = useMemo(() => {
     if (filter === 'all') {
       return buildTodayStream(
-        { conversations, nudges, birthdays: birthdayPeople, reconnect },
+        { conversations, nudges, birthdays: birthdayPeople, recentlyUpdated: recentlyUpdatedPeople, reconnect },
         { conversationWindowMs: CONVERSATION_WINDOW_MS, maxConversations: visibleCount },
       );
     }
@@ -990,7 +1007,7 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
           ? activeConversations.filter((c) => c.pinned)
           : activeConversations.filter((c) => c.unread);
     return conversationItems(source);
-  }, [filter, visibleCount, conversations, activeConversations, archivedConversations, nudges, birthdayPeople, reconnect]);
+  }, [filter, visibleCount, conversations, activeConversations, archivedConversations, nudges, birthdayPeople, recentlyUpdatedPeople, reconnect]);
 
   // Grow the lazy-load budget when the user reaches the end — but only in `all` (the flat filters list
   // everything already) and only when we actually filled the current page (fewer rows than the budget
@@ -1109,6 +1126,17 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
           <ReminderRow
             person={item.person}
             variant="birthday"
+            styles={styles}
+            twoPane={twoPane}
+            selected={twoPane && selectedPersonId === item.person.id}
+            onSelect={setSelectedPersonId}
+          />
+        );
+      case 'updated':
+        return (
+          <ReminderRow
+            person={item.person}
+            variant="updated"
             styles={styles}
             twoPane={twoPane}
             selected={twoPane && selectedPersonId === item.person.id}
@@ -1596,6 +1624,7 @@ function reminderSubtitle(
   variant: ReminderVariant,
 ): { text: string; isRhythmNote: boolean } {
   if (variant === 'birthday') return { text: '🎂 Birthday today', isRhythmNote: false };
+  if (variant === 'updated') return { text: '✦ Updated their info', isRhythmNote: false };
   const note = deriveNote({
     circle: person.circle,
     cadence: person.cadence,
@@ -1605,10 +1634,11 @@ function reminderSubtitle(
   return note ? { text: note.note, isRhythmNote: true } : { text: person.channelLabel, isRhythmNote: false };
 }
 
-type ReminderVariant = 'birthday' | 'nudge' | 'reconnect';
+type ReminderVariant = 'birthday' | 'updated' | 'nudge' | 'reconnect';
 
 /**
- * A compact reminder row for a birthday / nudge / reconnect person, sized to
+ * A compact reminder row for a birthday / recently-updated / nudge / reconnect
+ * person, sized to
  * MATCH {@link ConversationRow} (same 46px avatar, vertical padding, name line,
  * subtitle line, and the shared hairline divider via `rowWrap`) so the reminders
  * read as part of the same uniform inbox rather than as oversized cards. The whole

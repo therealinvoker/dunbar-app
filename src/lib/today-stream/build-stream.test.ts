@@ -49,7 +49,7 @@ const EMPTY = { conversations: [], nudges: [], birthdays: [], reconnect: [] };
 /** The person id carried by a stream item, or the item kind for markers. */
 function idOf(item: StreamItem): string {
   if (item.kind === 'conversation') return item.conversation.personId;
-  if (item.kind === 'birthday' || item.kind === 'nudge') return item.person.id;
+  if (item.kind === 'birthday' || item.kind === 'nudge' || item.kind === 'updated') return item.person.id;
   return item.kind;
 }
 
@@ -455,5 +455,63 @@ describe('buildTodayStream', () => {
 
     expect(kindsOf(stream)).toContain('end');
     expect(kindsOf(stream)[kindsOf(stream).length - 1]).toBe('end');
+  });
+
+  describe('recently-updated tier', () => {
+    it('pins a recently-updated person at the top as an `updated` item, below birthdays/nudges and above conversations', () => {
+      const input = {
+        ...EMPTY,
+        birthdays: [makePerson('bday')],
+        nudges: [makePerson('nudge')],
+        recentlyUpdated: [makePerson('updated')],
+        conversations: [makeConversation('convo', NOW - 1 * DAY_MS)],
+      };
+
+      const stream = buildTodayStream(input, { now: NOW });
+
+      // Reminders block order: birthday → nudge → updated → conversation.
+      expect(kindsOf(stream).slice(0, 4)).toEqual(['birthday', 'nudge', 'updated', 'conversation']);
+      expect(stream.find((i) => i.kind === 'updated')).toMatchObject({ key: 'updated-updated' });
+    });
+
+    it('drops a recently-updated person who is already a birthday/nudge (dedupe by precedence)', () => {
+      const dupBirthday = makePerson('p1');
+      const dupNudge = makePerson('p2');
+      const input = {
+        ...EMPTY,
+        birthdays: [dupBirthday],
+        nudges: [dupNudge],
+        recentlyUpdated: [dupBirthday, dupNudge, makePerson('p3')],
+      };
+
+      const stream = buildTodayStream(input, { now: NOW });
+
+      const updatedIds = stream.filter((i) => i.kind === 'updated').map(idOf);
+      // p1/p2 shown as birthday/nudge; only the standalone p3 remains as `updated`.
+      expect(updatedIds).toEqual(['p3']);
+    });
+
+    it('lets a thread active TODAY supersede the stale updated note (person falls through to a conversation)', () => {
+      const input = {
+        ...EMPTY,
+        recentlyUpdated: [makePerson('p')],
+        conversations: [makeConversation('p', NOW)], // a message today
+      };
+
+      const stream = buildTodayStream(input, { now: NOW });
+
+      expect(kindsOf(stream)).not.toContain('updated');
+      expect(stream.some((i) => i.kind === 'conversation' && idOf(i) === 'p')).toBe(true);
+    });
+
+    it('removes a recently-updated person from the reconnect feed (claimed above)', () => {
+      const shared = makePerson('p', { lastContactAt: NOW - 30 * DAY_MS });
+      const input = { ...EMPTY, recentlyUpdated: [shared], reconnect: [shared] };
+
+      const stream = buildTodayStream(input, { now: NOW });
+
+      expect(stream.filter((i) => idOf(i) === 'p')).toHaveLength(1);
+      expect(stream.find((i) => idOf(i) === 'p')!.kind).toBe('updated');
+    });
   });
 });

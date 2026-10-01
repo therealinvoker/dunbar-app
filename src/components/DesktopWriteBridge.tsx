@@ -4,9 +4,11 @@ import { Platform } from 'react-native';
 import {
   addRelationship,
   addTags,
+  addTouchpoint,
   applyContactPhotoUpdate,
   createManualPerson,
   getPerson,
+  groupPeopleAs,
   linkRelationship,
   linkedRelationshipExists,
   markInfoFieldsUpdated,
@@ -17,6 +19,7 @@ import {
   setMailingAddress,
   setNote,
 } from '@/data/repository';
+import type { Channel } from '@/data/types';
 import {
   addRelationships,
   createFriend,
@@ -86,6 +89,12 @@ type ApplyContactPhotoBridge = (
 type MergePeopleInput = { ids: string[] };
 type MergePeopleResult = { ok: true; survivorId: string };
 type MergePeopleBridge = (input: MergePeopleInput) => Promise<MergePeopleResult | WriteError>;
+type GroupPeopleInput = { name: string; personIds: string[] };
+type GroupPeopleResult = { ok: true; groupId: string; name: string; added: number; memberCount: number };
+type GroupPeopleBridge = (input: GroupPeopleInput) => Promise<GroupPeopleResult | WriteError>;
+type AddTouchpointsInput = { ids: string[]; channel?: Channel };
+type AddTouchpointsResult = { ok: true; logged: number };
+type AddTouchpointsBridge = (input: AddTouchpointsInput) => Promise<AddTouchpointsResult | WriteError>;
 
 function toError(err: unknown): WriteError {
   return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -100,6 +109,8 @@ export function DesktopWriteBridge() {
       __dunbarAddRelationships?: AddRelationshipsBridge;
       __dunbarApplyContactPhoto?: ApplyContactPhotoBridge;
       __dunbarMergePeople?: MergePeopleBridge;
+      __dunbarGroupPeopleAs?: GroupPeopleBridge;
+      __dunbarAddTouchpoints?: AddTouchpointsBridge;
     };
     w.__dunbarCreateFriend = async (input) => {
       try {
@@ -148,12 +159,52 @@ export function DesktopWriteBridge() {
         return toError(err);
       }
     };
+    // AGENT CHAT: create (or add to) a named GROUP circle — the "make a circle of everyone in
+    // Vancouver" ask. Delegates to the SAME `groupPeopleAs` the Where "Group all as <place>" button
+    // uses, so it only inserts a group + membership rows and never touches anyone's closeness ring.
+    // Idempotent: `added` is how many were NEW this call, `memberCount` the group's resulting size.
+    w.__dunbarGroupPeopleAs = async (input) => {
+      try {
+        const name = typeof input?.name === 'string' ? input.name : '';
+        const ids = Array.isArray(input?.personIds) ? input.personIds.filter((x) => typeof x === 'string') : [];
+        const res = await groupPeopleAs(name, ids);
+        if (!res) return { ok: false, error: 'could not create the circle (a name and at least one person are required)' };
+        return {
+          ok: true,
+          groupId: res.group.id,
+          name: res.group.name,
+          added: res.added.length,
+          memberCount: ids.length,
+        };
+      } catch (err) {
+        return toError(err);
+      }
+    };
+    // AGENT CHAT: after a circle TEXT broadcast (sent by main via macOS Messages), log a reach-out
+    // touchpoint on each recipient so rhythm/last-contact update — mirroring the app's own Message-all,
+    // which calls addTouchpoint per successful send. The SEND itself never happens here.
+    w.__dunbarAddTouchpoints = async (input) => {
+      try {
+        const ids = Array.isArray(input?.ids) ? input.ids.filter((x) => typeof x === 'string') : [];
+        const channel: Channel = input?.channel ?? 'text';
+        let logged = 0;
+        for (const id of ids) {
+          await addTouchpoint(id, channel);
+          logged += 1;
+        }
+        return { ok: true, logged };
+      } catch (err) {
+        return toError(err);
+      }
+    };
     return () => {
       delete w.__dunbarCreateFriend;
       delete w.__dunbarUpdateFriend;
       delete w.__dunbarAddRelationships;
       delete w.__dunbarApplyContactPhoto;
       delete w.__dunbarMergePeople;
+      delete w.__dunbarGroupPeopleAs;
+      delete w.__dunbarAddTouchpoints;
     };
   }, []);
 
