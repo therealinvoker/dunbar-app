@@ -36,6 +36,7 @@ import { useAssistant } from '@/hooks/use-assistant';
 import {
   usePeopleWithStatus,
   useRecentConversationsWithStatus,
+  useRecentlyUpdatedPeople,
   useSetting,
   useTodayData,
 } from '@/hooks/use-dunbar-data';
@@ -86,10 +87,11 @@ import { isWhatsappAutoSendAvailable, sendWhatsappAuto } from '@/lib/whatsapp-se
 
 /**
  * Vertical "unified inbox" for Today (Phase 1, READ-ONLY). Sources the stream
- * inputs — today's nudges, in-scope birthdays, the reconnect feed, and recent
- * conversations — hands them to the pure {@link buildTodayStream} selector for
- * ALL ordering/dedupe, and renders the resulting `StreamItem[]` as a scrolling
- * `FlatList`. Today's reminders (birthdays + nudges) are pinned to the TOP and,
+ * inputs — today's nudges, in-scope birthdays, recently-updated friends, the
+ * reconnect feed, and recent conversations — hands them to the pure
+ * {@link buildTodayStream} selector for ALL ordering/dedupe, and renders the
+ * resulting `StreamItem[]` as a scrolling
+ * `FlatList`. Today's reminders (birthdays + nudges + recently-updated) are pinned to the TOP and,
  * like the reconnect rows, render at the SAME compact footprint as a conversation
  * row so the whole stream reads as one uniform inbox. Tapping any row opens the
  * existing person detail (single-pane) or selects it into the right pane (desktop
@@ -108,6 +110,9 @@ import { isWhatsappAutoSendAvailable, sendWhatsappAuto } from '@/lib/whatsapp-se
 
 /** Max birthday cards to lead with (mirrors the classic deck's cap). */
 const BIRTHDAY_CAP = 6;
+
+/** Max "Recently updated" reminder rows to lead with (mirrors the birthday cap). */
+const RECENTLY_UPDATED_CAP = 6;
 /**
  * Only surface conversations touched within this window as "recent". Widened from 45d → 180d so the
  * inbox shows more history. KEEP IN SYNC with `UNREAD_BADGE_WINDOW_MS` in dunbar-desktop/main.js — the
@@ -388,10 +393,12 @@ function usePersistedNumberMap(
 }
 
 /**
- * Map unread GROUP threads into conversation rows, so the Today inbox mirrors the unread group activity
- * both Messages and WhatsApp show — the piece the 1:1 `unmatched`/`directions` tiers left out. A group
- * has no `Person` behind it, so it carries a synthetic `personId` and the `group` flag; the renderer
- * gives it a read-only {@link GroupRow} (no reply/profile, since there's no single addressable contact).
+ * Map recent GROUP threads into conversation rows, so the Today inbox mirrors the group activity both
+ * Messages and WhatsApp show — the piece the 1:1 `unmatched`/`directions` tiers left out. Groups behave
+ * like 1:1 rows: read AND unread recent groups surface (recency-ordered, window-trimmed), each carrying
+ * its own `unread` flag so the "Unread" filter and the dot stay accurate. A group has no `Person` behind
+ * it, so it carries a synthetic `personId` and the `group` flag; the renderer gives it a read-only
+ * {@link GroupRow} (no reply/profile, since there's no single addressable contact).
  */
 function conversationsFromGroups(
   groups: GroupThread[],
@@ -634,6 +641,18 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
     [birthdayTodayIds, liveById],
   );
 
+  // "Recently updated" friends (info updated within the 7-day window, kept in their home ring) — the
+  // reminder tier that leads the inbox alongside birthdays/nudges. Sourced + ranked by the repository;
+  // mapped through `liveById` so a row shows the freshest person data, and capped like birthdays.
+  const recentlyUpdatedRaw = useRecentlyUpdatedPeople();
+  const recentlyUpdatedPeople = useMemo(
+    () =>
+      recentlyUpdatedRaw
+        .map((p) => liveById.get(p.id) ?? p)
+        .slice(0, RECENTLY_UPDATED_CAP),
+    [recentlyUpdatedRaw, liveById],
+  );
+
   const reconnect = useMemo(
     () => (allPeople.length > 0 ? selectReconnectFeed(allPeople) : []),
     [allPeople],
@@ -648,8 +667,9 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
   // Unsaved threads (unknown numbers) from the same bridge read — rendered as their own conversation
   // rows so the inbox shows everything Messages does, not just people who already have a card.
   const [unsavedThreads, setUnsavedThreads] = useState<UnsavedThread[]>(EMPTY_UNSAVED);
-  // Unread GROUP threads (Messages + WhatsApp) from the same bridge read — surfaced as their own
-  // read-only rows so the inbox mirrors the unread group activity both apps show.
+  // Recent GROUP threads (Messages + WhatsApp) from the same bridge read — surfaced as their own
+  // read-only rows so the inbox mirrors the group activity both apps show. Read AND unread recent
+  // groups appear (like 1:1 rows); each carries its own `unread` flag for the dot and the Unread tab.
   const [groupThreads, setGroupThreads] = useState<GroupThread[]>(EMPTY_GROUPS);
   // Handles we've already attempted to auto-file this session, so a 15s poll doesn't re-fire the
   // create for the same unsaved thread before the new person lands in `allPeople` (the repository
@@ -733,8 +753,9 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
         });
       }
 
-      // Unread group threads: read-only rows the inbox surfaces so a group with something unread
-      // shows up here, ordered by recency alongside 1:1s (window-trimmed like everyone else).
+      // Recent group threads: read-only rows the inbox surfaces (read AND unread) so groups show up
+      // here ordered by recency alongside 1:1s, window-trimmed like everyone else. Each row keeps its
+      // own `unread` flag, so the dot and the Unread tab stay accurate.
       const freshGroups = (res.groups ?? []).filter((g) => g.lastMessageAt >= cutoff);
 
       // P3 — bail before any setState when nothing the inbox renders changed. The signature covers only
@@ -975,7 +996,7 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
   const items = useMemo(() => {
     if (filter === 'all') {
       return buildTodayStream(
-        { conversations, nudges, birthdays: birthdayPeople, reconnect },
+        { conversations, nudges, birthdays: birthdayPeople, recentlyUpdated: recentlyUpdatedPeople, reconnect },
         { conversationWindowMs: CONVERSATION_WINDOW_MS, maxConversations: visibleCount },
       );
     }
@@ -986,7 +1007,7 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
           ? activeConversations.filter((c) => c.pinned)
           : activeConversations.filter((c) => c.unread);
     return conversationItems(source);
-  }, [filter, visibleCount, conversations, activeConversations, archivedConversations, nudges, birthdayPeople, reconnect]);
+  }, [filter, visibleCount, conversations, activeConversations, archivedConversations, nudges, birthdayPeople, recentlyUpdatedPeople, reconnect]);
 
   // Grow the lazy-load budget when the user reaches the end — but only in `all` (the flat filters list
   // everything already) and only when we actually filled the current page (fewer rows than the budget
@@ -1105,6 +1126,17 @@ export default function TodayStream({ viewToggle }: TodayStreamProps) {
           <ReminderRow
             person={item.person}
             variant="birthday"
+            styles={styles}
+            twoPane={twoPane}
+            selected={twoPane && selectedPersonId === item.person.id}
+            onSelect={setSelectedPersonId}
+          />
+        );
+      case 'updated':
+        return (
+          <ReminderRow
+            person={item.person}
+            variant="updated"
             styles={styles}
             twoPane={twoPane}
             selected={twoPane && selectedPersonId === item.person.id}
@@ -1592,6 +1624,7 @@ function reminderSubtitle(
   variant: ReminderVariant,
 ): { text: string; isRhythmNote: boolean } {
   if (variant === 'birthday') return { text: '🎂 Birthday today', isRhythmNote: false };
+  if (variant === 'updated') return { text: '✦ Updated their info', isRhythmNote: false };
   const note = deriveNote({
     circle: person.circle,
     cadence: person.cadence,
@@ -1601,10 +1634,11 @@ function reminderSubtitle(
   return note ? { text: note.note, isRhythmNote: true } : { text: person.channelLabel, isRhythmNote: false };
 }
 
-type ReminderVariant = 'birthday' | 'nudge' | 'reconnect';
+type ReminderVariant = 'birthday' | 'updated' | 'nudge' | 'reconnect';
 
 /**
- * A compact reminder row for a birthday / nudge / reconnect person, sized to
+ * A compact reminder row for a birthday / recently-updated / nudge / reconnect
+ * person, sized to
  * MATCH {@link ConversationRow} (same 46px avatar, vertical padding, name line,
  * subtitle line, and the shared hairline divider via `rowWrap`) so the reminders
  * read as part of the same uniform inbox rather than as oversized cards. The whole

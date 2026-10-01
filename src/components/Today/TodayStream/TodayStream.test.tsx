@@ -99,6 +99,7 @@ let mockNudges: Person[] = [];
 let mockPeople: Person[] = [];
 let mockPeopleLoading = false;
 let mockRecentPeople: Person[] = [];
+let mockRecentlyUpdated: Person[] = [];
 let mockSettings: Record<string, string | undefined> = {};
 jest.mock('@/hooks/use-dunbar-data', () => ({
   useTodayData: () => ({ nudges: mockNudges }),
@@ -109,6 +110,8 @@ jest.mock('@/hooks/use-dunbar-data', () => ({
   // Fast first-paint subset. Empty by default so conversations come from `usePeopleWithStatus` exactly
   // as before; a test sets `mockRecentPeople` + `mockPeopleLoading` to exercise the recent-first path.
   useRecentConversationsWithStatus: () => ({ value: mockRecentPeople, loading: false }),
+  // "Recently updated" reminder tier; empty by default so existing cases are unaffected.
+  useRecentlyUpdatedPeople: () => mockRecentlyUpdated,
   useSetting: (key: string) => mockSettings[key],
 }));
 
@@ -372,6 +375,7 @@ describe('TodayStream', () => {
     mockPeople = [];
     mockPeopleLoading = false;
     mockRecentPeople = [];
+    mockRecentlyUpdated = [];
     mockSettings = {};
     mockThreadAvailable = false;
     mockThreadResult = { available: false, items: [] };
@@ -759,6 +763,18 @@ describe('TodayStream', () => {
     const tree = render();
 
     expect(treeText(tree)).toContain('🎂 Birthday today');
+  });
+
+  it('should show a recently-updated friend as a pinned reminder row with the "Updated their info" subtitle', () => {
+    const updated = makePerson('upd', 'Updated Friend');
+    mockPeople = [updated];
+    mockRecentlyUpdated = [updated];
+
+    const tree = render();
+
+    // Rendered as a reminder row (like a birthday) with its own subtitle wording.
+    expect(treeText(tree)).toContain('✦ Updated their info');
+    expect(tree.root.findByProps({ testID: 'reminder-row-upd' })).toBeTruthy();
   });
 
   it('should show the rhythm/channel subtitle on a nudge reminder row', () => {
@@ -1366,8 +1382,9 @@ describe('TodayStream', () => {
     });
   });
 
-  // Unread GROUP threads: the inbox mirrors the unread group activity Messages + WhatsApp show, as
-  // read-only rows (no reply/profile, since a group has no single addressable contact).
+  // GROUP threads: the inbox mirrors the group activity Messages + WhatsApp show, as read-only rows
+  // (no reply/profile, since a group has no single addressable contact). Read AND unread recent groups
+  // surface (like 1:1s); each carries its own `unread` flag so only unread ones show the dot.
   describe('group threads', () => {
     let mounted: TestRenderer.ReactTestRenderer | null = null;
     afterEach(() => {
@@ -1414,6 +1431,36 @@ describe('TodayStream', () => {
       expect(text).toContain('Casa Simpática');
       expect(text).toContain('WhatsApp');
       expect(text).toContain('see you at 8');
+    });
+
+    it('should surface an already-READ group as a row but WITHOUT the unread dot', async () => {
+      // Read groups behave like read 1:1s: they still appear in the inbox (recency-ordered), they just
+      // don't carry the blue dot and don't feed the unread count.
+      const groupId = 'group:whatsapp:g!readgroup@g.us';
+      mockGroups = [
+        {
+          id: 'g!readgroup@g.us',
+          channel: 'whatsapp',
+          name: 'Read Group',
+          named: true,
+          participantCount: 0,
+          lastMessageAt: Date.now(),
+          isFromMe: false,
+          unread: false,
+          snippet: 'already caught up',
+        },
+      ];
+
+      const tree = await renderWithGroups();
+      // The row is present…
+      expect(
+        tree.root.findAll((n) => n.props.testID === `group-row-${groupId}`).length,
+      ).toBeGreaterThan(0);
+      // …but there's no unread dot for it.
+      expect(
+        tree.root.findAll((n) => n.props.testID === `group-unread-${groupId}`),
+      ).toHaveLength(0);
+      expect(treeText(tree)).toContain('Read Group');
     });
 
     it('should open the group in its native app when tapped (no in-app reply/profile path)', async () => {

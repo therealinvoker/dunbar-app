@@ -11,9 +11,10 @@ import type { TextChannel } from '@/lib/text-client';
  * (`TodayStream`) is left to source the inputs and render the result.
  *
  * The order the selector produces is: a TODAY REMINDERS block pinned to the TOP
- * (birthdays then due nudges) → all recent conversations (newest first, a single
- * tier) → the caught-up marker → the reconnect feed → the end marker. See
- * {@link buildTodayStream} for the full contract and dedupe precedence.
+ * (birthdays, then due nudges, then recently-updated friends) → all recent
+ * conversations (newest first, a single tier) → the caught-up marker → the
+ * reconnect feed → the end marker. See {@link buildTodayStream} for the full
+ * contract and dedupe precedence.
  */
 
 /**
@@ -145,6 +146,7 @@ export function isUnsavedConversationId(id: string): boolean {
  */
 export type StreamItem =
   | { kind: 'birthday'; key: string; person: Person }
+  | { kind: 'updated'; key: string; person: Person }
   | { kind: 'conversation'; key: string; conversation: StreamConversation }
   | { kind: 'nudge'; key: string; person: Person; reconnect?: boolean }
   | { kind: 'caughtUp'; key: string }
@@ -157,6 +159,13 @@ export type BuildTodayStreamInput = {
   nudges: Person[];
   /** People whose birthday is TODAY (already gated + capped by the caller). */
   birthdays: Person[];
+  /**
+   * People whose info was updated within the recency window (already selected +
+   * capped + ranked most-recent-first by the caller) — the "Recently updated"
+   * reminder tier. Optional (defaults to none) so existing callers/tests are
+   * unaffected.
+   */
+  recentlyUpdated?: Person[];
   /** The reconnect-feed order (already selected/excluded by the caller). */
   reconnect: Person[];
 };
@@ -199,8 +208,9 @@ const DEFAULTS = {
  *
  * Order:
  *  1. TODAY REMINDERS — a single contiguous block pinned to the TOP of the inbox:
- *     BIRTHDAYS (first) then due NUDGES. These lead so today's date-critical and
- *     actionable reach-outs are always the first thing the user sees.
+ *     BIRTHDAYS (first), then due NUDGES, then RECENTLY-UPDATED friends. These lead
+ *     so today's date-critical and actionable reach-outs — and the fresh "they just
+ *     updated their info" signal — are the first thing the user sees.
  *  2. RECENT CONVERSATIONS — pinned threads, then threads since `recentSinceMs`
  *     (default: start of yesterday), newest first. This is the live inbox above
  *     the divider.
@@ -215,7 +225,7 @@ const DEFAULTS = {
  *     reconnect) is shown (nothing more to lazy-load).
  *
  * DEDUPE — a person is rendered AT MOST ONCE, by precedence
- * `birthday > nudge > conversation > reconnect`: a birthday-today person leads the
+ * `birthday > nudge > updated > conversation > reconnect`: a birthday-today person leads the
  * reminders block as a birthday card (never also a nudge/conversation/reconnect);
  * a due nudge wins over any conversation row (the actionable reach-out is more
  * valuable, and a genuinely-due person isn't a "recent" conversation anyway), so
@@ -282,6 +292,16 @@ export function buildTodayStream(
     if (activeToday.has(person.id)) continue;
     claimed.add(person.id);
     items.push({ kind: 'nudge', key: `nudge-${person.id}`, person });
+  }
+  // Recently-updated friends close the reminders block (still pinned above conversations). Lower
+  // precedence than birthday/nudge, so a person who's ALSO one of those shows there instead. Like a
+  // nudge, a thread active TODAY supersedes the (now-stale) "updated their info" note — the live
+  // conversation wins — so it only claims otherwise-quiet people and never buries an active chat.
+  for (const person of input.recentlyUpdated ?? []) {
+    if (claimed.has(person.id)) continue;
+    if (activeToday.has(person.id)) continue;
+    claimed.add(person.id);
+    items.push({ kind: 'updated', key: `updated-${person.id}`, person });
   }
 
   // Conversations: drop already-claimed people, apply the optional recency window,

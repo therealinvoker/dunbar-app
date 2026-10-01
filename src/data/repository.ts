@@ -8,6 +8,7 @@ import * as schema from '@/data/schema';
 import { PEOPLE, NEW_FRIENDS } from '@/data/mock';
 import {
   bumpVersion,
+  bumpVersionSoon,
   getVersion,
   isDeviceLocalSettingKey,
   runBatched,
@@ -95,7 +96,12 @@ import {
 } from '@/lib/circle-sort';
 import { DEVICE_SYNC_SOURCE } from '@/lib/import-history';
 import { normalizeLinkedinUrl } from '@/lib/linkedin';
-import { hasHumanName, isRecentlyUpdatedForBadge, selectNewAndUpdatedMembers } from '@/lib/new-and-updated';
+import {
+  hasHumanName,
+  isRecentlyUpdatedForBadge,
+  selectNewAndUpdatedMembers,
+  selectRecentlyUpdatedMembers,
+} from '@/lib/new-and-updated';
 import { selectAgedOutNewPeople } from '@/lib/new-circle-ageout';
 import type { InteractionPerson, InteractionRow } from '@/lib/top-interactions';
 import type { MeetupTouchpoint } from '@/lib/where-timeline';
@@ -1265,6 +1271,31 @@ export async function listNewPeople(): Promise<Person[]> {
     .orderBy(desc(schema.people.score), desc(schema.people.createdAt))
     .all();
   const members = selectNewAndUpdatedMembers(rows, now);
+  return members.map((r) => rowToPerson(r, now, cadenceDays));
+}
+
+/**
+ * The "Recently updated" contacts for the Today/Inbox reminder tier: people whose
+ * info was updated within the 7-day window (`info_updated_at`) but who are NOT
+ * intake ('new') members — i.e. already-sorted friends who just completed an
+ * Assistant friend-update (or had their details refreshed), kept in their home
+ * ring. Most-recently-updated first. This is the Inbox counterpart to the desktop
+ * Assistant "Recently updated" surface and reuses the SAME pure selector + window
+ * as "New and Updated" (`selectRecentlyUpdatedMembers`), so the two never drift.
+ * Hidden people are excluded by the selector.
+ */
+export async function listRecentlyUpdatedPeople(): Promise<Person[]> {
+  if (!db) return [];
+  const now = Date.now();
+  const cadenceDays = getCadenceDaysSync();
+  const rows = db
+    .select()
+    .from(schema.people)
+    .where(eq(schema.people.hidden, 0))
+    .all();
+  const members = selectRecentlyUpdatedMembers(rows, now);
+  // Most-recently-updated first (the selector preserves input order, so sort here).
+  members.sort((a, b) => (Number(b.infoUpdatedAt) || 0) - (Number(a.infoUpdatedAt) || 0));
   return members.map((r) => rowToPerson(r, now, cadenceDays));
 }
 
@@ -9975,7 +10006,15 @@ export async function recordDeviceSyncEvent({
       peerLabel: peerLabel ?? null,
     })
     .run();
-  bumpVersion();
+  // COALESCED, not synchronous: this is a device-local history-log row that only the Settings ▸ Import
+  // history screen reads, so it never needs a same-frame refresh. Crucially, this writer runs at the
+  // tail of `import.tsx`'s post-sync settle (commit → pair → seed → recordDeviceSync). A synchronous
+  // `bumpVersion()` here lands one more full store bump inside that already-dense settle window, and
+  // because a single bump fans out to EVERY mounted `useDbValue` loader, it pushed the burst over the
+  // `use-dunbar-data` loop-breaker's per-macrotask apply limit — filing a false `db-value-runaway`
+  // whose writer stack pointed right at this call. `bumpVersionSoon` moves the refresh to a later,
+  // coalesced macrotask, out of that hot window. (The synchronous burst itself is also batched now.)
+  bumpVersionSoon();
 }
 
 /** Past import events, most-recent-first, capped at {@link IMPORT_EVENTS_LIMIT}. */

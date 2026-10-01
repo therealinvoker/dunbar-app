@@ -19,6 +19,7 @@ import {
   requestPeerConverge,
   startFullDbServer,
 } from '@/lib/db-handoff';
+import { runBatched } from '@/data/store';
 import { parseHostsParam } from '@/lib/full-db-wire';
 import { seedMergedDigestForFreshPair } from '@/lib/paired-callhome';
 import { noteDevicePaired } from '@/lib/store-review';
@@ -247,34 +248,55 @@ export default function ImportFromMac() {
       setPhase((p) => (p.status === 'sync-done' ? { ...p, converge } : p));
     // 2) Defer the heavy commit + converge to after paint.
     requestAnimationFrame(() => {
+      // Whether the union actually committed (vs. a best-effort bookkeeping write throwing after it).
+      let committed = false;
+      // Written inside the batch below; read by the async converge closure (the review-prompt gate).
+      let paired = false;
       try {
-        // The heavy synchronous SQLite transaction — now off the critical path of the tap.
-        commitDeviceSync(result.merged);
+        // Coalesce the WHOLE post-paint settle burst into ONE store bump. `commitDeviceSync` (the union
+        // upsert), `persistPairing`, and `seedProbeDigest` each bump the reactive store, and because a
+        // single bump fans out to EVERY mounted `useDbValue` loader, these back-to-back synchronous
+        // bumps multiply across the loader set into 40+ value-applies in one microtask window — which
+        // trips the `use-dunbar-data` loop-breaker (it then SKIPS applies, leaving screens showing
+        // pre-sync data until the next change) and files a false `db-value-runaway` Sentry report whose
+        // writer stack points right back here. `runBatched` collapses them into a single reload — the
+        // idiomatic tool for "a merge that touches many rows re-renders subscribers just once."
+        runBatched(() => {
+          // The heavy synchronous SQLite transaction — now off the critical path of the tap.
+          commitDeviceSync(result.merged);
+          committed = true;
+          // Pairing is automatic: the connect+converge succeeded and the union is committed, so ALWAYS
+          // persist the pairing now (no separate opt-in). From here the phone auto-calls-home on open.
+          paired = persistPairing();
+          // …and seed the call-home digest probe from the body we just merged, so that first auto-call-
+          // home can take the cheap `/sync-digest.json` fast path instead of a full seeding pull. Must
+          // follow `persistPairing` (the persisted write is guarded by `isPaired()`).
+          seedProbeDigest();
+        });
       } catch (err) {
-        // A failed LOCAL commit must never read as "Devices combined": surface it. (This path was
-        // previously unguarded — throwing here used to escape into the void.)
-        const message =
-          err instanceof Error ? err.message : 'Something went wrong saving the combined data.';
-        setPhase({ status: 'error', message });
-        return;
+        if (!committed) {
+          // A failed LOCAL commit must never read as "Devices combined": surface it. (This path was
+          // previously unguarded — throwing here used to escape into the void.)
+          const message =
+            err instanceof Error ? err.message : 'Something went wrong saving the combined data.';
+          setPhase({ status: 'error', message });
+          return;
+        }
+        // The union committed; only a best-effort bookkeeping write (pairing / digest seed) threw. Keep
+        // the "Devices combined" success — the data IS saved — and fall through. (Previously these ran
+        // outside any try, so such a throw escaped the rAF as an unhandled error.)
       }
       // The heavy transaction is done and the JS thread is free again, so the primary action can flip
       // from the disabled "Finishing…" to an instant, tappable "Done" (converge continues async in the
       // background — it's network I/O, never blocks the thread, so it must NOT gate the button).
       setPhase((p) => (p.status === 'sync-done' ? { ...p, finishing: false } : p));
-      // Pairing is automatic: the connect+converge succeeded and the union is committed, so ALWAYS
-      // persist the pairing now (no separate opt-in). From here the phone auto-calls-home on open.
-      const paired = persistPairing();
-      // …and seed the call-home digest probe from the body we just merged, so that first auto-call-home
-      // can take the cheap `/sync-digest.json` fast path instead of a full seeding pull. Must follow
-      // `persistPairing` (the persisted write is guarded by `isPaired()`).
-      seedProbeDigest();
       // Record "we just synced successfully" into the SHARED signal the call-home hook + unreachable
       // notice read. This is the key fix for the false "Couldn't reach your Mac" right after pairing: the
       // Mac's single-threaded LAN server is still finishing this converge's heavy merge, so a call-home
       // fired seconds later can't answer the ~3s probe. Marking success here throttles that immediate
       // re-probe (foregroundDueForSync) and suppresses the false notice for the grace window — we KNOW
-      // the Mac is there, we literally just synced with it.
+      // the Mac is there, we literally just synced with it. (In-memory recency state only — no store
+      // bump — so it stays outside the batch above.)
       markSyncSuccess();
       // Record the sync in Settings ▸ Import history — only once the union is actually committed, so
       // success only, exactly one row per user-initiated sync, and never the peer's converge leg.
