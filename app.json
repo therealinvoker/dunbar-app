@@ -3,7 +3,7 @@
     "name": "Dunbar",
     "slug": "dunbar-app",
     "owner": "therealinvoker",
-    "version": "1.5.9",
+    "version": "1.6.0",
     "runtimeVersion": "1.5.0",
     "updates": {
       "url": "https://u.expo.dev/ac60ac08-22f5-4dce-bcd1-db4be6d31408"
