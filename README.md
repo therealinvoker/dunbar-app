@@ -1,24 +1,32 @@
-# Dunbar
+# Dunbar for iPhone
 
-Keep the people who matter, close.
+Keep the people who matter close.
 
-Dunbar is a local-first mobile app for tending friendships. Built on Robin Dunbar's
-research that we can hold ~150 stable relationships, it sorts everyone you know into
-four "rhythm" circles, reads how often you actually stay in touch, and surfaces a few
-gentle "reach out today" nudges — no badges, no guilt, just a quiet prompt.
+Dunbar is a local-first app for the roughly 150 people you can actually stay close to.
+It sorts them into circles and gives each circle a rhythm, so someone important does
+not quietly slip away. Your messages stay on your devices.
 
-Everything stays on your device.
+- **Site:** [thedunbar.app](https://thedunbar.app/)
+- **Mac:** [dunbar-desktop](https://github.com/therealinvoker/dunbar-desktop)
+- **Importer:** [dunbar-helper](https://github.com/therealinvoker/dunbar-helper)
+
+The iPhone app holds the circles. The Mac app reads your message history on the Mac
+and passes who you talk to — how often, and when you last did — to the phone over
+your own Wi-Fi. Message text is not uploaded.
 
 ## The model
 
-People are sorted into four circles, each with a target rhythm:
+Built-in circles, closest first. The limits are soft targets, and you can add your own circles.
 
-| Circle  | Limit | Rhythm     |
-| ------- | ----- | ---------- |
-| Inner   | 5     | Weekly     |
-| Close   | 15    | Monthly    |
-| Friends | 50    | Quarterly  |
-| Network | 150   | Yearly     |
+| Circle         | Soft limit | Default rhythm                          |
+| -------------- | ---------- | --------------------------------------- |
+| Inner          | 5          | Weekly                                  |
+| Close          | 10         | Monthly                                 |
+| Friends        | 50         | Quarterly                               |
+| Acquaintances  | 200        | Yearly                                  |
+| Network        | —          | Holding group. No reminder rhythm.      |
+
+Network is where unsorted imports wait. It is not drawn as a reminder ring.
 
 Each person accumulates **touchpoints** (texts, calls, meet-ups). The **rhythm engine**
 compares days-since-last-contact against the circle's interval to compute how "due" a
@@ -34,8 +42,9 @@ relationship is, then selects the day's nudges (closest circles first, most over
 - **expo-contacts** / **expo-calendar** — on-device import sources
 - **expo-notifications** — the daily nudge
 
-There is **no backend**. Data never leaves the device. Optional cloud backup / sign-in is
-intentionally left as a stub.
+There is no account and no cloud copy of your messages. A small worker at
+[thedunbar.app](https://thedunbar.app/) only handles optional friend-update links.
+Everything else stays on the phone, and the Mac import stays on your LAN.
 
 ## Getting started
 
@@ -137,11 +146,13 @@ from `0.5`.
 | ------------- | ----------- | ------------------------------------------------------------ |
 | Contacts      | ✅ Live      | Imported as Network people (`expo-contacts`)                 |
 | Calendar      | ✅ Live      | Recent events matched to people → "Met up" touchpoints       |
+| Mac import    | ✅ Live      | Message frequency from the Mac app, over your Wi-Fi          |
 | Quick log     | ✅ Live      | Text/Call/Plan buttons record touchpoints                    |
 | Apple sign-in | ⏳ Stub      | Backup/sync placeholder                                      |
 
-> iOS cannot read iMessage/SMS or WhatsApp content, so rhythm is built from Contacts,
-> Calendar, and manual logging.
+> iOS cannot read iMessage or WhatsApp itself. The Mac app reads those stores on
+> the computer and hands the phone a picture of who you talk to. Rhythm on the
+> phone is built from that import, plus Contacts, Calendar, and manual logging.
 
 ## Scripts
 
